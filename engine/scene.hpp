@@ -1,0 +1,77 @@
+#pragma once
+#include "archive.hpp"
+#include <cmath>
+#include <functional>
+#include <optional>
+
+namespace br {
+struct Vec2 { float x, y; };
+struct Vec3 {
+    float x{}, y{}, z{};
+    Vec3 operator+(Vec3 v) const { return {x+v.x,y+v.y,z+v.z}; }
+    Vec3 operator-(Vec3 v) const { return {x-v.x,y-v.y,z-v.z}; }
+    Vec3 operator*(float s) const { return {x*s,y*s,z*s}; }
+};
+inline float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+inline Vec3 cross(Vec3 a, Vec3 b) { return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x}; }
+inline Vec3 normalized(Vec3 v) { return v*(1.f/std::max(0.000001f, std::sqrt(dot(v,v)))); }
+
+struct Quat {
+    float w{1}, x{}, y{}, z{};
+    Quat operator*(Quat b) const;
+    Vec3 rotate(Vec3 v) const;
+    static Quat blend(Quat a, Quat b, float t);
+};
+struct Vertex { Vec3 p, n; Vec2 uv; float layer{}; };
+struct Tile { float z; int texture; uint32_t water; uint8_t material; };
+struct Map {
+    static constexpr float tileSize = 4.f;
+    std::string name, tileset;
+    std::vector<std::string> textures;
+    std::unordered_map<uint32_t,float> water;
+    int width{}, height{};
+    std::vector<Tile> tiles;
+    const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
+    float floor(float x, float y) const;
+    Vec2 villageSite() const;
+};
+Map parseMap(View bytes);
+struct Image { int w, h; Bytes rgba; };
+Image decodeTga(View bytes);
+
+struct Track {
+    std::vector<float> times;
+    std::vector<Vec3> translations;
+    std::vector<Quat> rotations;
+};
+struct Clip { float duration{}; std::vector<Track> tracks; };
+struct Span { uint32_t first, count; };
+struct Weight { uint32_t bone; float weight; };
+struct Rig {
+    std::vector<Vec3> local, bind;
+    std::vector<int32_t> parents;
+    std::vector<Span> spans;
+    std::vector<Weight> weights;
+    Clip idle, walk;
+};
+struct Model {
+    std::string label;
+    std::vector<Vertex> vertices;
+    std::vector<uint16_t> indices;
+    std::vector<uint32_t> positionIndex;
+    std::optional<Rig> rig;
+    Image texture;
+    float height{};
+    void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;
+};
+Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building);
+struct Scene {
+    Map map;
+    std::vector<Image> tiles;
+    std::vector<Model> models;
+    std::vector<Vec2> positions;
+    std::vector<std::string> warnings;
+};
+using OpenAsset = std::function<File(const std::string&)>;
+Scene loadScene(const OpenAsset& open, const std::string& mapName);
+}

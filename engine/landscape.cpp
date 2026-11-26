@@ -1,0 +1,109 @@
+#include "scene.hpp"
+#include <limits>
+
+namespace br {
+Map parseMap(View bytes) {
+    Reader r(bytes);
+    Map m;
+    float version = r.get<float>();
+    require(version == .68f || version == .70f, "Unsupported multiplayer map version");
+    m.name = r.string();
+    r.string();
+    r.take(20);
+    require(r.get<uint32_t>() == 1 && r.get<uint16_t>() == 0, "Unsupported map preview");
+    r.take(128*128*2);
+    require(r.get<uint32_t>() == 1, "Invalid map texture table");
+    m.textures = stringTable(r.take(r.get<uint32_t>()));
+    require(r.get<uint32_t>() == 1, "Invalid tileset record");
+    m.tileset = r.string();
+    require(!m.tileset.empty() && m.tileset.find_first_of("/\\.") == std::string::npos, "Invalid tileset name");
+    require(r.get<uint32_t>() == 2, "Invalid map environment");
+    r.take(48);
+    auto hasWater = r.get<uint32_t>();
+    require(hasWater <= 1, "Invalid water table");
+    if (hasWater) {
+        auto count = r.get<uint32_t>();
+        for (uint32_t i = 0; i < count; ++i) {
+            auto id = r.get<uint32_t>();
+            float z = r.get<float>();
+            require(std::isfinite(z), "Invalid water elevation");
+            m.water.emplace(id,z);
+        }
+    }
+    r.take(version == .70f ? 44 : 40);
+    m.width = r.get<int32_t>();
+    m.height = r.get<int32_t>();
+    r.take(4);
+    require(m.width > 1 && m.height > 1 && uint64_t(m.width)*m.height <= 4'000'000, "Invalid grid dimensions");
+    auto block = decodeBlock(r);
+    size_t cells = size_t(m.width)*m.height;
+    require(block.size() == cells*21, "Map grid length mismatch");
+    Reader grid(block);
+    m.tiles.reserve(cells);
+    for (size_t i = 0; i < cells; ++i) {
+        float z = grid.get<float>();
+        grid.take(5);
+        auto material = grid.get<uint8_t>();
+        int tex = grid.get<int32_t>();
+        auto water = grid.get<uint32_t>();
+        grid.take(3);
+        require(std::isfinite(z) && tex >= -1 && tex < int(m.textures.size()), "Invalid terrain sample");
+        m.tiles.push_back({z,tex,water,material});
+    }
+    return m;
+}
+
+float Map::floor(float x, float y) const {
+    float u = std::clamp(x/tileSize,0.f,float(width-1)), v = std::clamp(y/tileSize,0.f,float(height-1));
+    int i = std::min(int(u),width-2), j = std::min(int(v),height-2);
+    u -= i; v -= j;
+    float a = at(i,j).z, b = at(i+1,j).z, c = at(i,j+1).z, d = at(i+1,j+1).z;
+    return u+v <= 1 ? a + u*(b-a) + v*(c-a) : d + (1-u)*(c-d) + (1-v)*(b-d);
+}
+
+Vec2 Map::villageSite() const {
+    int radius = std::min({3, (width-1)/2, (height-1)/2});
+    Vec2 winner{(width-1)*tileSize/2,(height-1)*tileSize/2};
+    float best = std::numeric_limits<float>::max();
+    for (int y=radius; y<height-radius; ++y) {
+        for (int x=radius; x<width-radius; ++x) {
+            float roughness = 0;
+            for (int dy=-radius; dy<=radius; ++dy) {
+                for (int dx=-radius; dx<=radius; ++dx) {
+                    const auto& t = at(x+dx,y+dy);
+                    roughness = std::max(roughness, std::abs(t.z-at(x,y).z));
+                    auto plane = water.find(t.water);
+                    if ((plane != water.end() && plane->second >= t.z) || t.texture < 0)
+                        roughness = 10000.f;
+                }
+            }
+            float cost = roughness + .012f * (std::abs(x-width*.5f) + std::abs(y-height*.5f));
+            if (cost < best) { best=cost; winner={x*tileSize,y*tileSize}; }
+        }
+    }
+    return winner;
+}
+
+Image decodeTga(View bytes) {
+    Reader r(bytes);
+    uint8_t id = r.get<uint8_t>(), palette = r.get<uint8_t>(), type = r.get<uint8_t>();
+    r.take(9);
+    int w=r.get<uint16_t>(), h=r.get<uint16_t>(), bits=r.get<uint8_t>();
+    auto flags = r.get<uint8_t>();
+    require(!palette && type == 2 && (bits == 24 || bits == 32), "Unsupported TGA pixel layout");
+    require(w && h && uint64_t(w)*h <= 16777216, "Invalid TGA dimensions");
+    r.take(id);
+    auto src = r.take(size_t(w)*h*(bits/8));
+    Image image{w,h,Bytes(size_t(w)*h*4)};
+    // File order is normalized to top-left to match the game's Direct3D UVs.
+    for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+        int sx = flags & 16 ? w-1-x : x;
+        int sy = flags & 32 ? y : h-1-y;
+        auto s = (size_t(sy)*w+sx)*(bits/8);
+        auto d = (size_t(y)*w+x)*4;
+        image.rgba[d] = src[s+2]; image.rgba[d+1] = src[s+1]; image.rgba[d+2] = src[s];
+        image.rgba[d+3] = bits == 32 ? src[s+3] : 255;
+    }
+    return image;
+}
+}

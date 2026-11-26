@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.22)
+project(br_assets LANGUAGES C CXX)
+add_library(br_assets STATIC archive.cpp landscape.cpp models.cpp scene.cpp
+    ../tools/blast_buffer.c ../tools/vendor/blast/blast.c)
+set_target_properties(br_assets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(br_assets PUBLIC cxx_std_20)
+target_include_directories(br_assets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(NOT ANDROID)
+    add_executable(check_skirmish ../tests/native_skirmish.cpp)
+    target_link_libraries(check_skirmish PRIVATE br_assets)
+endif()
