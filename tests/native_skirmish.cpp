@@ -11,10 +11,12 @@ int main(int argc,char** argv) {
         };
         if (argc>2 && std::string_view(argv[2])=="--verify-multiplayer") {
             br::Archive maps(open("Levels/Levels_Multi.H2O"));
-            size_t starts=0;
+            size_t starts=0,plants=0;
             for (const auto& entry : maps.list()) {
                 auto map=br::parseMap(maps.read(entry.path));
                 br::require(!map.starts.empty(),"Missing starts in "+entry.path);
+                br::require(!map.rice.empty(),"Missing rice in "+entry.path);
+                plants+=map.rice.size();
                 for (int y=0; y+2<map.height; y+=2) for (int x=0; x+2<map.width; x+=2) {
                     auto first=map.terrainUV(x,y,0);
                     auto last=map.terrainUV(x+1,y+1,3);
@@ -31,7 +33,8 @@ int main(int argc,char** argv) {
                 }
                 starts+=map.starts.size();
             }
-            std::cout << maps.list().size() << " multiplayer maps, " << starts << " authored starts\n";
+            std::cout << maps.list().size() << " multiplayer maps, " << starts << " authored starts, "
+                      << plants << " rice placements\n";
             return 0;
         }
         auto scene=br::loadScene(open,argc>2 ? argv[2] : "[ZE] Crescent Island.bre");

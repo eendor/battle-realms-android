@@ -3,6 +3,43 @@
 
 namespace br {
 namespace {
+std::vector<Map::RicePlant> findRice(View tail,const std::vector<std::string>& names,const Map& map) {
+    auto name=std::find(names.begin(),names.end(),"OBJECT_STATIC_RICEWILD");
+    if (name==names.end() || tail.size()<68) return {};
+    uint32_t index=uint32_t(name-names.begin());
+    const auto* key=reinterpret_cast<const uint8_t*>(&index);
+    std::vector<Map::RicePlant> found;
+    auto it=tail.begin()+40;
+    while ((it=std::search(it,tail.end(),key,key+4))!=tail.end()) {
+        Reader r(tail.subspan(size_t(it-tail.begin())-40));
+        ++it;
+        if (r.get<uint32_t>()!=1) continue;
+        auto count=r.get<uint32_t>();
+        if (!count || count>r.left()/60) continue;
+        std::vector<Map::RicePlant> plants;
+        auto onMap=[&](Vec3 p) {
+            return p.x>=0 && p.y>=0 && p.x<(map.width-1)*Map::tileSize &&
+                   p.y<(map.height-1)*Map::tileSize && std::isfinite(p.z);
+        };
+        for (uint32_t i=0;i<count;++i) {
+            r.take(16);
+            auto p=r.get<Vec3>();
+            r.take(4);
+            auto kind=r.get<uint32_t>(),label=r.get<uint32_t>();
+            r.take(4);
+            auto adjacent=r.get<Vec3>();
+            auto cell=r.get<uint32_t>();
+            if (kind!=index || label>=names.size() || !onMap(p) || !onMap(adjacent) ||
+                cell!=uint32_t(int(p.x/Map::tileSize)+(map.width-1)*int(p.y/Map::tileSize))) break;
+            plants.push_back({p,adjacent,cell});
+        }
+        if (plants.size()!=count) continue;
+        require(found.empty(),"Ambiguous rice section");
+        found=std::move(plants);
+    }
+    return found;
+}
+
 std::vector<Map::TeamStart> findTeamStarts(View tail, const std::vector<std::string>& names,
                                           const Map& map, uint32_t count) {
     if (!count || count>16) return {};
@@ -87,7 +124,9 @@ Map parseMap(View bytes) {
     auto names=stringTable(r.take(r.get<uint32_t>()));
     require(r.get<uint32_t>()==1,"Invalid player records");
     r.take(size_t(r.get<uint32_t>())*72);
-    m.starts=findTeamStarts(r.take(r.left()),names,m,players);
+    auto objects=r.take(r.left());
+    m.starts=findTeamStarts(objects,names,m,players);
+    m.rice=findRice(objects,names,m);
     return m;
 }
 

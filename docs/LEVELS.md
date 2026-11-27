@@ -10,4 +10,6 @@ The player start section contains a little-endian u32 version of 1, a u32 count 
 
 The C++ and Python checks recover 435 authored starts across all 97 multiplayer maps. For each start, dividing X and Y by 2 gives grid coordinates. With fractional coordinates u and v, the terrain triangle changes at u + v = 1. Linear interpolation gives the marker's Z minus 0.5 world units within 0.0001. The renderer uses this same scale and diagonal. Resource placements and mission triggers still require further analysis.
 
+The native reader also recovers 15,736 rice placements across all 97 maps. A version-1 section starts with u32 version and count. Each 60-byte entry holds four floats at 0, world XYZ at 16, a u32 at 28, object-name indices at 32 and 36, a u32 at 40, an adjacent XYZ at 44 and a u32 terrain cell at 56. The object type is `OBJECT_STATIC_RICEWILD`. The cell matches floor(X/2) + (width - 1) × floor(Y/2) for every record. Checking this relation disambiguates the section on Arborlake Ruins. Crescent Island has 32 rice placements. The purpose of the adjacent position is still under investigation.
+
 Crescent Island has a 65 by 65 grid, 109 tile names and two water elevations. Its referenced tiles resolve case-insensitively to Grasslands_Medium.H2O. WorldMaster's file-enumeration xrefs are documented in re/IDA.md.

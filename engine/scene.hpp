@@ -32,6 +32,8 @@ struct Map {
     int width{}, height{};
     struct TeamStart { Vec3 p; uint32_t slot; };
     std::vector<TeamStart> starts;
+    struct RicePlant { Vec3 position, adjacent; uint32_t cell; };
+    std::vector<RicePlant> rice;
     std::vector<Tile> tiles;
     const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
     float floor(float x, float y) const;
