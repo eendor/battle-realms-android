@@ -1,0 +1,117 @@
+#include "audio.hpp"
+
+namespace br {
+namespace {
+constexpr int rate=44100;
+constexpr size_t cacheLimit=24u<<20;  // samples of decoded effects kept (about 48 MB)
+}
+
+Audio::Audio(const Rules& rules,const OpenAsset& open,std::vector<std::string>& warnings)
+    : bank_(rules), warnings_(warnings) {
+    auto index=[&](const char* path) {
+        Library lib;
+        try {
+            lib.archive=std::make_unique<Archive>(open(path));
+            for (auto& m : lib.archive->list()) {
+                auto c=canonical(m.path);
+                lib.names.emplace(c.substr(c.find_last_of('/')+1),m.path);
+            }
+        } catch (const std::exception& e) { warnings_.push_back(std::string("audio_archive path=")+path+" reason="+e.what()); }
+        return lib;
+    };
+    sfx_=index("Sound/SFX.H2O"); speech_=index("Sound/SpeechFX.H2O"); music_=index("Sound/Music.H2O");
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) { warnings_.push_back(std::string("audio_init ")+SDL_GetError()); return; }
+    SDL_AudioSpec want{}, have{};
+    want.freq=rate; want.format=AUDIO_S16SYS; want.channels=2; want.samples=1024;
+    want.callback=&Audio::mix; want.userdata=this;
+    device_=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
+    if (!device_) { warnings_.push_back(std::string("audio_device ")+SDL_GetError()); return; }
+    SDL_PauseAudioDevice(device_,0);
+}
+
+Audio::~Audio() {
+    if (device_) SDL_CloseAudioDevice(device_);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
+    if (name.empty() || !lib.archive) return {};
+    if (auto it=cache_.find(name); it!=cache_.end()) return it->second;
+    auto member=lib.names.find(name);
+    if (member==lib.names.end()) { warnings_.push_back("audio_missing "+name); return {}; }
+    try {
+        auto bytes=lib.archive->read(member->second);
+        SDL_AudioSpec spec{};
+        Uint8* raw=nullptr; Uint32 length=0;
+        if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(bytes.data(),int(bytes.size())),1,&spec,&raw,&length)) {
+            warnings_.push_back("audio_decode "+name+" "+SDL_GetError()); return {};
+        }
+        SDL_AudioCVT cvt;
+        SDL_BuildAudioCVT(&cvt,spec.format,spec.channels,spec.freq,AUDIO_S16SYS,2,rate);
+        std::vector<Uint8> work(size_t(length)*std::max(1,cvt.len_mult));
+        std::memcpy(work.data(),raw,length);
+        SDL_FreeWAV(raw);
+        cvt.buf=work.data(); cvt.len=int(length);
+        if (cvt.needed && SDL_ConvertAudio(&cvt)!=0) { warnings_.push_back("audio_convert "+name); return {}; }
+        size_t out=cvt.needed ? size_t(cvt.len_cvt) : length;
+        auto pcm=std::make_shared<std::vector<int16_t>>(out/2);
+        ++decoded_;
+        std::memcpy(pcm->data(),work.data(),pcm->size()*2);
+        if (keep) {
+            if (cachedSamples_+pcm->size()>cacheLimit) { cache_.clear(); cachedSamples_=0; }
+            cache_.emplace(name,pcm); cachedSamples_+=pcm->size();
+        }
+        return pcm;
+    } catch (const std::exception& e) { warnings_.push_back("audio_read "+name+" "+e.what()); return {}; }
+}
+
+void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music) {
+    if (!clip || !device_) return;
+    SDL_LockAudioDevice(device_);
+    if (speech) std::erase_if(voices_,[](auto& v){ return v.speech; });  // one voice reply at a time
+    if (music) std::erase_if(voices_,[](auto& v){ return v.music; });
+    if (voices_.size()>=24) voices_.erase(voices_.begin()+(voices_.front().music ? 1 : 0));
+    voices_.push_back({std::move(clip),0,gain,loop,speech,music});
+    SDL_UnlockAudioDevice(device_);
+    ++played_;
+}
+
+void Audio::mix(void* self,Uint8* out,int bytes) {
+    auto& a=*static_cast<Audio*>(self);
+    auto* dst=reinterpret_cast<int16_t*>(out);
+    size_t n=size_t(bytes)/2;
+    static thread_local std::vector<float> acc;
+    acc.assign(n,0.f);
+    for (auto& v : a.voices_) {
+        const auto& pcm=*v.clip;
+        for (size_t i=0;i<n && (v.at<pcm.size() || v.loop);++i) {
+            if (v.at>=pcm.size()) v.at=0;
+            acc[i]+=pcm[v.at++]*v.gain;
+        }
+    }
+    std::erase_if(a.voices_,[](auto& v){ return !v.loop && v.at>=v.clip->size(); });
+    for (size_t i=0;i<n;++i) dst[i]=int16_t(std::clamp(acc[i],-32768.f,32767.f));
+}
+
+void Audio::music(int clan,bool combat) {
+    auto tracks=bank_.music(clan);
+    if (tracks.empty()) return;
+    auto name=canonical(tracks[size_t(clan)%tracks.size()]+(combat ? "_Combat.wav" : "_Normal.wav"));
+    if (name==track_) return;
+    track_=name;
+    play(load(music_,name,false),.45f,true,false,true);
+}
+void Audio::speech(int unitType,SoundBank::Voice voice,float volume) {
+    play(load(speech_,bank_.speech(unitType,voice,next())),volume,false,true,false);
+}
+void Audio::impact(int weaponType,bool building,float volume) {
+    play(load(sfx_,bank_.impact(weaponType,building,next())),volume*.6f,false,false,false);
+}
+void Audio::clanEffect(int clan,const std::string& column) {
+    play(load(sfx_,bank_.clanEffect(clan,column,next())),.8f,false,false,false);
+}
+void Audio::clanSpeech(int clan,const std::string& column) {
+    play(load(speech_,bank_.clanSpeech(clan,column)),1,false,true,false);
+}
+void Audio::pause(bool paused) { if (device_) SDL_PauseAudioDevice(device_,paused ? 1 : 0); }
+}

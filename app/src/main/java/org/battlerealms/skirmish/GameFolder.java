@@ -39,6 +39,16 @@ final class GameFolder {
         return result;
     }
 
+    /** Lower-case names inside a folder of the selected tree, for example AIProfiles. */
+    String[] list(String path) throws IOException {
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        for (String part : path.split("/")) {
+            id = children(id).get(part.toLowerCase(Locale.ROOT));
+            if (id == null) throw new IOException("Missing folder " + path);
+        }
+        return children(id).keySet().toArray(new String[0]);
+    }
+
     int open(String path) throws IOException {
         String id = DocumentsContract.getTreeDocumentId(tree);
         for (String part : path.split("/")) {

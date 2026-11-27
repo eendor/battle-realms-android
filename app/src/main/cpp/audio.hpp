@@ -1,0 +1,45 @@
+#pragma once
+#include "scene.hpp"
+#include "sound.hpp"
+#include <SDL.h>
+#include <map>
+#include <memory>
+
+namespace br {
+// Native mixer on SDL's Android backend (AAudio / OpenSL ES). Clips stay in the
+// user's Sound/*.H2O archives and are decoded (Microsoft ADPCM) on first use.
+class Audio {
+public:
+    Audio(const Rules& rules,const OpenAsset& open,std::vector<std::string>& warnings);
+    ~Audio();
+    Audio(const Audio&)=delete;
+    Audio& operator=(const Audio&)=delete;
+    bool ready() const { return device_!=0; }
+    void music(int clan,bool combat);
+    void speech(int unitType,SoundBank::Voice voice,float volume=1);
+    void impact(int weaponType,bool building,float volume);
+    void clanEffect(int clan,const std::string& column);
+    void clanSpeech(int clan,const std::string& column);
+    void pause(bool paused);
+    int played() const { return played_; }
+    int decoded() const { return decoded_; }
+private:
+    using Clip=std::shared_ptr<const std::vector<int16_t>>;  // 44.1 kHz stereo
+    struct Voice { Clip clip; size_t at{}; float gain{1}; bool loop{}, speech{}, music{}; };
+    struct Library { std::unique_ptr<Archive> archive; std::map<std::string,std::string> names; };
+    SoundBank bank_;
+    SDL_AudioDeviceID device_{};
+    Library sfx_, speech_, music_;
+    std::map<std::string,Clip> cache_;
+    size_t cachedSamples_{};
+    std::vector<Voice> voices_;
+    std::string track_;
+    int played_{}, decoded_{};
+    uint32_t roll_{12345};
+    std::vector<std::string>& warnings_;
+    uint32_t next() { roll_=roll_*1664525u+1013904223u; return roll_>>8; }
+    Clip load(Library& lib,const std::string& name,bool keep=true);
+    void play(Clip clip,float gain,bool loop,bool speech,bool music);
+    static void mix(void* self,Uint8* out,int bytes);
+};
+}

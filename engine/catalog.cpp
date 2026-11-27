@@ -146,15 +146,15 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
             return nullptr;
         }
     };
-    auto peasantSpeed=std::pair{0.f,0.f};
+    std::set<int> summonable;
+    for (auto& [id,b] : buildings) if (b.keep && clans.contains(b.clan)) for (auto& s : b.slots) if (s.input<0) summonable.insert(s.output);
     for (auto& [id,u] : units) {
-        if (!clans.contains(u.clan) && !(u.hero && clans.size()>0)) continue;
+        if (!clans.contains(u.clan) && !summonable.contains(id)) continue;
         auto* m=model(u.descriptor,u.name);
         if (!m || m->vertices.empty()) continue;
         if (m->rig && m->rig->walkSpeed>0) {
             u.walk=m->rig->walkSpeed;
             u.run=m->rig->runSpeed>0 ? m->rig->runSpeed : u.walk*1.8f;
-            if (u.peasant) peasantSpeed={u.walk,u.run};
         } else warnings.push_back("unit_speed_fallback unit="+u.name);
         float span=std::max(m->hi.x-m->lo.x,m->hi.y-m->lo.y);
         u.radius=std::clamp(span*.3f,.35f,1.6f);

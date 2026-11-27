@@ -13,6 +13,7 @@ public:
     using Table=std::map<int,DataRow>;
     Table units, buildings, clans, weapons, gear, abilities, techniques, upgrades;
     Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies, models, projectiles;
+    Table sounds, soundEvents, speech, speechEvents, unitSpeech, weaponSfx, music, clanSfx;
     std::map<int,std::string> buildingSymbols, acquisitionSymbols, unitSymbols;
     DataRow world;
     std::map<int,std::vector<Training>> training;

@@ -2,7 +2,11 @@
 
 ## Current gate
 
-Phases 1 and 2 have passed. Phase 3 is in progress. The Phase 2 evidence below is for an ARM64 emulator at 960 × 540. Physical handset performance, a complete match, the full mobile HUD and audio are pending.
+All six phases have a passing automated gate on an API 27 ARM64 emulator at 960 × 540. The signed `arm64-v8a` debug APK runs a complete 1v1 Skirmish on the device using the touch HUD, live simulation, Fog of War and audio decoded from the player's own Sound archives. These items are still open:
+* A physical-handset performance run.
+* An audible audio check: the emulator ran with `-no-audio`, so SDL opened a silent output device.
+* The provisional rules listed in docs/SIMULATION.md.
+* Campaign missions.
 
 ## Resumption audit, 2026-11-26
 
@@ -38,3 +42,55 @@ The debug APK with SHA-256 `1cfff6190fbc39f510421763542407e36e9962a675ca52ddd3e9
 
 The first device run exposed a texture-array mipmap error in the emulator driver. The reader now builds and uploads separate mip levels. Visual inspection also revealed that each terrain texture covers four heightmap cells. The renderer uses that footprint, a ground-conforming selection ring, normalized clip key times and GPU skinning. The C++ checks cover every multiplayer map's UV footprints and both halves of idle animation.
 
+
+## Phases 3 and 4: Skirmish simulation, 2026-11-28
+
+`engine/sim.cpp`, `nav.cpp`, `catalog.cpp` and `ai.cpp` implement a fixed 20 Hz deterministic simulation driven by Battle Realms.xlsx. Walk and run speeds come from the root motion in the LSK skeletons, unit radii and building footprints from the meshes, and terrain composition from the TTS tilesets. docs/SIMULATION.md lists each source and the provisional rules.
+
+`check_match <game> scenario` passed in 1.8 s. It covers peasant spawning, rice and water deposits, Dojo and Target Range construction, a Spearman (tier 1) and a Dragon Warrior (tier 2), stamina drain and recovery, ×1.25 / ×0.75 high-ground multipliers, Fire Arrows bought and fired, Otomo summoned, and victory. `check_match <game> match` passed headless AI-vs-AI 1v1s with no softlock, bounded entities and a winner in every case:
+* ten clan and seed combinations on Crescent Island;
+* seven other two-player maps, the longest being Ambush at 24 minutes.
+
+Bugs fixed during the sweep:
+* unit and building type IDs colliding in AI candidate searches;
+* a travel livelock on unreachable rice;
+* separation crowding at shorelines;
+* string pulling that grazed blocked corners (replaced with an exact cell traversal).
+
+## Phases 5 and 6: native game, touch HUD and audio, 2026-11-28
+
+`app/src/main/cpp/game.cpp` runs the match live. The simulation steps at 20 Hz with interpolated rendering at the display rate. Units are skinned on the GPU with idle, walk, run, attack, harvest, build and death clips. The view also shows team rings, health and stamina bars, projectiles, the GPU Fog-of-War texture, rice plants, a placement ghost, corpses and startled birds. The HUD is drawn natively with a glyph atlas rasterized by Android's own font engine.
+
+The HUD implements every control in AGENTS.md Section 5, documented in docs/CONTROLS.md. The setup screen (LibraryActivity) chooses the map, both clans, the opponent AI profile, HUD scale, left-handed layout and twist rotation. Pause, restart and the victory/defeat overlay are native. Audio uses SDL's Android backend and SDL's Microsoft ADPCM WAV decoder. `engine/sound.cpp` resolves music from Data_Music, unit voice replies from Data_UnitSpeechFXEvents, weapon impacts from Data_WeaponSFX and clan effects and speech from Data_ClanSFX. `check_sound` confirmed voices for 57 of 58 clan units and 74 archive members.
+
+### Device gate
+
+`python tools/check_android_game.py --serial emulator-5554` passed. Emulator 34.2.16 used AVD br-virt27 with `-gpu host -feature GLESDynamicVersion -qemu -machine virt -port 5554`. Without the feature flag the guest is capped at GLES 2. The renderer reported OpenGL ES 3.1 through the emulator translator on a Radeon RX 580.
+
+* The APK has SHA-256 `78e8b69909c84ba9c968ff681c3b7a3675de5090c066104f7c12a6602dec8bd9`. It passes APK Signature Scheme v2 with minimum SDK 24, target 35 and native code `arm64-v8a`. `libmain.so` is ELF64 AArch64. It was installed with `adb install --no-streaming -r` after `sys.boot_completed=1`.
+* The match loaded from the saved SAF grant in 8.4–9.4 s with 69 models.
+* **Touch phase (human side idle):**
+  * the All Army finder and the Box toggle;
+  * marquee selection of five peasants, then a smart context tap that issued a Move;
+  * Stop, Run, Guard, then Attack-Move with a ground tap;
+  * control group 1 assigned by long-press and then tapped;
+  * the Build tray opening a placement ghost;
+  * a minimap jump, the Idle Peasant finder, and Pause/Resume.
+* Each touch check matched the native `hud_tap`, `selection` or `command` log line produced after the injected input.
+* **Match phase (AI on both sides, 6× simulation speed):** Dragon (Kenji) beat Serpent (Shinja) at 14.4 simulated minutes, 46 kills to 8.
+* **Audio:** 60 clips were decoded and 1,798 voices played on SDL's silent device.
+* **Frame rate:** 31 five-second windows had a median of 43.8 FPS, a minimum of 24.4 (during 6× simulation) and a maximum of 52.0.
+* The screenshots and the native log are in the ignored `generated/final-skirmish/` directory.
+
+Host checks rerun on this build:
+* 18 Phase 1 Python tests;
+* `check_skirmish` and its 97-map verification;
+* `check_rules`;
+* `check_sound`;
+* the `check_match` scenario and match.
+
+Next steps:
+* A physical-handset run for the 60 FPS target and an audible audio check.
+* Trace the rice plant yield field (`+0x90`) and the other provisional rules.
+* Lotus and Wolf gear acquired through non-building rules, and magic objects.
+* Watchtowers, horses and stables.

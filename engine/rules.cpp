@@ -24,6 +24,10 @@ Rules::Rules(File file) {
     startingTowns=keyed(book,"Data_StartingTowns"); startingArmies=keyed(book,"Data_StartingArmies");
     world=keyed(book,"Data_WorldVariables").at(0);
     models=keyed(book,"Data_Models"); projectiles=keyed(book,"Data_Projectiles");
+    sounds=keyed(book,"Data_Sounds"); soundEvents=keyed(book,"Data_SoundEvents");
+    speech=keyed(book,"Data_SpeechFX"); speechEvents=keyed(book,"Data_SpeechFXEvents");
+    unitSpeech=keyed(book,"Data_UnitSpeechFXEvents"); weaponSfx=keyed(book,"Data_WeaponSFX");
+    music=keyed(book,"Data_Music"); clanSfx=keyed(book,"Data_ClanSFX");
     for (auto& [id,row] : keyed(book,"Enum_BattleGearAcquisitionType","Code")) acquisitionSymbols[id]=row.text("Description");
     for (auto& [id,row] : keyed(book,"Enum_UnitType","Code")) unitSymbols[id]=row.text("Description");
     auto classes=keyed(book,"Enum_UnitClassType","Code");

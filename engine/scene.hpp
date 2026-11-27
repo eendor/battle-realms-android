@@ -106,4 +106,12 @@ struct Scene {
 };
 using OpenAsset = std::function<File(const std::string&)>;
 Scene loadScene(const OpenAsset& open, const std::string& mapName);
+struct Terrain {
+    Map map;
+    std::vector<Image> tiles;  // layer 0 is a neutral fallback
+    std::vector<std::string> warnings;
+};
+// Map, tileset compositions and the terrain texture layers it uses.
+Terrain loadTerrain(const OpenAsset& open, const std::string& mapName);
+Bytes readAll(File& file);
 }

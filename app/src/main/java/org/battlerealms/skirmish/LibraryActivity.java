@@ -2,78 +2,143 @@ package org.battlerealms.skirmish;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/** Skirmish setup: game folder, map, both clans, AI profile and HUD settings. */
 public final class LibraryActivity extends Activity {
     static { System.loadLibrary("SDL2"); System.loadLibrary("main"); }
     private static native String[] mapNames(int fd);
     private static final int PICK = 7;
+    // Enum_ClanType codes for the four playable clans.
+    static final String[] CLANS = {"Dragon", "Serpent", "Lotus", "Wolf"};
+    static final int[] CLAN_CODES = {0, 3, 2, 5};
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private Uri root;
     private TextView state;
-    private Spinner maps;
+    private Spinner maps, clan, enemy, profile;
     private Button play;
+    private SeekBar scale;
+    private CheckBox left, twist;
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
+    private Spinner spinner(LinearLayout parent, String label, String[] items) {
+        TextView caption = new TextView(this);
+        caption.setText(label); caption.setPadding(0, dp(10), 0, 0);
+        parent.addView(caption);
+        Spinner s = new Spinner(this);
+        s.setContentDescription(label);
+        s.setMinimumHeight(dp(48));
+        if (items != null) s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items));
+        parent.addView(s);
+        return s;
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        SharedPreferences prefs = getSharedPreferences("settings", MODE_PRIVATE);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(0xff192824);
         scroll.setFillViewport(true);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setGravity(Gravity.CENTER_VERTICAL);
-        layout.setPadding(dp(28), dp(36), dp(28), dp(36));
+        layout.setPadding(dp(28), dp(24), dp(28), dp(24));
         scroll.addView(layout);
         TextView title = new TextView(this);
         title.setText("Battle Realms");
-        title.setTextSize(36); title.setTypeface(Typeface.SERIF); title.setTextColor(0xffe8d8ac);
+        title.setTextSize(34); title.setTypeface(Typeface.SERIF); title.setTextColor(0xffe8d8ac);
         layout.addView(title);
         TextView mode = new TextView(this);
-        mode.setText("Skirmish map viewer"); mode.setTextSize(20);
+        mode.setText("Skirmish"); mode.setTextSize(20);
         layout.addView(mode);
         state = new TextView(this);
-        state.setPadding(0,dp(14),0,dp(12));
-        state.setText("Choose the Battle Realms folder containing Levels, Terrain and Models.");
+        state.setPadding(0, dp(10), 0, dp(8));
+        state.setText("Choose the Battle Realms folder containing Levels, Terrain, Models and Sound.");
         layout.addView(state);
         Button folder = new Button(this);
         folder.setText("Choose game folder");
+        folder.setMinimumHeight(dp(48));
         folder.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), PICK));
         layout.addView(folder);
-        maps = new Spinner(this);
-        maps.setContentDescription("Multiplayer map");
-        maps.setMinimumHeight(dp(48));
-        layout.addView(maps);
+        maps = spinner(layout, "Map", null);
+        clan = spinner(layout, "Your clan", CLANS);
+        enemy = spinner(layout, "Opponent clan", CLANS);
+        enemy.setSelection(1);
+        profile = spinner(layout, "Opponent AI profile", new String[]{"Kenji"});
+
+        TextView hud = new TextView(this);
+        hud.setPadding(0, dp(12), 0, 0);
+        layout.addView(hud);
+        scale = new SeekBar(this);
+        scale.setMax(50);
+        scale.setProgress(prefs.getInt("hudScale", 100) - 80);
+        scale.setMinimumHeight(dp(48));
+        scale.setContentDescription("HUD scale");
+        SeekBar.OnSeekBarChangeListener update = new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { hud.setText("HUD scale " + (80 + p) + "%"); }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        };
+        scale.setOnSeekBarChangeListener(update);
+        update.onProgressChanged(scale, scale.getProgress(), false);
+        layout.addView(scale);
+        left = new CheckBox(this);
+        left.setText("Left-handed layout (minimap right, commands left)");
+        left.setChecked(prefs.getBoolean("leftHanded", false)); left.setMinimumHeight(dp(48));
+        layout.addView(left);
+        twist = new CheckBox(this);
+        twist.setText("Two-finger twist rotates the camera");
+        twist.setChecked(prefs.getBoolean("twist", false)); twist.setMinimumHeight(dp(48));
+        layout.addView(twist);
+
         play = new Button(this);
-        play.setText("Open map"); play.setEnabled(false);
-        play.setOnClickListener(v -> {
-            Intent launch = new Intent(this,MapActivity.class);
-            launch.putExtra("tree",root.toString());
-            launch.putExtra("map",maps.getSelectedItem().toString());
-            startActivity(launch);
-        });
+        play.setText("Start skirmish"); play.setEnabled(false);
+        play.setMinimumHeight(dp(56));
+        play.setOnClickListener(v -> start(false));
         layout.addView(play);
         setContentView(scroll);
-        String existing = getPreferences(MODE_PRIVATE).getString("tree",null);
-        if (existing!=null) load(Uri.parse(existing));
+        String existing = prefs.getString("tree", null);
+        // Folder grants saved by the earlier map viewer used the activity preferences.
+        if (existing == null) existing = getPreferences(MODE_PRIVATE).getString("tree", null);
+        if (existing != null) load(Uri.parse(existing));
     }
 
-    @Override protected void onActivityResult(int request,int result,Intent data) {
-        super.onActivityResult(request,result,data);
-        if (request!=PICK || result!=RESULT_OK || data==null || data.getData()==null) return;
+    /** Also used by the device gate: autoplay lets the AI command both sides. */
+    void start(boolean autoplay) {
+        getSharedPreferences("settings", MODE_PRIVATE).edit()
+            .putInt("hudScale", 80 + scale.getProgress()).putBoolean("leftHanded", left.isChecked())
+            .putBoolean("twist", twist.isChecked()).apply();
+        Intent launch = new Intent(this, MapActivity.class);
+        launch.putExtra("tree", root.toString());
+        launch.putExtra("map", maps.getSelectedItem().toString());
+        launch.putExtra("clan", CLAN_CODES[clan.getSelectedItemPosition()]);
+        launch.putExtra("enemy", CLAN_CODES[enemy.getSelectedItemPosition()]);
+        launch.putExtra("profile", profile.getSelectedItem().toString());
+        launch.putExtra("autoplay", autoplay || getIntent().getBooleanExtra("autoplay", false));
+        launch.putExtra("speed", getIntent().getIntExtra("speed", 1));
+        launch.putExtra("mute", getIntent().getBooleanExtra("mute", false));
+        startActivity(launch);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri selected = data.getData();
         try {
-            getContentResolver().takePersistableUriPermission(selected,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getContentResolver().takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             load(selected);
         } catch (SecurityException denied) {
             state.setText("Folder permission was denied. Choose the folder again.");
@@ -81,24 +146,37 @@ public final class LibraryActivity extends Activity {
     }
 
     private void load(Uri selected) {
-        root=selected;
+        root = selected;
         play.setEnabled(false);
-        maps.setVisibility(View.GONE);
         state.setText("Reading multiplayer maps…");
         io.execute(() -> {
             try {
-                String[] names=mapNames(new GameFolder(this,selected).open("Levels/Levels_Multi.H2O"));
-                if (names.length==0) throw new IllegalStateException("No multiplayer maps found.");
-                Arrays.sort(names,String.CASE_INSENSITIVE_ORDER);
+                GameFolder game = new GameFolder(this, selected);
+                String[] names = mapNames(game.open("Levels/Levels_Multi.H2O"));
+                if (names.length == 0) throw new IllegalStateException("No multiplayer maps found.");
+                Arrays.sort(names, String.CASE_INSENSITIVE_ORDER);
+                List<String> profiles = new ArrayList<>();
+                try {
+                    for (String n : game.list("AIProfiles"))
+                        if (n.endsWith(".ini")) profiles.add(n.substring(0, n.length() - 4));
+                } catch (Exception missing) { profiles.add("kenji"); }
+                profiles.sort(String.CASE_INSENSITIVE_ORDER);
                 runOnUiThread(() -> {
                     if (isDestroyed() || !selected.equals(root)) return;
-                    getPreferences(MODE_PRIVATE).edit().putString("tree",selected.toString()).apply();
-                    ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names);
-                    maps.setAdapter(adapter);
-                    int crescent=Arrays.asList(names).indexOf("[ZE] Crescent Island.bre");
-                    maps.setSelection(Math.max(0,crescent));
-                    maps.setVisibility(View.VISIBLE); play.setEnabled(true);
-                    state.setText(names.length+" multiplayer maps available");
+                    getSharedPreferences("settings", MODE_PRIVATE).edit().putString("tree", selected.toString()).apply();
+                    maps.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+                    maps.setSelection(Math.max(0, Arrays.asList(names).indexOf("[ZE] Crescent Island.bre")));
+                    String[] p = profiles.toArray(new String[0]);
+                    profile.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, p));
+                    profile.setSelection(Math.max(0, profiles.indexOf("shinja")));
+                    play.setEnabled(true);
+                    state.setText(names.length + " multiplayer maps, " + p.length + " AI profiles");
+                    // Device gate hook: start immediately with the intent's map and clans.
+                    if (getIntent().getBooleanExtra("autostart", false)) {
+                        String wanted = getIntent().getStringExtra("map");
+                        if (wanted != null && Arrays.asList(names).contains(wanted)) maps.setSelection(Arrays.asList(names).indexOf(wanted));
+                        start(false);
+                    }
                 });
             } catch (Exception ex) {
                 runOnUiThread(() -> { if (!isDestroyed() && selected.equals(root)) state.setText(ex.getMessage()); });
