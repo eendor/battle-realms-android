@@ -8,3 +8,5 @@ The read-only reference parsers are in tools/models.py. Model coordinates in the
 * LMD descriptors contain resource paths for mesh LODs, weights, skeletons and textures, and separately enumerate state and attachment commands. The viewer's resource set must be checked against actual named references. Full LMD command execution remains open.
 
 Installed Peasant, Archer and Spearman files have distinct Idle and Walk tracks. The two static building meshes read by the Skirmish fixture are D_Dojo_Building and D_PeasantHut_Building. Native rendering and on-device animation are separate Phase 2 checks.
+
+For the three viewer units, key times run from 0 to 1. The clip duration is measured in seconds. For example, Dragon Peasant Idle lasts 2.033333 seconds and Dragon Chemist Walk lasts 0.833333 seconds. The engine divides elapsed clip time by duration before sampling. The Peasant, Archer and Chemist high-detail rigs have 19, 19 and 27 bones respectively, with up to three nonzero influences per position. The device renderer sends the sampled bone transforms to the vertex shader. The CPU path accepts larger influence counts.

@@ -91,6 +91,11 @@ Map parseMap(View bytes) {
     return m;
 }
 
+Vec3 Map::terrainUV(int x,int y,int corner) const {
+    const auto& surface=at(x-x%2,y-y%2);
+    return {float(x%2+(corner&1))*.5f,1.f-float(y%2+(corner>>1))*.5f,float(surface.texture)};
+}
+
 float Map::floor(float x, float y) const {
     float u = std::clamp(x/tileSize,0.f,float(width-1)), v = std::clamp(y/tileSize,0.f,float(height-1));
     int i = std::min(int(u),width-2), j = std::min(int(v),height-2);

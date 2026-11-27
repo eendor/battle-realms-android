@@ -30,7 +30,7 @@ def main():
     if "INSTRUMENTATION_CODE: -1" not in result or f"sample_complete {run_id}" not in log:
         raise SystemExit("The map and gesture test did not finish")
     if args.output:
-        for name in ("selected", "panned", "zoomed"):
+        for name in ("selected", "animated", "panned", "zoomed"):
             src = f"/sdcard/Android/data/org.battlerealms.skirmish/files/{name}.png"
             run("pull", src, str(args.output / (name + ".png")))
     scene = log.rsplit("scene_ready map=", 1)[-1].splitlines()[0]

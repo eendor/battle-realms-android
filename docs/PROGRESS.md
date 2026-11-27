@@ -1,5 +1,9 @@
 # Native Android port progress
 
+## Current gate
+
+Phases 1 and 2 have passed. Phase 3 is in progress. The Phase 2 evidence below is for an ARM64 emulator at 960 × 540. Physical handset performance, a complete match, the full mobile HUD and audio are pending.
+
 ## Resumption audit, 2026-11-26
 
 Phase 1 already had read-only H2O, SAM/BRE, TTS, WBR, LMS, LSK, LWT, UI, WAV, AI profile, script export and XLSX inspection code. The installation inventory contains 121 loose files and 39,145 H2O members. The workbook export contains 201 sheets. IDA Pro 9.5 completed x86 autoanalysis of both desktop executables. Databases and assembly listings remain local in docs/re. The app and engine directories were empty.
@@ -27,4 +31,10 @@ Device gate remains open. On this AMD Windows host an API 25 ARM64 guest reached
 The 18 Phase 1 tests passed again in 81.501 seconds. The rebuilt host reader checked all 435 team starts in 97 maps against their interpolated elevations. The viewer now opens at an authored start. Crescent Island's native load resolved 109 texture layers and all five models with three working idle/walk rigs.
 
 The NDK zip matched the recorded SHA-1 on a fresh read. The debug APK at this checkpoint has SHA-256 `23619d029c1114f1ee17aff226f13cba174e806aaed56d3e91e35ba38400f27f` and passed APK Signature Scheme v2 verification. An API 27 ARM64 test device accepted an earlier debug build. Emulator 34.2.16 with the virt machine and host GPU now reports an ARM64 guest and OpenGL ES version 196609. The device test launches from the saved SAF grant, selects a Peasant, injects two-finger gestures and captures the resulting frames. The run and frame-time check are pending.
+
+### Passed on ARM64
+
+The debug APK with SHA-256 `1cfff6190fbc39f510421763542407e36e9962a675ca52ddd3e9c26d6f863fe0` displayed Crescent Island from the external SAF tree on the API 27 ARM64 emulator. The 65 × 65 map used 109 terrain layers and five real models. The test selected the Dragon Peasant, detected animated units with a stationary camera, panned to world (42.650, 98.924) and pinched from a camera extent of 10.000 to 6.061. The four complete five-second windows after the gestures measured 50.5, 51.1, 51.1 and 50.6 FPS, with 95th-percentile frame times of 31.9, 33.1, 33.2 and 32.4 ms. The renderer reported GLES 3.1 on the host Radeon RX 580 through Android Emulator's GLES translator. Run ID `71923b1050f047b0b71974cd50f23dfc` and the four screenshots are in the local ignored `generated/device-gpu/` directory.
+
+The first device run exposed a texture-array mipmap error in the emulator driver. The reader now builds and uploads separate mip levels. Visual inspection also revealed that each terrain texture covers four heightmap cells. The renderer uses that footprint, a ground-conforming selection ring, normalized clip key times and GPU skinning. The C++ checks cover every multiplayer map's UV footprints and both halves of idle animation.
 

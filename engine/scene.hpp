@@ -35,6 +35,7 @@ struct Map {
     std::vector<Tile> tiles;
     const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
     float floor(float x, float y) const;
+    Vec3 terrainUV(int x,int y,int corner) const;
     Vec2 villageSite() const;
 };
 Map parseMap(View bytes);
@@ -56,6 +57,10 @@ struct Rig {
     std::vector<Weight> weights;
     Clip idle, walk;
 };
+struct BonePalette {
+    std::vector<Quat> rotations;
+    std::vector<Vec3> shifts;
+};
 struct Model {
     std::string label;
     std::vector<Vertex> vertices;
@@ -64,6 +69,7 @@ struct Model {
     std::optional<Rig> rig;
     Image texture;
     float height{};
+    void pose(float seconds,bool walking,BonePalette& palette) const;
     void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;
 };
 Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building,

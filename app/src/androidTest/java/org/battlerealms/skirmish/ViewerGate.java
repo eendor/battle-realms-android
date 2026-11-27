@@ -105,15 +105,19 @@ public final class ViewerGate extends Instrumentation {
         return sample;
     }
 
-    private void requireChange(Bitmap a, Bitmap b) {
+    private int changedPixels(Bitmap a,Bitmap b,int left,int top,int right,int bottom) {
         int changed=0;
-        for (int y=8; y<48; ++y) for (int x=4; x<92; ++x) {
+        for (int y=top; y<bottom; ++y) for (int x=left; x<right; ++x) {
             int p=a.getPixel(x,y), q=b.getPixel(x,y);
             int delta=Math.abs(((p>>16)&255)-((q>>16)&255))+Math.abs(((p>>8)&255)-((q>>8)&255))
                     +Math.abs((p&255)-(q&255));
             if (delta>32) ++changed;
         }
-        if (changed<350) throw new AssertionError("Camera gesture did not change the scene");
+        return changed;
+    }
+
+    private void requireChange(Bitmap a, Bitmap b) {
+        if (changedPixels(a,b,4,8,92,48)<350) throw new AssertionError("Camera gesture did not change the scene");
     }
 
     @Override public void onStart() {
@@ -138,6 +142,11 @@ public final class ViewerGate extends Instrumentation {
             touch(down,MotionEvent.ACTION_DOWN,x,y); touch(down,MotionEvent.ACTION_UP,x,y);
             await(map,TextView.class,"Dragon Peasant");
             Bitmap selected=capture("selected");
+            SystemClock.sleep(400);
+            Bitmap animated=capture("animated");
+            if (changedPixels(selected,animated,34,16,62,38)<4)
+                throw new AssertionError("The units did not move on the stationary camera");
+            animated.recycle();
             pair(bounds,.13f,1);
             Bitmap panned=capture("panned");
             requireChange(selected,panned);
@@ -148,7 +157,7 @@ public final class ViewerGate extends Instrumentation {
             Log.i("BRViewerGate","gestures_passed "+runId);
             SystemClock.sleep(26000);
             Log.i("BRViewerGate","sample_complete "+runId);
-            results.putString("viewer","Crescent Island displayed; unit selected; two-contact pan and pinch changed pixels");
+            results.putString("viewer","Crescent Island rendered with moving units, Peasant selection, two-contact pan and pinch");
             finish(Activity.RESULT_OK,results);
         } catch (Throwable failure) {
             results.putString("failure",failure.toString());

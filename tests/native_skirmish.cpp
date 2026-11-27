@@ -15,6 +15,15 @@ int main(int argc,char** argv) {
             for (const auto& entry : maps.list()) {
                 auto map=br::parseMap(maps.read(entry.path));
                 br::require(!map.starts.empty(),"Missing starts in "+entry.path);
+                for (int y=0; y+2<map.height; y+=2) for (int x=0; x+2<map.width; x+=2) {
+                    auto first=map.terrainUV(x,y,0);
+                    auto last=map.terrainUV(x+1,y+1,3);
+                    auto topRight=map.terrainUV(x+1,y,0), bottomLeft=map.terrainUV(x,y+1,0);
+                    br::require(first.z==map.at(x,y).texture && last.z==first.z &&
+                                topRight.z==first.z && bottomLeft.z==first.z &&
+                                first.x==0 && first.y==1 && last.x==1 && last.y==0 &&
+                                topRight.x==.5f && bottomLeft.y==.5f,"Inconsistent terrain UV in "+entry.path);
+                }
                 for (const auto& start : map.starts) {
                     auto p=start.p;
                     br::require(std::abs(p.z-map.floor(p.x,p.y)-.5f)<.0001f,
@@ -46,6 +55,16 @@ int main(int argc,char** argv) {
                         motion=std::max(motion,br::dot(d,d));
                     }
                     br::require(motion>.000001f,"Animation did not move");
+                    if (!walk && m.rig->idle.duration>1.5f) {
+                        m.sample(m.rig->idle.duration*.7f,false,a);
+                        m.sample(m.rig->idle.duration*.86f,false,b);
+                        float shift=0;
+                        for (size_t i=0;i<a.size();++i) {
+                            auto d=a[i].p-b[i].p;
+                            shift=std::max(shift,br::dot(d,d));
+                        }
+                        br::require(shift>.000001f,"Idle held its last key early");
+                    }
                 }
                 std::cout << "  idle/walk";
             }

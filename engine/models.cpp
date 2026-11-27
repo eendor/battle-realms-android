@@ -104,14 +104,14 @@ Quat Quat::blend(Quat a, Quat b, float t) {
     return {q.w*k,q.x*k,q.y*k,q.z*k};
 }
 
-void Model::sample(float seconds, bool walking, std::vector<Vertex>& posed) const {
-    posed = vertices;
-    if (!rig) return;
-    const auto& s = *rig;
+void Model::pose(float seconds,bool walking,BonePalette& palette) const {
+    const auto& s = rig.value();
     const Clip& clip = walking ? s.walk : s.idle;
-    float time = std::fmod(seconds,clip.duration);
-    std::vector<Vec3> origin(s.parents.size());
-    std::vector<Quat> rotation(s.parents.size());
+    float time = std::fmod(seconds,clip.duration)/clip.duration;
+    auto& origin=palette.shifts;
+    auto& rotation=palette.rotations;
+    origin.resize(s.parents.size());
+    rotation.resize(s.parents.size());
     for (size_t i=0; i<origin.size(); ++i) {
         const Track& t = clip.tracks[i];
         Vec3 offset = s.local[i];
@@ -128,14 +128,23 @@ void Model::sample(float seconds, bool walking, std::vector<Vertex>& posed) cons
         origin[i] = parent < 0 ? offset : origin[parent]+rotation[parent].rotate(offset);
         rotation[i] = parent < 0 ? q : rotation[parent]*q;
     }
+    for (size_t i=0;i<origin.size();++i) origin[i]=origin[i]-rotation[i].rotate(s.bind[i]);
+}
+
+void Model::sample(float seconds, bool walking, std::vector<Vertex>& posed) const {
+    posed = vertices;
+    if (!rig) return;
+    const auto& s=*rig;
+    BonePalette palette;
+    pose(seconds,walking,palette);
     for (size_t i=0; i<posed.size(); ++i) {
         auto range=s.spans.at(positionIndex[i]);
         if (!range.count) continue;
         Vec3 p{}, n{};
         for (uint32_t j=0; j<range.count; ++j) {
             auto [b,w]=s.weights[range.first+j];
-            p=p+(origin[b]+rotation[b].rotate(vertices[i].p-s.bind[b]))*w;
-            n=n+rotation[b].rotate(vertices[i].n)*w;
+            p=p+(palette.shifts[b]+palette.rotations[b].rotate(vertices[i].p))*w;
+            n=n+palette.rotations[b].rotate(vertices[i].n)*w;
         }
         posed[i].p=p; posed[i].n=normalized(n);
     }
