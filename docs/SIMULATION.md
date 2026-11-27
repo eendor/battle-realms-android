@@ -1,0 +1,52 @@
+# Skirmish simulation
+
+`engine/sim.cpp`, `engine/nav.cpp`, `engine/catalog.cpp` and `engine/ai.cpp` implement the native Skirmish rules. The world advances at a fixed 20 Hz (`sim::TickHz`), separately from rendering. Commands from touch input, mouse and keyboard, and the AI all go through `World::issue`. Entity iteration order is stable and the only randomness is a seeded xorshift, so a given setup and command stream always replays the same way on the same build.
+
+## Verified sources
+
+| Rule | Source |
+| --- | --- |
+| Unit health, stamina (`MaxFatigue`, `FatigueRecovery`, `StaminaWhenRunning`), LOS, `LOSForestMult`, armor (`AM*`), terrain speed multipliers, hill multipliers, train costs, `DeathYinYangAwarded`, Battle Gear lists | Data_Units |
+| Weapon damage, `Recovery`, `MinRange`/`MaxRange`, class, damage class, `SiegeMult`, `AreaOfEffect`, `FirePointDamage`, `HeightDifferential` with `UpMultiplier`/`DownMultiplier` (high ground) | Data_Weapons |
+| Projectile speed, gravity and homing | Data_Projectiles via `AssociatedProjectile` |
+| Building health, LOS, costs, `BuildTime`, training slots, rate and time, fire thresholds, AI priorities | Data_Buildings, Data_BuildingTechTree |
+| Starting resources, storage caps per hut and Town Square, carry capacity (×1000 milli-units, routine 0x5E9C62), population caps, peasant schedule (routine 0x580253) | Data_Clans, docs/re/ECONOMY.md |
+| Starting towns and armies | Data_StartingTowns, Data_StartingArmies (size index 0 large, 1 medium, 2 small) |
+| Battle Gear cost, time, ability, and the building where it is acquired | Data_BattleGear and Enum_BattleGearAcquisitionType, matched to Enum_BuildingType symbols |
+| Ability usage, toggle, stamina cost and drain, charges, `SetWeapon`, invulnerability, immobility, healing, direct damage | Data_Abilities |
+| Zen Masters: Keep slots with `UnitIn = -1`, rice, water and `YinYangTrainCost` points | Data_Buildings, Data_Units |
+| Yin/Yang score: `DamageToYinYangRatio`, `ReceivedDamageYYMultiplier`, `YinYangScoreToPointMin`/`Max`, `MaximumYinYangPoints` | Data_WorldVariables |
+| Walk and run speed: root (Pelvis) forward travel over one `*_Walk_00`/`*_Run_00` loop. For example, Dragon Peasant walks 2.398 units in 1.033 s (2.32 u/s) and runs 4.487 in 0.767 s (5.85 u/s). | LSK skeletons |
+| Unit radius and building footprint: horizontal bounds of the resolved LMS mesh | LMD → LMS |
+| Terrain composition per tile (dirt, forest, grass, mud, rice, rock, snow) | TTS material letter and kind |
+| Rice placements (`OBJECT_STATIC_RICEWILD`) | Level object section, docs/LEVELS.md |
+
+## Provisional rules
+
+These rules are marked in code. The workbook or the decompiled code does not yet define them. Each stays here until a focused reverse-engineering check replaces it.
+
+* **Harvest yield:** each work swing yields 1000 milli-units (one rice or water), with a one-second swing. Routine 0x5CE07D adds `(plant[+0x90] × 1000) >> 16` milli-rice per gather, so the plant field is 16.16 fixed point. Its initializer is not yet traced.
+* Wild rice regrows without limit and one peasant works each plant. A rice field adds four plant slots.
+* Drop-off at Peasant Huts and Town Squares. Water comes from completed Wells or any walkable cell next to water deeper than `Grid::wadeDepth`.
+* Construction adds `1/BuildTime` progress per builder per second. Repair restores `MaxHealth × BuildingRepairMult / BuildTime` per second.
+* Health regenerates at `HealthRecoveryRate` per second up to `MaxHealthRecovery × MaxHealth`, after five seconds without damage.
+* Exhausted units (stamina 0) cannot run until stamina is back to 25 percent.
+* High-ground bonus applies when the attacker is more than the weapon's `HeightDifferential` above the target (`DownMultiplier`), and the uphill penalty in the reverse case (`UpMultiplier`).
+* The Yin/Yang threshold for the next point interpolates linearly from Min to Max across `MaximumYinYangPoints`.
+* Fire level rises by `FirePointDamage/100 × Flammability` per hit and burns `fire × MaxFireDamagePerSec`. It decays below `FireExtinguishPoint` and grows above `FireConsumePoint`. `MilliwaterPerFireUnit` milliwater lowers it by 0.01.
+* Forest concealment: an enemy in a forest tile is visible only within `LOS × LOSForestMult` of a friendly unit, or for two seconds after it is hit. Units entering a forest raise a Birds event that briefly reveals the area to every player.
+* Navigation uses one-unit cells. Cells are blocked by water deeper than 0.45 units, a rise steeper than 1.1 per unit, map edges and building footprints.
+* Magic objects (`CreateMagicAtTarget`) emit a `Gear` event as a visual placeholder. The game does not yet simulate them.
+* Lotus and Wolf battle gear acquired through non-building rules (for example `LOTUS_EAT_PEASANT`) has no acquisition building and cannot be bought yet.
+
+## Pathfinding and movement
+
+A* runs on 8-connected cells with octile cost, no corner cutting and a node budget. When the goal is unreachable it returns the path to the closest node found. Paths are string-pulled using an exact Amanatides-Woo cell traversal. Units replan every two seconds and when blocked. They slide along an axis around grazed corners. A unit that stays stuck for about four seconds abandons the move. Formation slots fan group moves out on a square grid. Soft separation pushes overlapping units apart, except units that are harvesting or building. This prevents stacking and deadlock.
+
+## Skirmish AI
+
+`parseProfile` reads `[AIPlayerSettings]` from AIProfiles/*.ini. Attention span sets how often the AI replans (1–3 s). Intelligence sets the peasant reserve. Aggressiveness sets the size of the first attack wave, and each later wave adds two units. Battle_Gear_Usage and Hero_Usage set the chance of buying gear, toggling it in combat and summoning Zen Masters. Buildings are ordered by `AIMustHaveFirstPass` and then `AIBuildingPriority`. The number of huts grows with population. Rice fields are built when idle workers have no free plant. The AI fills training buildings before it adds more of them. It advances existing warriors to tier 2 before converting peasants. It defends when enemies come within 22 units of a building. It attacks the nearest known enemy building, then sweeps the remaining units.
+
+## Verification
+
+From `android_port/` build the host target with Ninja and run `check_match <game-dir> scenario` and `check_match <game-dir> match [seconds] [map] [clanA] [clanB] [seed]`. The scenario checks peasant spawning, rice and water deposits, Dojo and Target Range construction, a tier 1 Spearman and tier 2 Dragon Warrior, stamina drain and recovery, the high-ground multipliers (×1.25 and ×0.75 for the Dragon Warrior's sword), Fire Arrows bought at the Fireworks Factory and fired, Otomo summoned with a Yin/Yang point, and victory over the enemy. A match fails if it softlocks (no health change in ten minutes), has no winner, grows entities or projectiles past their limits, or the AI never builds or trains.

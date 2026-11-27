@@ -1,0 +1,239 @@
+#pragma once
+// Deterministic fixed-step Skirmish simulation. Every gameplay number comes
+// from Battle Realms.xlsx, the installed map/model files, or a documented
+// provisional rule listed in docs/SIMULATION.md.
+#include "nav.hpp"
+#include "rules.hpp"
+#include "scene.hpp"
+#include <deque>
+#include <map>
+#include <set>
+
+namespace br::sim {
+constexpr int TickHz=20;
+constexpr float Dt=1.f/TickHz;
+
+// Terrain compositions from the TTS tilesets (Enum_TerrainCompositionType order).
+enum class Ground : uint8_t { Dirt, Forest, Grass, Mud, Rice, Rock, Snow, Water, Count };
+
+struct Weapon {
+    int type{-1};
+    float damage{}, recovery{1}, minRange{}, maxRange{}, aoe{}, siege{1}, fire{};
+    float heightDiff{1.2f}, up{1}, down{1};
+    int cls{-1}, damageClass{-1}, projectile{-1};
+    float projectileSpeed{20}, gravity{6};
+    bool homing{true};
+    bool valid() const { return type>=0; }
+};
+struct Ability {
+    int type{-1}, usage{0};
+    bool toggle{}, autoOff{}, invulnerable{}, immobile{}, affectEnemies{}, affectAllies{}, affectUnits{}, affectBuildings{};
+    int charges{}, setWeapon{-1}, createMagic{-1};
+    float range{}, staminaMin{}, staminaCost{}, staminaDrain{}, healthPercent{}, damage{}, damageClassIndex{-1};
+    bool healOverTime{};
+};
+struct UnitKind {
+    int type{-1}, clan{-1}, cls{-1}, model{-1};
+    std::string name, descriptor;
+    float hp{100}, regen{}, regenCap{1}, stamina{100}, recovery{}, runDrain{};
+    float walk{2}, run{4}, los{16}, losForest{.5f}, radius{.45f}, up{1}, down{1};
+    std::array<float,size_t(Ground::Count)> ground{};
+    std::array<float,6> armor{1,1,1,1,1,1};  // Enum_DamageClassType order
+    Weapon melee, missile;
+    int rice{}, water{}, yinyang{}, deathYY{};
+    bool attacks{true}, peasant{}, hero{};
+    std::vector<int> gear;  // battle gear types this unit can use
+    std::array<int,3> needs{-1,-1,-1};
+};
+struct BuildingKind {
+    int type{-1}, clan{-1}, model{-1};
+    std::string name, symbol, descriptor;
+    float hp{500}, los{25}, buildTime{30}, maxFire{8}, extinguish{.25f}, consume{.85f};
+    float flammability{1};
+    std::array<float,6> armor{1,1,1,1,1,1};
+    Vec2 lo{-3,-3}, hi{3,3};
+    int rice{}, water{};
+    bool hut{}, keep{}, well{}, riceField{}, dropOff{}, unique{};
+    std::vector<Training> slots;
+    std::vector<int> prerequisites;
+    int aiPriority{99}, aiMax{1}, aiClass{-1};
+    bool aiFirstPass{};
+};
+struct GearKind { int type{-1}, ability{-1}, building{-1}, rice{}, water{}; float seconds{5}; std::string name; };
+
+struct Catalog {
+    std::map<int,UnitKind> units;
+    std::map<int,BuildingKind> buildings;
+    std::map<int,GearKind> gear;
+    std::map<int,Ability> abilities;
+    const Rules* rules{};
+    std::vector<std::string> warnings;
+    std::map<int,std::string> modelOf, buildingModelOf;  // unit/building type -> model cache key
+    static Catalog build(const Rules& rules);
+    // Loads the clans' rigs and meshes for root-motion speeds, radii and footprints.
+    void measure(ModelLibrary& library,const std::set<int>& clans,std::map<std::string,Model>& cache);
+    Weapon weapon(int type) const;
+    const UnitKind& unit(int t) const { return units.at(t); }
+    const BuildingKind& building(int t) const { return buildings.at(t); }
+};
+
+enum class Kind : uint8_t { Unit, Building };
+enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish };
+enum class Resource : uint8_t { None, Rice, Water };
+enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
+
+struct Entity {
+    int id{-1}, owner{-1}, type{-1};
+    Kind kind{Kind::Unit};
+    bool alive{true}, hidden{};
+    Vec2 pos{}, goal{};
+    float z{}, facing{}, hp{1}, maxHp{1};
+    // Units
+    Order order{Order::Idle};
+    Stance stance{Stance::Default};
+    Resource job{Resource::None};
+    int target{-1}, node{-1}, buildType{-1};
+    bool run{}, force{}, exhausted{};
+    float stamina{}, cooldown{}, work{}, lastHit{-100}, animTime{};
+    Anim anim{Anim::Idle};
+    int carryRice{}, carryWater{};  // milli-units, compared against 1000 * clan capacity
+    std::vector<Vec2> path;
+    size_t step{};
+    int repath{}, stuck{};
+    int ability{-1}; bool abilityOn{}; int charges{};
+    int ignore{-1}; float ignoreUntil{};  // target found unreachable
+    std::set<int> attackers;
+    // Buildings
+    float progress{1}, fire{}, trainLeft{};
+    bool complete{true};
+    std::deque<int> queue;     // units waiting inside
+    int training{-1}, trainSlot{-1};
+    std::deque<int> produce;   // keep summons waiting for a slot
+    int gearResearch{-1}; float gearLeft{};
+    Vec2 rally{};
+};
+struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; };  // bit per player
+struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; float mult; };
+
+struct Player {
+    int id{}, clan{}, team{};
+    std::string name;
+    float rice{}, water{};
+    int points{}; float score{};
+    int spawnLeft{};  // milliseconds until the next peasant
+    bool alive{true}, ai{};
+    Vec2 start{};
+    std::set<int> gear;  // purchased battle gear
+    int kills{}, losses{};
+};
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat } type; int player; int entity; Vec2 pos; int value{}; };
+
+struct Command {
+    enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
+                ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish } type{Move};
+    int player{};
+    std::vector<int> units;
+    Vec2 point{};
+    int target{-1}, value{-1};
+    bool force{}, flag{};
+};
+
+struct MatchSetup {
+    std::vector<std::pair<int,bool>> players;  // clan, ai
+    int town{1}, army{2};                      // Enum_StartingTownType / ArmyType size offset (0 large .. 2 small)
+    int cap{-1};                               // population cap, defaults to the clan NormalUnitCap
+    uint32_t seed{1};
+};
+
+class World {
+public:
+    World(const Catalog& catalog,const Map& map,const MatchSetup& setup);
+    void issue(const Command& c);
+    void step();
+    // Queries
+    const Catalog& catalog() const { return cat_; }
+    const Map& map() const { return map_; }
+    const Grid& grid() const { return grid_; }
+    std::vector<Entity>& entities() { return ents_; }
+    const std::vector<Entity>& entities() const { return ents_; }
+    std::vector<Player>& players() { return players_; }
+    const std::vector<Player>& players() const { return players_; }
+    const std::vector<RiceNode>& rice() const { return rice_; }
+    const std::vector<Projectile>& projectiles() const { return shots_; }
+    std::vector<Event> events;  // cleared by the caller
+    uint64_t tick() const { return tick_; }
+    float seconds() const { return tick_*Dt; }
+    int winner() const { return winner_; }
+    bool over() const { return winner_>=-1 && finished_; }
+    Entity* get(int id) { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
+    const Entity* get(int id) const { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
+    int population(int player) const;
+    int cap(int player) const;
+    int riceCap(int player) const;
+    int waterCap(int player) const;
+    bool canPlace(int player,int type,Vec2 at) const;
+    bool canAfford(int player,int rice,int water) const;
+    bool prerequisitesMet(int player,int buildingType) const;
+    bool hasComplete(int player,int buildingType) const;
+    int count(int player,int buildingType,bool completeOnly) const;
+    bool visible(int player,Vec2 p) const;
+    bool explored(int player,Vec2 p) const;
+    bool sees(int player,const Entity& e) const;
+    Ground ground(Vec2 p) const;
+    float radius(const Entity& e) const;
+    Vec2 edgeTowards(const Entity& building,Vec2 from) const;
+    bool isEnemy(int a,int b) const { return a!=b && a>=0 && b>=0 && players_[a].team!=players_[b].team; }
+    int spawnUnit(int player,int type,Vec2 at);
+    int placeBuilding(int player,int type,Vec2 at,bool complete);
+    bool gearReady(const Entity& u) const;
+    int fogWidth() const { return fogW_; }
+    int fogHeight() const { return fogH_; }
+    const std::vector<uint8_t>& fog(int player) const { return fog_[player]; }  // 0 unknown 1 explored 2 visible
+    uint32_t random();
+    float multiplier(const Entity& attacker,const Entity& target,const Weapon& w) const;
+    void destroy(int id) { if (auto* e=get(id)) killed(*e,-1); }  // scenario setup and scripted removal
+private:
+    const Catalog& cat_;
+    const Map& map_;
+    Grid grid_;
+    std::vector<Entity> ents_;
+    std::vector<Player> players_;
+    std::vector<RiceNode> rice_;
+    std::vector<Projectile> shots_;
+    std::vector<Ground> ground_;
+    std::vector<std::vector<uint8_t>> fog_;
+    int fogW_{}, fogH_{};
+    uint64_t tick_{};
+    uint32_t rng_;
+    int cap_{};
+    int winner_{-2};
+    bool finished_{};
+    void think(Entity& u);
+    void moveUnit(Entity& u,float speed);
+    bool travel(Entity& u,Vec2 to,float reach);
+    void setPath(Entity& u,Vec2 to);
+    void attack(Entity& u,Entity& t);
+    void damage(Entity& t,float amount,int damageClass,int sourcePlayer,int sourceEntity);
+    const Weapon& weaponFor(const Entity& u,float distance) const;
+    int nearestEnemy(const Entity& u,float range) const;
+    int nearestDropOff(const Entity& u) const;
+    int findRice(const Entity& u);
+    Vec2 waterPoint(const Entity& u) const;
+    void updateBuilding(Entity& b);
+    void updateProjectiles();
+    void updateFog();
+    void spawnPeasants();
+    void killed(Entity& e,int byPlayer);
+    void award(int player,float score);
+    void checkVictory();
+    void startTraining(Entity& b);
+    void finishTraining(Entity& b);
+    void block(const Entity& b,bool on);
+    float speedOf(const Entity& u) const;
+    void applyAbility(Entity& u,const Ability& a,Vec2 at,int target);
+    Weapon swapped_;
+};
+
+// Fill the map with players using authored starts, workbook towns and armies.
+std::vector<Vec2> startPositions(const Map& map,size_t players);
+}

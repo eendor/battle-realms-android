@@ -130,6 +130,24 @@ Map parseMap(View bytes) {
     return m;
 }
 
+void Map::applyTileset(View tts) {
+    composition.fill(-1);
+    Reader r(tts);
+    require(r.get<uint32_t>()==4,"Unsupported TTS version");
+    r.take(4); r.string();
+    auto count=r.get<uint32_t>();
+    require(count<=256,"Invalid TTS material count");
+    for (uint32_t i=0;i<count;++i) {
+        r.string();
+        auto code=r.get<uint8_t>();
+        r.string();
+        auto kind=r.get<uint32_t>();
+        r.take(4);
+        require(kind<16,"Invalid TTS composition");
+        composition[code]=int8_t(kind);
+    }
+}
+
 Vec3 Map::terrainUV(int x,int y,int corner) const {
     const auto& surface=at(x-x%2,y-y%2);
     return {float(x%2+(corner&1))*.5f,1.f-float(y%2+(corner>>1))*.5f,float(surface.texture)};

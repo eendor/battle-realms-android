@@ -12,7 +12,8 @@ public:
     explicit Rules(File workbook);
     using Table=std::map<int,DataRow>;
     Table units, buildings, clans, weapons, gear, abilities, techniques, upgrades;
-    Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies;
+    Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies, models, projectiles;
+    std::map<int,std::string> buildingSymbols, acquisitionSymbols, unitSymbols;
     DataRow world;
     std::map<int,std::vector<Training>> training;
     std::map<int,std::vector<int>> prerequisites;

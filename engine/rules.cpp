@@ -23,6 +23,9 @@ Rules::Rules(File file) {
     pathing=keyed(book,"Data_PathingCategory","Category"); forests=keyed(book,"Data_ForestAlerts");
     startingTowns=keyed(book,"Data_StartingTowns"); startingArmies=keyed(book,"Data_StartingArmies");
     world=keyed(book,"Data_WorldVariables").at(0);
+    models=keyed(book,"Data_Models"); projectiles=keyed(book,"Data_Projectiles");
+    for (auto& [id,row] : keyed(book,"Enum_BattleGearAcquisitionType","Code")) acquisitionSymbols[id]=row.text("Description");
+    for (auto& [id,row] : keyed(book,"Enum_UnitType","Code")) unitSymbols[id]=row.text("Description");
     auto classes=keyed(book,"Enum_UnitClassType","Code");
     auto role=std::find_if(classes.begin(),classes.end(),[](const auto& row) {
         return row.second.text("Description")=="UNITCLASS_PEASANT";
@@ -38,6 +41,7 @@ Rules::Rules(File file) {
         else if (symbol=="DAMAGECLASS_EXPLOSIVE") armorColumns[id]="AMExplosive";
     }
     auto symbols=keyed(book,"Enum_BuildingType","Code");
+    for (auto& [id,row] : symbols) buildingSymbols[id]=row.text("Description");
     for (const auto& [id,building] : buildings) {
         int clan=building.integer("Clan");
         const auto& symbol=symbols.at(id).text("Description");

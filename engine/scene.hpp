@@ -35,6 +35,9 @@ struct Map {
     struct RicePlant { Vec3 position, adjacent; uint32_t cell; };
     std::vector<RicePlant> rice;
     std::vector<Tile> tiles;
+    // TTS material letter -> Enum_TerrainCompositionType, -1 when unknown.
+    std::array<int8_t,256> composition{};
+    void applyTileset(View tts);
     const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
     float floor(float x, float y) const;
     Vec3 terrainUV(int x,int y,int corner) const;
@@ -52,12 +55,17 @@ struct Track {
 struct Clip { float duration{}; std::vector<Track> tracks; };
 struct Span { uint32_t first, count; };
 struct Weight { uint32_t bone; float weight; };
+enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, Count };
 struct Rig {
     std::vector<Vec3> local, bind;
     std::vector<int32_t> parents;
     std::vector<Span> spans;
     std::vector<Weight> weights;
     Clip idle, walk;
+    std::array<Clip,size_t(Anim::Count)> extra;  // Run and later, indexed by Anim
+    // World units per second, from the root bone's forward travel over one cycle.
+    float walkSpeed{}, runSpeed{};
+    const Clip& clip(Anim a) const;
 };
 struct BonePalette {
     std::vector<Quat> rotations;
@@ -71,11 +79,24 @@ struct Model {
     std::optional<Rig> rig;
     Image texture;
     float height{};
-    void pose(float seconds,bool walking,BonePalette& palette) const;
+    Vec2 lo{}, hi{};  // horizontal mesh bounds
+    void pose(float seconds,Anim anim,BonePalette& palette) const;
+    void pose(float seconds,bool walking,BonePalette& palette) const { pose(seconds,walking?Anim::Walk:Anim::Idle,palette); }
     void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;
 };
 Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building,
                 std::vector<std::string>& warnings);
+// Resolves workbook Data_Models descriptors (for example D_ARCHER.lmd) through
+// the resource names listed inside each LMD, for every clan's folders.
+class ModelLibrary {
+public:
+    explicit ModelLibrary(Archive& archive);
+    Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings);
+    std::optional<std::string> find(const std::string& basename) const;
+private:
+    Archive& archive_;
+    std::unordered_map<std::string,std::string> byName_;
+};
 struct Scene {
     Map map;
     std::vector<Image> tiles;

@@ -31,6 +31,8 @@ void parseMesh(View bytes, Model& m, std::string& material) {
         Vertex v{pos.at(m.positionIndex[i]), normals.at(normalIndex[i]), uv.at(uvIndex[i])};
         m.vertices.push_back(v);
         m.height = std::max(m.height,v.p.z);
+        m.lo={std::min(m.lo.x,v.p.x),std::min(m.lo.y,v.p.y)};
+        m.hi={std::max(m.hi.x,v.p.x),std::max(m.hi.y,v.p.y)};
     }
     require(!m.indices.empty(), "Empty LMS mesh");
 }
@@ -66,6 +68,10 @@ Rig parseRig(View skeleton, View weights, const std::string& id) {
         auto name = canonical(r.string());
         float duration = r.get<float>();
         Clip* clip = name == id+"_idle_00" ? &rig.idle : name == id+"_walk_00" ? &rig.walk : nullptr;
+        static constexpr std::pair<const char*,Anim> named[]={
+            {"_run_00",Anim::Run},{"_attmel_00",Anim::Melee},{"_attmis_00",Anim::Missile},
+            {"_death_00",Anim::Death},{"_riceharv_00",Anim::Harvest},{"_build_00",Anim::Build}};
+        for (auto [suffix,anim] : named) if (name==id+suffix) clip=&rig.extra[size_t(anim)];
         if (clip) {
             require(duration > 0 && std::isfinite(duration), "Invalid animation duration");
             clip->duration = duration;
@@ -83,6 +89,16 @@ Rig parseRig(View skeleton, View weights, const std::string& id) {
         }
     }
     require(r.left()==0 && !rig.idle.tracks.empty() && !rig.walk.tracks.empty(), "Missing Skirmish animation");
+    // Root motion: the first bone's forward travel over one loop is the locomotion speed.
+    auto travel=[&](const Clip& c) {
+        if (c.tracks.empty() || c.duration<=0) return 0.f;
+        const auto& t=c.tracks[0].translations;
+        if (t.size()<2) return 0.f;
+        auto d=t.back()-t.front();
+        return std::sqrt(d.x*d.x+d.y*d.y)/c.duration;
+    };
+    rig.walkSpeed=travel(rig.walk);
+    rig.runSpeed=travel(rig.extra[size_t(Anim::Run)]);
     return rig;
 }
 }
@@ -104,10 +120,20 @@ Quat Quat::blend(Quat a, Quat b, float t) {
     return {q.w*k,q.x*k,q.y*k,q.z*k};
 }
 
-void Model::pose(float seconds,bool walking,BonePalette& palette) const {
+const Clip& Rig::clip(Anim a) const {
+    if (a==Anim::Idle) return idle;
+    if (a==Anim::Walk) return walk;
+    const auto& c=extra[size_t(a)];
+    if (!c.tracks.empty()) return c;
+    return a==Anim::Run ? walk : idle;
+}
+
+void Model::pose(float seconds,Anim anim,BonePalette& palette) const {
     const auto& s = rig.value();
-    const Clip& clip = walking ? s.walk : s.idle;
-    float time = std::fmod(seconds,clip.duration)/clip.duration;
+    const Clip& clip = s.clip(anim);
+    bool loopsInPlace = anim==Anim::Walk || anim==Anim::Run;
+    float time = anim==Anim::Death ? std::min(seconds,clip.duration*.999f)/clip.duration
+                                   : std::fmod(seconds,clip.duration)/clip.duration;
     auto& origin=palette.shifts;
     auto& rotation=palette.rotations;
     origin.resize(s.parents.size());
@@ -122,6 +148,10 @@ void Model::pose(float seconds,bool walking,BonePalette& palette) const {
             float dt=t.times[hi]-t.times[lo];
             float f=dt>0 ? std::clamp((time-t.times[lo])/dt,0.f,1.f) : 0;
             if (!t.translations.empty()) offset=t.translations[lo]*(1-f)+t.translations[hi]*f;
+            // The simulation owns horizontal travel; keep the root over its start key.
+            if (loopsInPlace && s.parents[i]<0 && !t.translations.empty()) {
+                offset.x=t.translations.front().x; offset.y=t.translations.front().y;
+            }
             if (!t.rotations.empty()) q=Quat::blend(t.rotations[lo],t.rotations[hi],f);
         }
         int parent=s.parents[i];
@@ -174,6 +204,108 @@ Model loadModel(Archive& archive, const std::string& id, const std::string& labe
             m.rig=std::move(rig);
         } catch (const std::runtime_error& error) {
             warnings.push_back("model_animation id="+id+" fallback=bind_pose reason="+error.what());
+        }
+    }
+    return m;
+}
+
+namespace {
+// LMD descriptors are binary command lists with UTF-16LE resource names.
+std::vector<std::string> descriptorNames(View bytes) {
+    std::vector<std::string> names;
+    std::string run;
+    auto flush=[&] {
+        auto dot=run.rfind('.');
+        if (run.size()>=5 && dot!=run.npos && run.size()-dot>=4) names.push_back(canonical(run));
+        run.clear();
+    };
+    // Tagged strings have a five-byte prefix, so names sit at either byte parity.
+    for (size_t parity=0;parity<2;++parity) {
+        for (size_t i=parity;i+1<bytes.size();i+=2) {
+            char16_t c=char16_t(bytes[i]|bytes[i+1]<<8);
+            if (c>=0x20 && c<0x7f && c!='"') run.push_back(char(c));
+            else flush();
+        }
+        flush();
+    }
+    return names;
+}
+std::string stem(const std::string& name) {
+    auto slash=name.find_last_of('/');
+    auto base=slash==name.npos ? name : name.substr(slash+1);
+    auto dot=base.rfind('.');
+    return dot==base.npos ? base : base.substr(0,dot);
+}
+}
+
+ModelLibrary::ModelLibrary(Archive& archive) : archive_(archive) {
+    for (const auto& m : archive.list()) {
+        auto path=canonical(m.path);
+        auto slash=path.find_last_of('/');
+        byName_.emplace(slash==path.npos ? path : path.substr(slash+1),path);
+    }
+}
+std::optional<std::string> ModelLibrary::find(const std::string& name) const {
+    auto key=canonical(name);
+    if (archive_.list().size() && key.find('/')!=key.npos) {
+        auto slash=key.find_last_of('/');
+        auto it=byName_.find(key.substr(slash+1));
+        if (it!=byName_.end() && it->second==key) return key;
+        key=key.substr(slash+1);
+    }
+    auto it=byName_.find(key);
+    if (it==byName_.end()) return std::nullopt;
+    return it->second;
+}
+
+Model ModelLibrary::load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings) {
+    auto lmd=find(descriptor);
+    require(lmd.has_value(),"Missing model descriptor "+descriptor);
+    auto names=descriptorNames(archive_.read(*lmd));
+    auto id=stem(descriptor);
+    std::string skeleton;
+    std::vector<std::string> weights;
+    for (auto& n : names) {
+        if (n.ends_with(".lsk") && skeleton.empty()) skeleton=n;
+        if (n.ends_with(".lwt")) weights.push_back(n);
+    }
+    // Prefer the high-detail mesh, then the descriptor's own stem, then building meshes.
+    std::vector<std::pair<std::string,std::string>> candidates;
+    std::stable_sort(weights.begin(),weights.end(),[](auto& a,auto& b){
+        return stem(a).ends_with("_hp") > stem(b).ends_with("_hp"); });
+    for (auto& w : weights) candidates.emplace_back(stem(w)+".lms",w);
+    candidates.emplace_back(id+"_hp.lms",id+"_hp.lwt");
+    candidates.emplace_back(id+".lms",id+".lwt");
+    candidates.emplace_back(id+"_building.lms","");
+    Model m;
+    m.label=label;
+    std::string material, chosenWeight;
+    bool found=false;
+    for (auto& [mesh,weight] : candidates) {
+        auto path=find(mesh);
+        if (!path) continue;
+        parseMesh(archive_.read(*path),m,material);
+        chosenWeight=weight; found=true; break;
+    }
+    require(found,"No mesh for "+descriptor);
+    auto dotPos=material.rfind('.');
+    auto texture=find(dotPos==material.npos ? material+".tga" : material.substr(0,dotPos)+".tga");
+    try {
+        require(texture.has_value(),"missing");
+        m.texture=decodeTga(archive_.read(*texture));
+    } catch (const std::runtime_error& error) {
+        m.texture={1,1,{168,159,143,255}};
+        warnings.push_back("model_texture model="+descriptor+" material="+material+" reason="+error.what());
+    }
+    if (!skeleton.empty() && !chosenWeight.empty()) {
+        try {
+            auto lsk=find(skeleton), lwt=find(chosenWeight);
+            require(lsk && lwt,"missing skeleton "+skeleton+(lsk?"(ok)":"(none)")+" or weights "+chosenWeight+(lwt?"(ok)":"(none)"));
+            auto rig=parseRig(archive_.read(*lsk),archive_.read(*lwt),stem(skeleton));
+            for (auto index : m.positionIndex) require(index<rig.spans.size(),"Skin does not fit mesh");
+            m.rig=std::move(rig);
+        } catch (const std::runtime_error& error) {
+            warnings.push_back("model_animation model="+descriptor+" fallback=bind_pose reason="+error.what());
         }
     }
     return m;

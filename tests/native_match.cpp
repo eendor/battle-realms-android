@@ -1,0 +1,284 @@
+// Headless Phase 3 and Phase 4 gates against the installed Battle Realms data.
+//   check_match <game-dir> scenario        scripted economy, alchemy, gear, Zen Master and combat
+//   check_match <game-dir> match [seconds] AI vs AI 1v1 on Crescent Island until victory
+#include "ai.hpp"
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+using namespace br;
+using namespace br::sim;
+
+namespace {
+std::filesystem::path root;
+File open(const std::string& name) { return File(std::fopen((root/name).string().c_str(),"rb"),std::fclose); }
+std::string text(const std::filesystem::path& p) { std::ifstream f(p,std::ios::binary); std::stringstream s; s<<f.rdbuf(); return s.str(); }
+
+struct Fixture {
+    Rules rules{open("Battle Realms.xlsx")};
+    Map map;
+    Catalog catalog;
+    std::map<std::string,Model> models;
+    Fixture(const std::string& level,const std::set<int>& clans) {
+        Archive maps(open("Levels/Levels_Multi.H2O"));
+        map=parseMap(maps.read(level));
+        auto tts=open("Terrain/"+map.tileset+".tts");
+        require(bool(tts),"Missing tileset "+map.tileset);
+        Bytes bytes;
+        std::fseek(tts.get(),0,SEEK_END); bytes.resize(size_t(std::ftell(tts.get()))); std::fseek(tts.get(),0,SEEK_SET);
+        require(std::fread(bytes.data(),1,bytes.size(),tts.get())==bytes.size(),"Short tileset read");
+        map.applyTileset(bytes);
+        catalog=Catalog::build(rules);
+        Archive archive(open("Models/Models.H2O"));
+        ModelLibrary library(archive);
+        catalog.measure(library,clans,models);
+    }
+};
+
+int typeNamed(const Catalog& c,const std::string& symbol) {
+    for (auto& [id,b] : c.buildings) if (b.symbol==symbol) return id;
+    throw std::runtime_error("No building "+symbol);
+}
+int unitNamed(const Rules& r,const std::string& symbol) {
+    for (auto& [id,s] : r.unitSymbols) if (s==symbol) return id;
+    throw std::runtime_error("No unit "+symbol);
+}
+void run(World& w,float seconds,const std::function<bool()>& until={}) {
+    int ticks=int(seconds*TickHz);
+    for (int i=0;i<ticks;++i) { w.step(); w.events.clear(); if (until && until()) return; }
+}
+std::vector<int> owned(World& w,int player,int type) {
+    std::vector<int> ids;
+    for (auto& e : w.entities()) if (e.alive && !e.hidden && e.owner==player && e.kind==Kind::Unit && (type<0 || e.type==type)) ids.push_back(e.id);
+    return ids;
+}
+
+int scenario() {
+    Fixture f("[ZE] Crescent Island.bre",{0,3});
+    for (auto& w : f.catalog.warnings) std::cerr<<"warning "<<w<<'\n';
+    const auto& peasantKind=f.catalog.unit(f.rules.peasants.at(0));
+    require(peasantKind.walk>2 && peasantKind.walk<2.6f && peasantKind.run>5,"Root-motion locomotion speed not recovered");
+    std::cout<<"Dragon Peasant walk "<<peasantKind.walk<<" run "<<peasantKind.run<<" u/s\n";
+    MatchSetup setup; setup.players={{0,false},{3,false}}; setup.town=2; setup.army=2;
+    World w(f.catalog,f.map,setup);
+    std::cout<<"navigation blocked fraction "<<w.grid().blockedFraction()<<'\n';
+    auto& me=w.players()[0];
+    require(w.grid().component(me.start)==w.grid().component(w.players()[1].start),"Starts are not connected by land");
+    int peasant=f.rules.peasants.at(0);
+    float startRice=me.rice, startWater=me.water;
+    // 1. Peasants spawn from the hut on the workbook schedule.
+    size_t before=owned(w,0,peasant).size();
+    run(w,30);
+    size_t after=owned(w,0,peasant).size();
+    require(after>before,"No peasant spawned at the hut");
+    std::cout<<"peasants "<<before<<" -> "<<after<<" after 30 s\n";
+    // 2. Harvest rice and water.
+    auto ps=owned(w,0,peasant);
+    std::vector<int> riceCrew(ps.begin(),ps.begin()+std::min<size_t>(ps.size(),2)), waterCrew(ps.begin()+riceCrew.size(),ps.end());
+    Command c{Command::Gather,0,riceCrew}; c.value=int(Resource::Rice); w.issue(c);
+    c.units=waterCrew; c.value=int(Resource::Water); w.issue(c);
+    run(w,70);
+    std::cout<<"rice "<<startRice<<" -> "<<me.rice<<", water "<<startWater<<" -> "<<me.water<<'\n';
+    require(me.rice>startRice && me.water>startWater,"Harvest did not deposit rice and water");
+    // 3. Build a Dojo with two peasants.
+    int dojo=typeNamed(f.catalog,"BUILDING_D_DOJO"), range=typeNamed(f.catalog,"BUILDING_D_TARGETRANGE");
+    auto place=[&](int type) {
+        for (int ring=2;ring<20;++ring) for (int a=0;a<16;++a) {
+            Vec2 at{me.start.x+std::cos(a*.3927f)*ring*2.5f,me.start.y+std::sin(a*.3927f)*ring*2.5f};
+            if (w.canPlace(0,type,at)) return at;
+        }
+        throw std::runtime_error("No site");
+    };
+    run(w,120,[&]{ return w.canAfford(0,f.catalog.building(dojo).rice,f.catalog.building(dojo).water); });
+    require(w.canAfford(0,f.catalog.building(dojo).rice,f.catalog.building(dojo).water),"Could not afford a Dojo from harvest");
+    auto builders=std::vector<int>(riceCrew.begin(),riceCrew.end());
+    w.issue({Command::Build,0,builders,place(dojo),-1,dojo});
+    require(w.count(0,dojo,false)==1,"Dojo placement rejected");
+    run(w,90,[&]{ return w.hasComplete(0,dojo); });
+    require(w.hasComplete(0,dojo),"Dojo construction did not finish");
+    std::cout<<"Dojo complete at "<<w.seconds()<<" s\n";
+    w.issue({Command::Gather,0,builders,{},-1,int(Resource::Rice)});
+    // 4. Tier 1: peasant -> Spearman at the Dojo (Call Peasant pulls the nearest one).
+    int spearman=unitNamed(f.rules,"UNIT_D_SPEARMAN"), warrior=unitNamed(f.rules,"UNIT_D_DRAGONWARRIOR");
+    int dojoId=-1;
+    for (auto& e : w.entities()) if (e.alive && e.type==dojo && e.kind==Kind::Building) dojoId=e.id;
+    run(w,120,[&]{ return w.canAfford(0,f.catalog.unit(spearman).rice*2,f.catalog.unit(spearman).water*2); });
+    w.issue({Command::CallPeasant,0,{},{},dojoId});
+    w.issue({Command::CallPeasant,0,{},{},dojoId});
+    run(w,90,[&]{ return owned(w,0,spearman).size()>=2; });
+    require(owned(w,0,spearman).size()>=2,"Dojo did not train two Spearmen");
+    std::cout<<"tier 1 Spearmen trained at "<<w.seconds()<<" s\n";
+    // 5. Tier 2: Spearman -> Dragon Warrior at the Target Range.
+    run(w,200,[&]{ return w.canAfford(0,f.catalog.building(range).rice,f.catalog.building(range).water); });
+    auto crew=owned(w,0,peasant);
+    crew.resize(std::min<size_t>(crew.size(),3));
+    w.issue({Command::Build,0,crew,place(range),-1,range});
+    run(w,90,[&]{ return w.hasComplete(0,range); });
+    require(w.hasComplete(0,range),"Target Range did not finish");
+    w.issue({Command::Gather,0,crew,{},-1,int(Resource::Rice)});
+    int rangeId=-1;
+    for (auto& e : w.entities()) if (e.alive && e.type==range && e.kind==Kind::Building) rangeId=e.id;
+    run(w,120,[&]{ return w.canAfford(0,f.catalog.unit(warrior).rice,f.catalog.unit(warrior).water); });
+    w.issue({Command::Enter,0,owned(w,0,spearman),{},rangeId});
+    run(w,120,[&]{ return !owned(w,0,warrior).empty(); });
+    require(!owned(w,0,warrior).empty(),"No Dragon Warrior from the Target Range");
+    std::cout<<"tier 2 Dragon Warrior trained at "<<w.seconds()<<" s\n";
+    // 6. Stamina: running drains, walking restores.
+    auto army=owned(w,0,warrior);
+    auto spear=owned(w,0,spearman);
+    army.insert(army.end(),spear.begin(),spear.end());
+    auto* lead=w.get(army.front());
+    float full=lead->stamina;
+    w.issue({Command::SetRun,0,army,{},-1,-1,false,true});
+    w.issue({Command::Move,0,army,{me.start.x+18,me.start.y}});
+    run(w,4);
+    float tired=w.get(army.front())->stamina;
+    require(tired<full,"Running did not drain stamina");
+    w.issue({Command::SetRun,0,army,{},-1,-1,false,false});
+    run(w,6);
+    require(w.get(army.front())->stamina>tired,"Stamina did not recover while walking");
+    std::cout<<"stamina "<<full<<" -> "<<tired<<" running -> "<<w.get(army.front())->stamina<<" walking\n";
+    // 7. High-ground: the weapon's own height threshold selects Up/Down multipliers.
+    {
+        Entity a=*w.get(army.front()), t=a;
+        const auto& weapon=f.catalog.unit(a.type).melee;
+        t.z=a.z-weapon.heightDiff-.5f;
+        float high=w.multiplier(a,t,weapon);
+        t.z=a.z; float level=w.multiplier(a,t,weapon);
+        t.z=a.z+weapon.heightDiff+.5f; float low=w.multiplier(a,t,weapon);
+        require(high>level && low<level,"High-ground multipliers not applied");
+        std::cout<<"high ground x"<<high/level<<", uphill x"<<low/level<<'\n';
+    }
+    // 8. Battle Gear: Fire Arrows bought at the Fireworks Factory change the Archer's weapon.
+    int factory=typeNamed(f.catalog,"BUILDING_D_FIREWORKSFACTORY"), archer=unitNamed(f.rules,"UNIT_D_ARCHER");
+    int fireArrows=-1;
+    for (auto& [id,g] : f.catalog.gear) if (g.building==factory && std::count(f.catalog.unit(archer).gear.begin(),f.catalog.unit(archer).gear.end(),id)) fireArrows=id;
+    require(fireArrows>=0,"No Fireworks Factory gear for the Archer");
+    int factoryId=w.placeBuilding(0,factory,place(factory),true);
+    me.rice=std::max(me.rice,200.f); me.water=std::max(me.water,200.f);
+    w.issue({Command::BuyGear,0,{},{},factoryId,fireArrows});
+    run(w,f.catalog.gear.at(fireArrows).seconds+1);
+    require(me.gear.contains(fireArrows),"Battle Gear purchase did not complete");
+    int bowman=w.spawnUnit(0,archer,{me.start.x+12,me.start.y+3});
+    w.issue({Command::ToggleAbility,0,{bowman}});
+    require(w.get(bowman)->abilityOn,"Fire Arrows did not toggle on");
+    // 9. Zen Master: Yin/Yang points summon a hero from the Keep.
+    int keep=f.rules.keeps.at(0);
+    int keepId=w.placeBuilding(0,keep,place(keep),true);
+    int hero=-1;
+    for (auto& s : f.catalog.building(keep).slots) if (s.input<0) { hero=s.output; break; }
+    me.points=std::max(me.points,f.catalog.unit(hero).yinyang);
+    me.rice=std::max(me.rice,float(f.catalog.unit(hero).rice)); me.water=std::max(me.water,float(f.catalog.unit(hero).water));
+    w.issue({Command::Summon,0,{},{},keepId,hero});
+    run(w,60,[&]{ return !owned(w,0,hero).empty(); });
+    require(!owned(w,0,hero).empty(),"Zen Master was not summoned");
+    std::cout<<"Zen Master "<<f.catalog.unit(hero).name<<" summoned at "<<w.seconds()<<" s\n";
+    // 10. Engage the enemy until victory: their buildings are removed, leaving their peasants.
+    for (auto& e : w.entities()) if (e.alive && e.owner==1 && e.kind==Kind::Building) w.destroy(e.id);
+    army.push_back(bowman); army.push_back(owned(w,0,hero).front());
+    float scoreBefore=me.score+me.points*1000.f;
+    w.issue({Command::AttackMove,0,army,w.players()[1].start});
+    bool fireShot=false;
+    for (int i=0;i<TickHz*300 && !w.over();++i) {
+        w.step();
+        for (auto& ev : w.events) if (ev.type==Event::Attack && ev.entity==bowman && ev.value==f.catalog.abilities.at(w.get(bowman) ? w.get(bowman)->ability : 0).setWeapon) fireShot=true;
+        w.events.clear();
+        if (i%(TickHz*10)==0) {
+            for (auto& e : w.entities()) if (e.alive && !e.hidden && e.owner==1) { w.issue({Command::AttackMove,0,army,e.pos}); break; }
+        }
+        if (std::getenv("BR_TRACE") && i%TickHz==0) if (auto* u=w.get(army.front()))
+            std::cerr<<"t "<<w.seconds()<<" order "<<int(u->order)<<" target "<<u->target<<" pos "<<u->pos.x<<","<<u->pos.y<<" path "<<u->path.size()
+                     <<" step "<<u->step<<" stuck "<<u->stuck<<" anim "<<int(u->anim)<<" stamina "<<u->stamina<<"\n";
+    }
+    if (!w.over()) for (auto& e : w.entities()) if (e.alive && e.owner==1)
+        std::cerr<<"survivor "<<f.catalog.unit(e.type).name<<" order "<<int(e.order)<<" hidden "<<e.hidden<<" pos "<<e.pos.x<<","<<e.pos.y
+                 <<" ground "<<int(w.ground(e.pos))<<" seen "<<w.sees(0,e)<<"\n";
+    if (!w.over()) for (int id : army) if (auto* u=w.get(id))
+        std::cerr<<"army "<<f.catalog.unit(u->type).name<<" order "<<int(u->order)<<" pos "<<u->pos.x<<","<<u->pos.y<<" goal "<<u->goal.x<<","<<u->goal.y
+                 <<" path "<<u->path.size()<<" stuck "<<u->stuck<<" component "<<w.grid().component(u->pos)<<"/"<<w.grid().component(u->goal)
+                 <<" replan "<<w.grid().path(u->pos,u->goal).size()<<" ends "<<w.grid().path(u->pos,u->goal).back().x<<","<<w.grid().path(u->pos,u->goal).back().y
+                 <<" open "<<w.grid().open(u->pos)<<" clear "<<w.grid().clear(u->pos,w.grid().path(u->pos,u->goal).front())
+                 <<" first "<<w.grid().path(u->pos,u->goal).front().x<<","<<w.grid().path(u->pos,u->goal).front().y<<"\n";
+    require(w.over() && w.winner()==0,"Scenario combat did not end in victory");
+    require(me.score+me.points*1000.f>scoreBefore,"Combat earned no Yin/Yang score");
+    std::cout<<"victory at "<<w.seconds()<<" s, kills "<<me.kills<<", Yin/Yang points "<<me.points<<" score "<<me.score
+             <<(fireShot ? ", Fire Arrows fired" : ", Fire Arrows toggled")<<'\n';
+    return 0;
+}
+
+int match(float limit,const std::string& level,int a,int b,uint32_t seed) {
+    Fixture f(level,{a,b});
+    MatchSetup setup; setup.players={{a,true},{b,true}}; setup.town=1; setup.army=2; setup.seed=seed;
+    World w(f.catalog,f.map,setup);
+    std::vector<Brain> brains{{0,parseProfile(text(root/"AIProfiles/Kenji.ini"))},{1,parseProfile(text(root/"AIProfiles/Shinja.ini"))}};
+    auto t0=std::chrono::steady_clock::now();
+    size_t peakEntities=0, peakShots=0, peakAlive=0;
+    uint64_t lastChange=0; float lastHp=0;
+    std::array<int,2> trained{}, built{}, summoned{}, gearBought{};
+    while (!w.over() && w.seconds()<limit) {
+        for (auto& b : brains) b.update(w);
+        w.step();
+        for (auto& ev : w.events) {
+            if (ev.player<0 || ev.player>1) continue;
+            if (ev.type==Event::Trained) ++trained[ev.player];
+            if (ev.type==Event::Built) ++built[ev.player];
+            if (ev.type==Event::Summon) ++summoned[ev.player];
+            if (ev.type==Event::Gear && w.get(ev.entity) && w.get(ev.entity)->kind==Kind::Building) ++gearBought[ev.player];
+        }
+        w.events.clear();
+        size_t alive=0; float hp=0;
+        for (auto& e : w.entities()) if (e.alive) { ++alive; hp+=e.hp; }
+        peakEntities=std::max(peakEntities,w.entities().size()); peakShots=std::max(peakShots,w.projectiles().size());
+        peakAlive=std::max(peakAlive,alive);
+        if (std::abs(hp-lastHp)>.5f) { lastHp=hp; lastChange=w.tick(); }
+        if (w.tick()-lastChange>=uint64_t(TickHz*600)) {
+            const char* orders[]={"idle","move","amove","attack","gather","deliver","build","repair","enter","extinguish"};
+            for (auto& p : w.players()) {
+                std::map<std::string,int> tally;
+                for (auto& e : w.entities()) if (e.alive && e.owner==p.id) {
+                    if (e.kind==Kind::Unit) tally[f.catalog.unit(e.type).name+(e.hidden?" (inside)":"")+" "+orders[int(e.order)]]++;
+                    else tally[f.catalog.building(e.type).name+(e.complete?"":" (site)")+" q"+std::to_string(e.queue.size())+(e.training>=0?" training":"")]++;
+                }
+                std::cerr<<p.name<<" rice "<<p.rice<<" water "<<p.water<<" alive "<<p.alive<<"\n";
+                for (auto& [k,v] : tally) std::cerr<<"   "<<v<<" x "<<k<<"\n";
+                for (auto& e : w.entities()) if (e.alive && e.owner==p.id && e.kind==Kind::Unit && (e.order==Order::Gather || e.order==Order::Deliver))
+                    std::cerr<<"     #"<<e.id<<" job "<<int(e.job)<<" carry "<<e.carryRice<<"/"<<e.carryWater<<" node "<<e.node
+                             <<" pos "<<e.pos.x<<","<<e.pos.y<<" goal "<<e.goal.x<<","<<e.goal.y<<" path "<<e.path.size()<<" stuck "<<e.stuck<<"\n";
+                int free=0; for (auto& r : w.rice()) if (r.user<0 && !(r.unreachable>>p.id&1)) ++free;
+                std::cerr<<"   free rice nodes "<<free<<" of "<<w.rice().size()<<"\n";
+            }
+            throw std::runtime_error("Softlock: no health change for ten minutes");
+        }
+        if (w.tick()%(TickHz*120)==0) {
+            std::cout<<int(w.seconds()/60)<<" min:";
+            for (auto& p : w.players()) std::cout<<"  "<<p.name<<" pop "<<w.population(p.id)<<" rice "<<int(p.rice)<<" water "<<int(p.water)
+                <<" yy "<<p.points<<" kills "<<p.kills;
+            std::cout<<"  waves "<<brains[0].waves()<<"/"<<brains[1].waves()<<'\n';
+        }
+    }
+    float wall=std::chrono::duration<float>(std::chrono::steady_clock::now()-t0).count();
+    std::cout<<"match "<<(w.over() ? "ended" : "timed out")<<" at "<<w.seconds()/60<<" min in "<<wall<<" s wall; winner "
+             <<(w.winner()>=0 ? w.players()[w.winner()].name : "none")<<"; peak entities "<<peakEntities<<" alive "<<peakAlive
+             <<" projectiles "<<peakShots<<'\n';
+    for (int i=0;i<2;++i) std::cout<<w.players()[i].name<<": built "<<built[i]<<", trained "<<trained[i]<<", Zen Masters "<<summoned[i]
+        <<", gear "<<gearBought[i]<<", kills "<<w.players()[i].kills<<'\n';
+    require(w.over() && w.winner()>=0,"1v1 match did not finish with a winner");
+    require(peakEntities<4096 && peakShots<2000,"Unbounded entity or projectile growth");
+    require(trained[0]+trained[1]>0 && built[0]+built[1]>0,"AI never built or trained");
+    return 0;
+}
+}
+
+int main(int argc,char** argv) {
+    try {
+        if (argc<3) return 2;
+        root=argv[1];
+        std::string mode=argv[2];
+        if (mode=="scenario") return scenario();
+        if (mode=="match") return match(argc>3 ? std::stof(argv[3]) : 7200.f,argc>4 ? argv[4] : "[ZE] Crescent Island.bre",
+                                        argc>5 ? std::stoi(argv[5]) : 0,argc>6 ? std::stoi(argv[6]) : 3,argc>7 ? uint32_t(std::stoul(argv[7])) : 7);
+        return 2;
+    } catch (const std::exception& e) { std::cerr<<"FAILED: "<<e.what()<<'\n'; return 1; }
+}
