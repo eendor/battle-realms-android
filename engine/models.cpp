@@ -141,7 +141,8 @@ void Model::sample(float seconds, bool walking, std::vector<Vertex>& posed) cons
     }
 }
 
-Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building) {
+Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building,
+                std::vector<std::string>& warnings) {
     Model m;
     m.label=label;
     auto base=building ? "mesh/dragon_buildings/"+id+"_building" : "mesh/dragon_units/"+id+"/"+id+"_hp";
@@ -149,11 +150,22 @@ Model loadModel(Archive& archive, const std::string& id, const std::string& labe
     parseMesh(archive.read(base+".lms"),m,material);
     auto dotPos=material.rfind('.');
     require(dotPos != std::string::npos, "Missing mesh material");
-    m.texture=decodeTga(archive.read("texture/"+material.substr(0,dotPos)+".tga"));
+    auto texturePath="texture/"+material.substr(0,dotPos)+".tga";
+    try {
+        m.texture=decodeTga(archive.read(texturePath));
+    } catch (const std::runtime_error& error) {
+        m.texture={1,1,{168,159,143,255}};
+        warnings.push_back("model_texture path="+texturePath+" reason="+error.what());
+    }
     if (!building) {
-        m.rig=parseRig(archive.read("skeleton/dragon_units/"+id+".lsk"),
-                       archive.read("weight/dragon_units/"+id+"_hp.lwt"),id);
-        for (auto index : m.positionIndex) require(index<m.rig->spans.size(),"Skin does not fit mesh");
+        try {
+            auto rig=parseRig(archive.read("skeleton/dragon_units/"+id+".lsk"),
+                              archive.read("weight/dragon_units/"+id+"_hp.lwt"),id);
+            for (auto index : m.positionIndex) require(index<rig.spans.size(),"Skin does not fit mesh");
+            m.rig=std::move(rig);
+        } catch (const std::runtime_error& error) {
+            warnings.push_back("model_animation id="+id+" fallback=bind_pose reason="+error.what());
+        }
     }
     return m;
 }

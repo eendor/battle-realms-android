@@ -25,11 +25,13 @@ struct Quat {
 struct Vertex { Vec3 p, n; Vec2 uv; float layer{}; };
 struct Tile { float z; int texture; uint32_t water; uint8_t material; };
 struct Map {
-    static constexpr float tileSize = 4.f;
+    static constexpr float tileSize = 2.f;
     std::string name, tileset;
     std::vector<std::string> textures;
     std::unordered_map<uint32_t,float> water;
     int width{}, height{};
+    struct TeamStart { Vec3 p; uint32_t slot; };
+    std::vector<TeamStart> starts;
     std::vector<Tile> tiles;
     const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
     float floor(float x, float y) const;
@@ -64,7 +66,8 @@ struct Model {
     float height{};
     void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;
 };
-Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building);
+Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building,
+                std::vector<std::string>& warnings);
 struct Scene {
     Map map;
     std::vector<Image> tiles;

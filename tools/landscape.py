@@ -84,6 +84,30 @@ class Landscape:
             raise IndexError("outside terrain grid")
         return CELL.unpack_from(self.cells, (y * self.width + x) * CELL.size)
 
+    def team_starts(self, data):
+        """Locate a uniquely identifiable start table beyond the mapped object prefix."""
+        if not 1 <= self.players <= 16:
+            return []
+        header = struct.pack("<II", 1, self.players)
+        record = struct.Struct("<3fII")
+        matches = []
+        cursor = self.remaining_offset
+        while (cursor := data.find(header, cursor)) != -1:
+            start = cursor + len(header)
+            cursor += 1
+            end = start + self.players * record.size
+            if end > len(data):
+                continue
+            rows = list(record.iter_unpack(data[start:end]))
+            if len({r[4] for r in rows}) != self.players:
+                continue
+            if all(index < len(self.object_names)
+                   and self.object_names[index].casefold() == f"team_start_point_{slot}"
+                   and 0 <= x <= 2 * (self.width-1) and 0 <= y <= 2 * (self.height-1)
+                   and math.isfinite(z) for x, y, z, index, slot in rows):
+                matches.append(rows)
+        return matches[0] if len(matches) == 1 else []
+
 
 def parse_level(data):
     stream = io.BytesIO(data)

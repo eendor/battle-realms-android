@@ -21,6 +21,15 @@ class InstalledSkirmish(unittest.TestCase):
                 self.assertEqual(level.width * level.height * CELL.size, len(level.cells))
                 self.assertGreater(len(level.textures), 0)
                 self.assertLess(level.remaining_offset, len(map_data))
+                starts = level.team_starts(map_data)
+                self.assertEqual(level.players, len(starts))
+                for x, y, z, _, _ in starts:
+                    u, v = x/2, y/2
+                    i, j = min(int(u), level.width-2), min(int(v), level.height-2)
+                    u, v = u-i, v-j
+                    a, b, c, d = [level.cell(i+k%2, j+k//2)[0] for k in range(4)]
+                    floor = a+u*(b-a)+v*(c-a) if u+v <= 1 else d+(1-u)*(c-d)+(1-v)*(b-d)
+                    self.assertAlmostEqual(z-floor, .5, places=4)
 
     def test_multiplayer_tile_references(self):
         levels = Archive(PORT.parent / "Levels/Levels_Multi.H2O")

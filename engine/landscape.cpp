@@ -2,6 +2,37 @@
 #include <limits>
 
 namespace br {
+namespace {
+std::vector<Map::TeamStart> findTeamStarts(View tail, const std::vector<std::string>& names,
+                                          const Map& map, uint32_t count) {
+    if (!count || count>16) return {};
+    std::array<uint32_t,2> header{1,count};
+    const auto* key=reinterpret_cast<const uint8_t*>(header.data());
+    std::vector<Map::TeamStart> found;
+    while (tail.size()>=8+count*20) {
+        auto it=std::search(tail.begin(),tail.end(),key,key+8);
+        if (it==tail.end()) break;
+        auto candidate=tail.subspan(size_t(it-tail.begin()));
+        if (candidate.size()<8+count*20) break;
+        Reader records(candidate.subspan(8));
+        tail=candidate.subspan(1);
+        std::vector<Map::TeamStart> starts;
+        for (uint32_t i=0;i<count;++i) {
+            auto p=records.get<Vec3>();
+            auto index=records.get<uint32_t>(),slot=records.get<uint32_t>();
+            if (index>=names.size() || canonical(names[index])!="team_start_point_"+std::to_string(slot) ||
+                !(p.x>=0 && p.x<=(map.width-1)*Map::tileSize && p.y>=0 && p.y<=(map.height-1)*Map::tileSize) ||
+                !std::isfinite(p.z) || std::any_of(starts.begin(),starts.end(),[&](auto s){ return s.slot==slot; })) break;
+            starts.push_back({p,slot});
+        }
+        if (starts.size()!=count) continue;
+        if (!found.empty()) return {};
+        found=std::move(starts);
+    }
+    return found;
+}
+}
+
 Map parseMap(View bytes) {
     Reader r(bytes);
     Map m;
@@ -9,7 +40,9 @@ Map parseMap(View bytes) {
     require(version == .68f || version == .70f, "Unsupported multiplayer map version");
     m.name = r.string();
     r.string();
-    r.take(20);
+    r.take(8);
+    auto players=r.get<uint32_t>();
+    r.take(8);
     require(r.get<uint32_t>() == 1 && r.get<uint16_t>() == 0, "Unsupported map preview");
     r.take(128*128*2);
     require(r.get<uint32_t>() == 1, "Invalid map texture table");
@@ -50,6 +83,11 @@ Map parseMap(View bytes) {
         require(std::isfinite(z) && tex >= -1 && tex < int(m.textures.size()), "Invalid terrain sample");
         m.tiles.push_back({z,tex,water,material});
     }
+    r.take(version == .70f ? 28 : 24);
+    auto names=stringTable(r.take(r.get<uint32_t>()));
+    require(r.get<uint32_t>()==1,"Invalid player records");
+    r.take(size_t(r.get<uint32_t>())*72);
+    m.starts=findTeamStarts(r.take(r.left()),names,m,players);
     return m;
 }
 
@@ -62,6 +100,10 @@ float Map::floor(float x, float y) const {
 }
 
 Vec2 Map::villageSite() const {
+    if (!starts.empty()) {
+        auto p=starts.front().p;
+        return {p.x,p.y};
+    }
     int radius = std::min({3, (width-1)/2, (height-1)/2});
     Vec2 winner{(width-1)*tileSize/2,(height-1)*tileSize/2};
     float best = std::numeric_limits<float>::max();

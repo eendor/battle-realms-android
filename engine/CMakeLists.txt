@@ -5,6 +5,10 @@ add_library(br_assets STATIC archive.cpp landscape.cpp models.cpp scene.cpp
 set_target_properties(br_assets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(br_assets PUBLIC cxx_std_20)
 target_include_directories(br_assets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(ANDROID)
+    # Measure the native engine with its production optimizer and debug symbols.
+    target_compile_options(br_assets PRIVATE "$<$<CONFIG:Debug>:-O2>")
+endif()
 if(NOT ANDROID)
     add_executable(check_skirmish ../tests/native_skirmish.cpp)
     target_link_libraries(check_skirmish PRIVATE br_assets)

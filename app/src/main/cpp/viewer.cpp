@@ -118,11 +118,14 @@ void showScene(SDL_Window* window,Scene& scene,AndroidFolder& folder) {
         __android_log_print(ANDROID_LOG_WARN,"BRSkirmish","asset_warning %s",warning.c_str());
     logInfo("scene_ready map=%s grid=%dx%d models=%zu layers=%zu viewport=%dx%d",
             scene.map.name.c_str(),scene.map.width,scene.map.height,scene.models.size(),scene.tiles.size(),w,h);
+    logInfo("device_gl version=%s renderer=%s",glGetString(GL_VERSION),glGetString(GL_RENDERER));
     bool active=true, done=false;
     using Clock=std::chrono::steady_clock;
     auto previous=Clock::now(), start=previous;
     float time=0;
-    unsigned frames=0;
+    auto lastPresent=start;
+    std::vector<float> frameTimes;
+    frameTimes.reserve(450);
     while (!done) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -133,7 +136,7 @@ void showScene(SDL_Window* window,Scene& scene,AndroidFolder& folder) {
                 break;
             case SDL_APP_WILLENTERBACKGROUND: active=false; gestures.reset(); break;
             case SDL_APP_DIDENTERFOREGROUND:
-                active=true; resize(); previous=Clock::now(); start=previous; frames=0; break;
+                active=true; resize(); previous=Clock::now(); start=previous; lastPresent=start; frameTimes.clear(); break;
             case SDL_WINDOWEVENT:
                 if (event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) resize();
                 break;
@@ -159,11 +162,16 @@ void showScene(SDL_Window* window,Scene& scene,AndroidFolder& folder) {
         time+=std::min(.1f,std::chrono::duration<float>(now-previous).count());
         previous=now;
         view.frame(time); SDL_GL_SwapWindow(window);
-        ++frames;
-        float elapsed=std::chrono::duration<float>(Clock::now()-start).count();
+        auto present=Clock::now();
+        frameTimes.push_back(std::chrono::duration<float,std::milli>(present-lastPresent).count());
+        lastPresent=present;
+        float elapsed=std::chrono::duration<float>(present-start).count();
         if (elapsed>=5) {
-            logInfo("frames=%u seconds=%.2f fps=%.1f",frames,elapsed,frames/elapsed);
-            frames=0; start=Clock::now();
+            size_t p95=(frameTimes.size()-1)*95/100;
+            std::nth_element(frameTimes.begin(),frameTimes.begin()+p95,frameTimes.end());
+            logInfo("frames=%zu seconds=%.2f fps=%.1f p95_ms=%.1f",
+                    frameTimes.size(),elapsed,frameTimes.size()/elapsed,frameTimes[p95]);
+            frameTimes.clear(); start=present;
         }
     }
 }

@@ -9,8 +9,30 @@ int main(int argc,char** argv) {
         auto open=[&](const std::string& name) {
             return br::File(std::fopen((root/name).string().c_str(),"rb"),std::fclose);
         };
+        if (argc>2 && std::string_view(argv[2])=="--verify-multiplayer") {
+            br::Archive maps(open("Levels/Levels_Multi.H2O"));
+            size_t starts=0;
+            for (const auto& entry : maps.list()) {
+                auto map=br::parseMap(maps.read(entry.path));
+                br::require(!map.starts.empty(),"Missing starts in "+entry.path);
+                for (const auto& start : map.starts) {
+                    auto p=start.p;
+                    br::require(std::abs(p.z-map.floor(p.x,p.y)-.5f)<.0001f,
+                                "Terrain scale or diagonal mismatch in "+entry.path);
+                }
+                starts+=map.starts.size();
+            }
+            std::cout << maps.list().size() << " multiplayer maps, " << starts << " authored starts\n";
+            return 0;
+        }
         auto scene=br::loadScene(open,argc>2 ? argv[2] : "[ZE] Crescent Island.bre");
         br::require(scene.models.size()==5 && scene.tiles.size()>1,"Incomplete sample scene");
+        br::require(std::count_if(scene.models.begin(),scene.models.end(),[](const auto& m){return m.rig.has_value();})==3,
+                    "Expected three animated units");
+        br::require(!scene.map.starts.empty(),"Missing authored team starts");
+        for (auto start : scene.map.starts)
+            br::require(std::abs(start.p.z-scene.map.floor(start.p.x,start.p.y)-.5f)<.0001f,
+                        "Start marker does not match terrain scale or triangulation");
         for (auto& m : scene.models) {
             std::cout << m.label << "  " << m.indices.size()/3 << " triangles";
             if (m.rig) {

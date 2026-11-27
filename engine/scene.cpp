@@ -41,7 +41,7 @@ Scene loadScene(const OpenAsset& open, const std::string& mapName) {
     };
     auto site=scene.map.villageSite();
     for (auto& u : units) {
-        auto model=loadModel(models,u.id,u.label,u.building);
+        auto model=loadModel(models,u.id,u.label,u.building,scene.warnings);
         scene.models.push_back(std::move(model));
         scene.positions.push_back({std::clamp(site.x+u.offset.x,0.f,(scene.map.width-1)*Map::tileSize),
                                    std::clamp(site.y+u.offset.y,0.f,(scene.map.height-1)*Map::tileSize)});

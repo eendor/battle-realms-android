@@ -22,3 +22,9 @@ The launcher lists maps from a user-selected SAF tree. The C++ loader checked Cr
 
 Device gate remains open. On this AMD Windows host an API 25 ARM64 guest reached ADB, then Android runtime services restarted before it could run the viewer. The initial API 27 emulator configuration failed during virtual audio device initialization. Evidence for device rendering, touch and sustained frame rate is still required before Phase 3.
 
+## Phase 2 device verification, 2026-11-27
+
+The 18 Phase 1 tests passed again in 81.501 seconds. The rebuilt host reader checked all 435 team starts in 97 maps against their interpolated elevations. The viewer now opens at an authored start. Crescent Island's native load resolved 109 texture layers and all five models with three working idle/walk rigs.
+
+The NDK zip matched the recorded SHA-1 on a fresh read. The debug APK at this checkpoint has SHA-256 `23619d029c1114f1ee17aff226f13cba174e806aaed56d3e91e35ba38400f27f` and passed APK Signature Scheme v2 verification. An API 27 ARM64 test device accepted an earlier debug build. Emulator 34.2.16 with the virt machine and host GPU now reports an ARM64 guest and OpenGL ES version 196609. The device test launches from the saved SAF grant, selects a Peasant, injects two-finger gestures and captures the resulting frames. The run and frame-time check are pending.
+
