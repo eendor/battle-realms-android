@@ -178,11 +178,18 @@ float anisotropy() {
 }
 void sharpen(GLenum target) { if (anisotropy()>1) glTexParameterf(target,0x84FE,anisotropy()); }
 
+bool validImage(const Image& img) {
+    return img.w>0 && img.h>0 && img.rgba.size()>=size_t(img.w)*size_t(img.h)*4;
+}
+
 GLuint imageTexture(const Image& img) {
+    static constexpr uint8_t fallback[4]={168,159,143,255};
+    const bool ok=validImage(img);
     GLuint texture;
     glGenTextures(1,&texture);
     glBindTexture(GL_TEXTURE_2D,texture);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,img.w,img.h,0,GL_RGBA,GL_UNSIGNED_BYTE,img.rgba.data());
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,ok ? img.w : 1,ok ? img.h : 1,0,GL_RGBA,GL_UNSIGNED_BYTE,
+                 ok ? img.rgba.data() : fallback);
     glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -318,6 +325,11 @@ void Camera::clamp(const Map& m) {
 
 Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models)
     : map_(map), shader_(program()) {
+    while (glGetError()!=GL_NO_ERROR) {}
+    auto checkGl=[](const char* stage) {
+        if (auto err=glGetError(); err!=GL_NO_ERROR)
+            throw std::runtime_error(std::string("GLES scene upload failed at ")+stage+" with error "+std::to_string(err));
+    };
     glUseProgram(shader_);
     cameraLoc_=glGetUniformLocation(shader_,"camera");
     scaleLoc_=glGetUniformLocation(shader_,"scale"); offsetLoc_=glGetUniformLocation(shader_,"shift");
@@ -358,6 +370,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     sharpen(GL_TEXTURE_2D_ARRAY);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    checkGl("terrain");
     glActiveTexture(GL_TEXTURE2);
     glGenTextures(1,&fog_); glBindTexture(GL_TEXTURE_2D,fog_);
     uint8_t lit=255;
@@ -409,15 +422,16 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         b.batch.upload(m.vertices,m.indices,false);
         if (m.rig && m.rig->parents.size()<=maxBones) { b.batch.uploadSkin(m); b.skinned=b.batch.skin!=0; }
         b.texture=imageTexture(m.texture);
-        if (m.damagedTexture.w>0) b.dmgTexture=imageTexture(m.damagedTexture);
-        if (m.mask.w>0) b.mask=imageTexture(m.mask);
-        if (m.damagedMask.w>0) b.dmgMask=imageTexture(m.damagedMask);
+        if (validImage(m.damagedTexture)) b.dmgTexture=imageTexture(m.damagedTexture);
+        if (validImage(m.mask)) b.mask=imageTexture(m.mask);
+        if (validImage(m.damagedMask)) b.dmgMask=imageTexture(m.damagedMask);
         for (const auto& part : m.parts) {
-            GLuint dt=part.damagedTexture.w>0 ? imageTexture(part.damagedTexture) : 0;
+            GLuint dt=validImage(part.damagedTexture) ? imageTexture(part.damagedTexture) : 0;
             b.parts.push_back({Model::Part{part.first,part.count,{},part.need,part.forbid},imageTexture(part.texture),dt});
         }
         bodies_.emplace(&m,std::move(b));
     }
+    checkGl("models");
     std::vector<Vertex> ring, solid;
     for (int i=0;i<40;++i) {
         for (int j : order) {
@@ -430,8 +444,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         solid.push_back({{std::cos(a1),std::sin(a1),0},{0,0,1},{}});
     }
     ring_.upload(ring); solid_.upload(solid);
-    if (auto error=glGetError(); error!=GL_NO_ERROR)
-        throw std::runtime_error("GLES scene upload failed with error "+std::to_string(error));
+    checkGl("markers");
 }
 
 Renderer::~Renderer() {

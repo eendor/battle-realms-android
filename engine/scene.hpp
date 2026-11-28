@@ -59,7 +59,7 @@ struct Map {
     Vec2 villageSite() const;
 };
 Map parseMap(View bytes);
-struct Image { int w, h; Bytes rgba; };
+struct Image { int w{}, h{}; Bytes rgba; };
 Image decodeTga(View bytes);
 
 struct Track {

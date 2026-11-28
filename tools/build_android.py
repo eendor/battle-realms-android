@@ -87,6 +87,10 @@ if __name__ == "__main__":
     if args.bundle:
         stage_game_files(args.game_dir.resolve())
     app = PORT / "app"
+    apk = app / "build/outputs/apk/debug/BattleRealms-debug.apk"
+    if args.bundle and apk.is_file():
+        # AGP's incremental zip updater overflows 32-bit offsets when patching an existing >2 GiB APK in place.
+        apk.unlink()
     wrapper = app / ("gradlew.bat" if os.name == "nt" else "gradlew")
     cmd = [str(wrapper), "assembleDebug", "--console=plain"]
     if args.bundle:
@@ -94,6 +98,5 @@ if __name__ == "__main__":
     if args.offline:
         cmd.append("--offline")
     subprocess.run(cmd, cwd=app, check=True)
-    apk = app / "build/outputs/apk/debug/BattleRealms-debug.apk"
     if apk.is_file():
         print(f"APK ready: {apk} ({apk.stat().st_size / 2**20:.2f} MiB)")
