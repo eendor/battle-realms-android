@@ -38,7 +38,10 @@ struct Map {
     // TTS material letter -> Enum_TerrainCompositionType, -1 when unknown.
     std::array<int8_t,256> composition{};
     void applyTileset(View tts);
-    const Tile& at(int x, int y) const { return tiles.at(size_t(y)*width+x); }
+    const Tile& at(int x, int y) const {
+        require(x>=0 && y>=0 && x<width && y<height,"Map cell out of range: "+std::to_string(x)+","+std::to_string(y));
+        return tiles[size_t(y)*width+x];
+    }
     float floor(float x, float y) const;
     Vec3 terrainUV(int x,int y,int corner) const;
     Vec2 villageSite() const;

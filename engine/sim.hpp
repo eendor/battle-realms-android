@@ -34,7 +34,7 @@ struct Ability {
 };
 struct UnitKind {
     int type{-1}, clan{-1}, cls{-1}, model{-1};
-    std::string name, descriptor;
+    std::string name, descriptor, portrait;  // portrait: Data_Units UnitPortrait UVA
     float hp{100}, regen{}, regenCap{1}, stamina{100}, recovery{}, runDrain{};
     float walk{2}, run{4}, los{16}, losForest{.5f}, radius{.45f}, up{1}, down{1};
     std::array<float,size_t(Ground::Count)> ground{};
@@ -47,7 +47,7 @@ struct UnitKind {
 };
 struct BuildingKind {
     int type{-1}, clan{-1}, model{-1};
-    std::string name, symbol, descriptor;
+    std::string name, symbol, descriptor, icon;  // icon: Data_Buildings BuildingPortrait UVA
     float hp{500}, los{25}, buildTime{30}, maxFire{8}, extinguish{.25f}, consume{.85f};
     float flammability{1};
     std::array<float,6> armor{1,1,1,1,1,1};

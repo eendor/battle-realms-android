@@ -15,8 +15,8 @@ from pathlib import Path
 PACKAGE = "org.battlerealms.skirmish"
 ACT = {name: i for i, name in enumerate(
     "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army Minimap "
-    "AttackMove ForceMove Run Guard Stand Passive Stop Box Multi Build BuildPick Confirm CancelMode "
-    "Ability CallPeasant Summon Gear Center PeasantFilter Selection".split())}
+    "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build BuildPick Confirm CancelMode "
+    "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait".split())}
 COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9}
 
 
@@ -100,6 +100,17 @@ class Device:
                 raise SystemExit(f"{what}: no '{pattern}' in the native log")
             time.sleep(1)
 
+    def snap_tap(self, x, y, name):
+        """Tap and capture at once, so short-lived feedback (order ripples) is on screen."""
+        self.clear_dialogs()
+        self.mark()
+        # Inject and capture on the device so the ~1.4 s ripple is still on screen.
+        remote = f"/data/local/tmp/{name}.png"
+        self.run("shell", f"input tap {int(x)} {int(y)} && screencap -p {remote}")
+        self.run("pull", remote, str(self.out / f"{name}.png"))
+        print(f"  screenshot {name}.png")
+        time.sleep(1.0)
+
     def shot(self, name):
         path = self.out / f"{name}.png"
         with open(path, "wb") as f:
@@ -115,9 +126,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("-s", "--serial", default="emulator-5554")
     cli.add_argument("--apk", type=Path, default=Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/BattleRealms-debug.apk")
-    cli.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "generated/final-skirmish")
+    cli.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "generated/hud-v2")
     cli.add_argument("--map", default="[ZE] Crescent Island.bre")
     cli.add_argument("--speed", type=int, default=6, help="simulation ticks per real tick during the unattended match")
+    cli.add_argument("--match-only", action="store_true", help="skip the touch phase")
     cli.add_argument("--timeout", type=int, default=2400, help="seconds to wait for the match to finish")
     args = cli.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -136,53 +148,69 @@ def main():
             "am", "start", "-n", f"{PACKAGE}/.LibraryActivity", "--ez", "autostart", "true",
             "--es", "map", args.map, "--ez", "autoplay", "true" if autoplay else "false", "--ei", "speed", str(speed)]))
 
+    def touch_phase(d, launch):
+        launch(False, 1)
+        m, text = d.wait(r"match_loaded seconds=([\d.]+) models=(\d+) units=(\d+)", 600)
+        print(f"match loaded on ARM64 in {m.group(1)} s with {m.group(2)} models")
+        d.wait(r"hud_ready buttons=(\d+)", 120)
+        time.sleep(4)
+        d.clear_dialogs()
+        d.shot("01-hud")
+        # Touch HUD and world commands
+        print("touch controls:")
+        d.press("Army"); d.expect(rf"hud_tap act={ACT['Army']} ", "All Army finder")
+        size = d.run("shell", "wm", "size").split()[-1]
+        width, height = map(int, size.split("x"))
+        width, height = max(width, height), min(width, height)
+        # One-finger drag on open ground draws the marquee directly (no Box mode).
+        d.clear_dialogs()
+        d.mark()
+        d.run("shell", "input", "swipe", str(int(width * .2)), str(int(height * .18)), str(int(width * .75)), str(int(height * .62)), "600")
+        time.sleep(1.5)
+        d.shot("02-box-select")
+        text = d.expect(r"selection count=[1-9]", "One-finger drag marquee picked units")
+        if ACT["Portrait"] in d.buttons():
+            d.press("Portrait", 0); d.expect(r"selection count=1", "Portrait grid tap focused one unit")
+            d.shot("03-unit-card")
+        d.snap_tap(width * .58, height * .42, "04-order-ripple")
+        d.expect(rf"command type=({COMMAND['Move']}|{COMMAND['Gather']}|{COMMAND['Attack']}) ", "Smart context tap issued a command")
+        d.press("Stop"); d.expect(rf"command type={COMMAND['Stop']} ", "Stop")
+        d.press("Run"); d.expect(rf"command type={COMMAND['SetRun']} ", "Run toggle")
+        d.press("Stances"); d.expect(rf"hud_tap act={ACT['Stances']} ", "Stance drawer opened")
+        d.shot("05-stance-drawer")
+        d.press("Guard"); d.expect(rf"command type={COMMAND['SetStance']} ", "Guard stance")
+        d.press("Stances")
+        d.press("AttackMove"); d.snap_tap(width * .45, height * .5, "06-attack-move")
+        d.expect(rf"command type={COMMAND['AttackMove']} ", "Attack-Move")
+        d.press("Group", 0, hold_ms=800); d.expect(rf"hud_tap act={ACT['Group']} value=0 double=0 long=1", "Control group 1 assigned by long-press")
+        d.press("Group", 0); d.expect(rf"hud_tap act={ACT['Group']} value=0 ", "Control group 1 chip responds to a tap")
+        d.press("Idle"); d.expect(rf"hud_tap act={ACT['Idle']} ", "Idle Peasant finder")
+        if ACT["Build"] not in d.buttons():
+            # Reselect the starting peasants: marquee the village, then take the Peasants filter chip if shown.
+            d.clear_dialogs()
+            d.run("shell", "input", "swipe", str(int(width * .2)), str(int(height * .18)), str(int(width * .75)), str(int(height * .62)), "600")
+            time.sleep(1.5)
+            if ACT["PeasantFilter"] in d.buttons():
+                d.press("PeasantFilter")
+        if ACT["Build"] in d.buttons():
+            d.press("Build")
+            d.shot("07-build-tray")
+            picks = d.buttons().get(ACT["BuildPick"], [])
+            if picks:
+                d.press("BuildPick", 0)
+                d.shot("08-placement-ghost")
+                d.expect(rf"hud_tap act={ACT['BuildPick']} ", "Build tray opened placement ghost")
+                d.press("CancelMode")
+        mm = d.buttons()[ACT["Minimap"]][0]
+        d.tap(mm[1] + mm[3] * .3, mm[2] - mm[4] * .3)
+        d.shot("09-minimap-jump")
+        d.press("Pause")
+        d.shot("10-paused")
+        d.press("Resume"); d.expect(rf"hud_tap act={ACT['Resume']} ", "Pause and resume")
+
     # Phase 1: the player's side waits for touch commands while the AI opponent plays.
-    launch(False, 1)
-    m, text = d.wait(r"match_loaded seconds=([\d.]+) models=(\d+) units=(\d+)", 600)
-    print(f"match loaded on ARM64 in {m.group(1)} s with {m.group(2)} models")
-    d.wait(r"hud_ready buttons=(\d+)", 120)
-    time.sleep(4)
-    d.clear_dialogs()
-    d.shot("01-hud")
-    # Touch HUD and world commands
-    print("touch controls:")
-    d.press("Army"); d.expect(rf"hud_tap act={ACT['Army']} ", "All Army finder")
-    d.press("Box"); d.expect(rf"hud_tap act={ACT['Box']} ", "Box-select toggle")
-    size = d.run("shell", "wm", "size").split()[-1]
-    width, height = map(int, size.split("x"))
-    width, height = max(width, height), min(width, height)
-    d.clear_dialogs()
-    d.mark()
-    d.run("shell", "input", "swipe", str(int(width * .2)), str(int(height * .18)), str(int(width * .75)), str(int(height * .7)), "600")
-    time.sleep(1.5)
-    d.shot("02-box-select")
-    text = d.expect(r"selection count=[1-9]", "Marquee selection picked units")
-    d.press("Box")
-    d.tap(width * .58, height * .42)
-    d.expect(rf"command type=({COMMAND['Move']}|{COMMAND['Gather']}|{COMMAND['Attack']}) ", "Smart context tap issued a command")
-    d.press("Stop"); d.expect(rf"command type={COMMAND['Stop']} ", "Stop")
-    d.press("Run"); d.expect(rf"command type={COMMAND['SetRun']} ", "Run toggle")
-    d.press("Guard"); d.expect(rf"command type={COMMAND['SetStance']} ", "Guard stance")
-    d.press("AttackMove"); d.tap(width * .45, height * .5)
-    d.expect(rf"command type={COMMAND['AttackMove']} ", "Attack-Move")
-    d.press("Group", 0, hold_ms=800); d.expect(rf"hud_tap act={ACT['Group']} value=0 double=0 long=1", "Control group 1 assigned by long-press")
-    d.press("Group", 0); d.expect(rf"hud_tap act={ACT['Group']} value=0 ", "Control group 1 chip responds to a tap")
-    if ACT["Build"] in d.buttons():
-        d.press("Build")
-        d.shot("03-build-tray")
-        picks = d.buttons().get(ACT["BuildPick"], [])
-        if picks:
-            d.press("BuildPick", 0)
-            d.shot("04-placement-ghost")
-            d.expect(rf"hud_tap act={ACT['BuildPick']} ", "Build tray opened placement ghost")
-            d.press("CancelMode")
-    mm = d.buttons()[ACT["Minimap"]][0]
-    d.tap(mm[1] + mm[3] * .3, mm[2] - mm[4] * .3)
-    d.shot("05-minimap-jump")
-    d.press("Idle"); d.expect(rf"hud_tap act={ACT['Idle']} ", "Idle Peasant finder")
-    d.press("Pause")
-    d.shot("06-paused")
-    d.press("Resume"); d.expect(rf"hud_tap act={ACT['Resume']} ", "Pause and resume")
+    if not args.match_only:
+        touch_phase(d, launch)
     # Phase 2: a fresh match with the AI commanding both sides, played to the end.
     print("unattended 1v1 until victory:")
     launch(True, args.speed)
@@ -199,7 +227,7 @@ def main():
             t, p0, p1, k0, k1 = last
             print(f"  sim {int(t) // 60:3d} min  pop {p0} vs {p1}  kills {k0} vs {k1}")
             if int(t) % 300 == 0:
-                d.shot(f"07-match-{int(t) // 60:02d}min")
+                d.shot(f"11-match-{int(t) // 60:02d}min")
         over = re.search(r"match_over winner=(-?\d+) clan=(-?\d+) seconds=(\d+) kills=(\d+),(\d+) sounds_played=(\d+) sounds_decoded=(\d+) audio_device=(\d)", text)
         if over:
             break
@@ -207,7 +235,7 @@ def main():
     else:
         raise SystemExit("The 1v1 did not finish in time")
     time.sleep(3)
-    d.shot("08-victory-overlay")
+    d.shot("12-victory-overlay")
     winner, clan, seconds, k0, k1, played, decoded, device = map(int, over.groups())
     frames = [tuple(map(float, f)) for f in re.findall(r"frames=\d+ seconds=[\d.]+ fps=([\d.]+) p95_ms=([\d.]+)", text)]
     (args.out / "game.log").write_text(text, encoding="utf-8")

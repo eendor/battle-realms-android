@@ -92,6 +92,7 @@ Catalog Catalog::build(const Rules& rules) {
         BuildingKind b; b.type=id; b.clan=whole(r,"Clan"); b.model=whole(r,"ModelType");
         b.name=r.text("Name"); b.symbol=rules.buildingSymbols.contains(id) ? rules.buildingSymbols.at(id) : "";
         b.descriptor=descriptor(b.model);
+        if (r.contains("BuildingPortrait")) b.icon=r.text("BuildingPortrait");
         b.hp=float(num(r,"MaxHealth",500)); b.los=float(num(r,"LOS",25)); b.buildTime=std::max(1.f,float(num(r,"BuildTime",30)));
         b.maxFire=float(num(r,"MaxFireDamagePerSec",8)); b.extinguish=float(num(r,"FireExtinguishPoint",.25));
         b.consume=float(num(r,"FireConsumePoint",.85)); b.flammability=float(num(r,"Flammability",1));
@@ -112,6 +113,7 @@ Catalog Catalog::build(const Rules& rules) {
     for (const auto& [id,r] : rules.units) {
         UnitKind u; u.type=id; u.clan=whole(r,"Clan"); u.cls=whole(r,"UnitClass"); u.model=whole(r,"ModelType");
         u.name=r.text("Name"); u.descriptor=descriptor(u.model);
+        if (r.contains("UnitPortrait")) u.portrait=r.text("UnitPortrait");
         u.hp=float(num(r,"MaxHealth",100)); u.regen=float(num(r,"HealthRecoveryRate")); u.regenCap=float(num(r,"MaxHealthRecovery",1));
         u.stamina=float(num(r,"MaxFatigue",100)); u.recovery=float(num(r,"FatigueRecovery")); u.runDrain=float(num(r,"StaminaWhenRunning"));
         u.los=float(num(r,"LOS",16)); u.losForest=float(num(r,"LOSForestMult",.5));
@@ -161,7 +163,8 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
         modelOf[id]=canonical(u.descriptor);
     }
     for (auto& [id,b] : buildings) {
-        if (!clans.contains(b.clan)) continue;
+        // Rice fields have no mesh: the game draws the crop from the Rice.UVA material.
+        if (!clans.contains(b.clan) || b.riceField) continue;
         auto* m=model(b.descriptor,b.name);
         if (!m || m->vertices.empty()) continue;
         // Footprint from the static building mesh, slightly inset so lanes stay open.

@@ -263,11 +263,22 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     require(lmd.has_value(),"Missing model descriptor "+descriptor);
     auto names=descriptorNames(archive_.read(*lmd));
     auto id=stem(descriptor);
+    // Building descriptors such as S_AssassinsDen.lmd nest a *_Building.lmd that
+    // names the real mesh (S_Assassin_Den_Building.lms, S_MetalShop_Buildling.lms).
+    std::vector<std::string> nested;
+    for (auto& n : names)
+        if (n.ends_with(".lmd") && stem(n).ends_with("_building"))
+            if (auto inner=find(n)) for (auto& x : descriptorNames(archive_.read(*inner))) nested.push_back(x);
     std::string skeleton;
-    std::vector<std::string> weights;
+    std::vector<std::string> weights, meshes, textures;
     for (auto& n : names) {
         if (n.ends_with(".lsk") && skeleton.empty()) skeleton=n;
         if (n.ends_with(".lwt")) weights.push_back(n);
+        if (n.ends_with(".tga") && !stem(n).ends_with("_damaged")) textures.push_back(n);
+    }
+    for (auto& n : nested) {
+        if (n.ends_with(".lms")) meshes.push_back(n);
+        if (n.ends_with(".tga") && !stem(n).ends_with("_damaged")) textures.push_back(n);
     }
     // Prefer the high-detail mesh, then the descriptor's own stem, then building meshes.
     std::vector<std::pair<std::string,std::string>> candidates;
@@ -277,6 +288,7 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     candidates.emplace_back(id+"_hp.lms",id+"_hp.lwt");
     candidates.emplace_back(id+".lms",id+".lwt");
     candidates.emplace_back(id+"_building.lms","");
+    for (auto& mesh : meshes) candidates.emplace_back(mesh,"");
     Model m;
     m.label=label;
     std::string material, chosenWeight;
@@ -290,6 +302,9 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     require(found,"No mesh for "+descriptor);
     auto dotPos=material.rfind('.');
     auto texture=find(dotPos==material.npos ? material+".tga" : material.substr(0,dotPos)+".tga");
+    // Some materials name a texture that was renamed (S_BathHouse_new.mat, S_Necromancer.mat);
+    // the descriptor lists the texture the game actually binds.
+    for (size_t i=0;!texture && i<textures.size();++i) texture=find(textures[i]);
     try {
         require(texture.has_value(),"missing");
         m.texture=decodeTga(archive_.read(*texture));

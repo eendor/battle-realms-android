@@ -1,4 +1,5 @@
 #include "canvas.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -9,14 +10,20 @@ const char* vs=R"(#version 300 es
 layout(location=0) in vec2 p;
 layout(location=1) in vec2 uv;
 layout(location=2) in vec4 c;
+layout(location=3) in float k;
 uniform vec2 size;
-out vec2 t; out vec4 col;
-void main(){ t=uv; col=c; gl_Position=vec4(p.x/size.x*2.0-1.0,1.0-p.y/size.y*2.0,0.0,1.0); })";
+out vec2 t; out vec4 col; flat out int kind;
+void main(){ t=uv; col=c; kind=int(k+0.5); gl_Position=vec4(p.x/size.x*2.0-1.0,1.0-p.y/size.y*2.0,0.0,1.0); })";
 const char* fs=R"(#version 300 es
 precision mediump float;
-uniform sampler2D glyphs;
-in vec2 t; in vec4 col; out vec4 o;
-void main(){ float a=t.x<0.0 ? 1.0 : texture(glyphs,t).r; o=vec4(col.rgb,col.a*a); })";
+uniform sampler2D tex;
+in vec2 t; in vec4 col; flat in int kind; out vec4 o;
+void main(){
+    if (kind==0) { o=col; return; }
+    vec4 s=texture(tex,t);
+    if (kind==1) { o=vec4(col.rgb,col.a*s.r); return; }
+    o=s*col;
+})";
 GLuint shader(GLenum type,const char* src) {
     GLuint s=glCreateShader(type); glShaderSource(s,1,&src,nullptr); glCompileShader(s);
     GLint ok; glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
@@ -37,6 +44,7 @@ Canvas::Canvas(int cellW,int cellH,const std::vector<uint8_t>& atlas,const std::
     glEnableVertexAttribArray(0); glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,sizeof(V),nullptr);
     glEnableVertexAttribArray(1); glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(V),reinterpret_cast<void*>(offsetof(V,u)));
     glEnableVertexAttribArray(2); glVertexAttribPointer(2,4,GL_FLOAT,GL_FALSE,sizeof(V),reinterpret_cast<void*>(offsetof(V,r)));
+    glEnableVertexAttribArray(3); glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(V),reinterpret_cast<void*>(offsetof(V,k)));
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE3);
     glGenTextures(1,&tex_); glBindTexture(GL_TEXTURE_2D,tex_);
@@ -48,20 +56,51 @@ Canvas::Canvas(int cellW,int cellH,const std::vector<uint8_t>& atlas,const std::
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glUseProgram(prog_);
-    glUniform1i(glGetUniformLocation(prog_,"glyphs"),3);
+    glUniform1i(glGetUniformLocation(prog_,"tex"),3);
     glActiveTexture(GL_TEXTURE0);
 }
-Canvas::~Canvas() { glDeleteProgram(prog_); glDeleteBuffers(1,&vbo_); glDeleteVertexArrays(1,&vao_); glDeleteTextures(1,&tex_); }
+Canvas::~Canvas() {
+    glDeleteProgram(prog_); glDeleteBuffers(1,&vbo_); glDeleteVertexArrays(1,&vao_); glDeleteTextures(1,&tex_);
+    if (!owned_.empty()) glDeleteTextures(GLsizei(owned_.size()),owned_.data());
+}
 
-void Canvas::begin(int w,int h) { width_=w; height_=h; verts_.clear(); }
-void Canvas::quad(float x0,float y0,float x1,float y1,float u0,float v0,float u1,float v1,Rgba c) {
-    V a{x0,y0,u0,v0,c.r,c.g,c.b,c.a}, b{x1,y0,u1,v0,c.r,c.g,c.b,c.a}, d{x0,y1,u0,v1,c.r,c.g,c.b,c.a}, e{x1,y1,u1,v1,c.r,c.g,c.b,c.a};
+GLuint Canvas::upload(int w,int h,const uint8_t* rgba) {
+    GLuint t;
+    glActiveTexture(GL_TEXTURE3);
+    glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glActiveTexture(GL_TEXTURE0);
+    owned_.push_back(t);
+    return t;
+}
+
+void Canvas::begin(int w,int h) { width_=w; height_=h; verts_.clear(); draws_.clear(); }
+void Canvas::bind(GLuint tex) {
+    if (draws_.empty() || draws_.back().tex!=tex) {
+        GLint first=GLint(verts_.size());
+        if (!draws_.empty() && draws_.back().count==0) draws_.back()={tex,first,0};
+        else draws_.push_back({tex,first,0});
+    }
+}
+void Canvas::quad(float x0,float y0,float x1,float y1,float u0,float v0,float u1,float v1,Rgba c,float k) {
+    V a{x0,y0,u0,v0,c.r,c.g,c.b,c.a,k}, b{x1,y0,u1,v0,c.r,c.g,c.b,c.a,k}, d{x0,y1,u0,v1,c.r,c.g,c.b,c.a,k}, e{x1,y1,u1,v1,c.r,c.g,c.b,c.a,k};
     verts_.insert(verts_.end(),{a,b,d,b,e,d});
+    draws_.back().count+=6;
 }
 void Canvas::tri(float ax,float ay,float bx,float by,float cx,float cy,Rgba c) {
-    verts_.insert(verts_.end(),{V{ax,ay,-1,0,c.r,c.g,c.b,c.a},V{bx,by,-1,0,c.r,c.g,c.b,c.a},V{cx,cy,-1,0,c.r,c.g,c.b,c.a}});
+    if (draws_.empty()) bind(tex_);   // solids draw with whatever texture is bound
+    verts_.insert(verts_.end(),{V{ax,ay,0,0,c.r,c.g,c.b,c.a,0},V{bx,by,0,0,c.r,c.g,c.b,c.a,0},V{cx,cy,0,0,c.r,c.g,c.b,c.a,0}});
+    draws_.back().count+=3;
 }
-void Canvas::rect(float x,float y,float w,float h,Rgba c) { quad(x,y,x+w,y+h,-1,0,-1,0,c); }
+void Canvas::rect(float x,float y,float w,float h,Rgba c) {
+    if (draws_.empty()) bind(tex_);
+    quad(x,y,x+w,y+h,0,0,0,0,c,0);
+}
 void Canvas::frame(float x,float y,float w,float h,float t,Rgba c) {
     rect(x,y,w,t,c); rect(x,y+h-t,w,t,c); rect(x,y+t,t,h-2*t,c); rect(x+w-t,y+t,t,h-2*t,c);
 }
@@ -80,6 +119,19 @@ void Canvas::ring(float cx,float cy,float r,float t,float fraction,Rgba c) {
         tri(ox0,oy0,ox1,oy1,ix0,iy0,c); tri(ox1,oy1,ix1,iy1,ix0,iy0,c);
     }
 }
+void Canvas::image(GLuint tex,float x,float y,float w,float h,Uv uv,Rgba tint) {
+    if (!tex) return;
+    bind(tex);
+    quad(x,y,x+w,y+h,uv[0],uv[1],uv[2],uv[3],tint,2);
+}
+void Canvas::imageQuad(GLuint tex,const std::array<float,8>& p,Uv uv,Rgba c) {
+    if (!tex) return;
+    bind(tex);
+    V a{p[0],p[1],uv[0],uv[1],c.r,c.g,c.b,c.a,2}, b{p[2],p[3],uv[2],uv[1],c.r,c.g,c.b,c.a,2},
+      e{p[4],p[5],uv[2],uv[3],c.r,c.g,c.b,c.a,2}, d{p[6],p[7],uv[0],uv[3],c.r,c.g,c.b,c.a,2};
+    verts_.insert(verts_.end(),{a,b,d,b,e,d});
+    draws_.back().count+=6;
+}
 float Canvas::measure(const std::string& s,float px) const {
     float w=0, k=px/float(cellH_);
     for (unsigned char ch : s) w+=advance_[ch>=32 && ch<128 ? ch-32 : 0]*k;
@@ -88,10 +140,11 @@ float Canvas::measure(const std::string& s,float px) const {
 float Canvas::text(float x,float y,const std::string& s,float px,Rgba c) {
     float k=px/float(cellH_), start=x;
     float aw=float(cellW_*16), ah=float(cellH_*6);
+    bind(tex_);
     for (unsigned char ch : s) {
         int i=ch>=32 && ch<128 ? ch-32 : 0;
         float cx=float(i%16*cellW_), cy=float(i/16*cellH_);
-        quad(x,y,x+cellW_*k,y+cellH_*k,cx/aw,cy/ah,(cx+cellW_)/aw,(cy+cellH_)/ah,c);
+        quad(x,y,x+cellW_*k,y+cellH_*k,cx/aw,cy/ah,(cx+cellW_)/aw,(cy+cellH_)/ah,c,1);
         x+=advance_[i]*k;
     }
     return x-start;
@@ -101,13 +154,17 @@ void Canvas::end() {
     glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(prog_);
     glUniform2f(sizeLoc_,float(width_),float(height_));
-    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,tex_);
     glBindVertexArray(vao_); glBindBuffer(GL_ARRAY_BUFFER,vbo_);
     glBufferData(GL_ARRAY_BUFFER,GLsizeiptr(verts_.size()*sizeof(V)),verts_.data(),GL_STREAM_DRAW);
-    glDrawArrays(GL_TRIANGLES,0,GLsizei(verts_.size()));
+    glActiveTexture(GL_TEXTURE3);
+    for (auto& d : draws_) {
+        if (!d.count) continue;
+        glBindTexture(GL_TEXTURE_2D,d.tex);
+        glDrawArrays(GL_TRIANGLES,d.first,d.count);
+    }
     glBindVertexArray(0);
     glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST);
     glActiveTexture(GL_TEXTURE0);
-    verts_.clear();
+    verts_.clear(); draws_.clear();
 }
 }

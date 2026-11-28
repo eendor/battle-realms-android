@@ -94,3 +94,49 @@ Next steps:
 * Trace the rice plant yield field (`+0x90`) and the other provisional rules.
 * Lotus and Wolf gear acquired through non-building rules, and magic objects.
 * Watchtowers, horses and stables.
+
+## HUD v2: original Battle Realms art, natural touch and asset fixes, 2026-11-28
+
+The HUD now draws from the player's own `Interface/Interface.H2O` at run time. `app/src/main/cpp/skin.cpp` resolves the game's UVA records by name, and `engine/interface.cpp` parses them. Nothing is bundled. Each clan gets its own console art: resource slots from the left console backing, the minimap inside the right backing's map frame, the selected-unit card on the middle backing under its roof, original order and building buttons, painted unit portraits, the clan crest, digit tiles for the control groups, and the in-game menu button plates for the pause and victory overlays. docs/CONTROLS.md lists every record used.
+
+Touch changes:
+* a one-finger drag on the world is always a marquee; the Box toggle and the 150 ms hold are gone;
+* two fingers pan, pinch and twist;
+* the bottom-right grid changes with the selection;
+* stances, Force-Move and the hold-to-add pill moved to a collapsible Orders drawer;
+* the card's portrait grid focuses one unit on tap, or keeps one type on double-tap;
+* every order shows expanding green or red ground rings, a dropping console arrow and a minimap flash.
+
+Asset fixes:
+* The five Serpent buildings now load. Their descriptors nest a `*_Building.lmd` naming differently spelled meshes, and two materials name renamed textures.
+* Rice uses the game's own crop sprite, `Textures/World/Rice.UVA`, on crossed alpha-tested quads instead of flat discs.
+* Rice-field buildings, which have no mesh in the game, no longer warn.
+
+docs/MODELS.md has the evidence for each fix.
+
+### Checks
+
+* New `check_models`:
+  * no Dragon, Lotus or Serpent model warnings;
+  * the five Serpent buildings are textured;
+  * the 512 × 512 rice sprite builds;
+  * 58 portraits, 100 building icons and 131 gear buttons resolve.
+* Reran after the changes: `check_skirmish --verify-multiplayer` (97 maps), `check_rules`, `check_sound`, the `check_match` scenario, 20 headless Dragon-vs-Serpent seeds, and the 18 Python tests.
+* `tools/check_android_game.py` on emulator-5554 (API 27 ARM64, virt machine, host GPU) wrote to the ignored `generated/hud-v2/`:
+  * Every touch check passed: Army finder, one-finger marquee, portrait-grid focus, smart context tap, Stop, Run, Orders drawer and Guard, Attack-Move, control group long-press and tap, Idle finder, Build tray, minimap jump, and pause/resume.
+  * The unattended match ended with Serpent beating Dragon after 25.8 simulated minutes; 68 clips were decoded and 3,031 played.
+  * Median frame rate was 32.9 FPS, minimum 13.0, during the 6× simulation.
+* The placement-ghost step was skipped because the tray's buttons weren't in the logged layout when it ran.
+* The order-ripple screenshot didn't catch the ripple.
+
+### Open: intermittent native crash in unattended matches
+
+Two of four unattended emulator matches stopped at about 6 simulated minutes with `game_failed reason=vector`, an uncaught libc++ `std::vector` exception. Both happened just after the first Yin/Yang points were awarded. The other two ran to victory (12.0 and 25.8 minutes). Twenty headless seeds with the same setup never crash, so the fault is probably on the app side, not in the simulation.
+
+`Map::at` now throws a descriptive range error, and each frame stage (ai, sim_step, events, layout, draw_world, draw_hud) prefixes any exception with its name. The next failure will say where it happened. Whether the crash predates this HUD work is unknown.
+
+Next steps:
+* Reproduce the crash with the stage tags and fix it.
+* Assemble the multi-piece Wolf buildings.
+* Make the placement-ghost and ripple screenshots deterministic.
+* Run on a physical handset.

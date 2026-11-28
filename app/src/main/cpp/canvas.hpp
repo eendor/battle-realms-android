@@ -6,6 +6,7 @@
 
 namespace br {
 struct Rgba { float r,g,b,a; };
+using Uv=std::array<float,4>;  // u0,v0,u1,v1
 // Immediate-mode 2D batch in pixel coordinates (origin top-left).
 class Canvas {
 public:
@@ -18,16 +19,25 @@ public:
     void disc(float cx,float cy,float r,Rgba c,int segments=24);
     void ring(float cx,float cy,float r,float t,float fraction,Rgba c);
     float text(float x,float y,const std::string& s,float px,Rgba c);   // returns advance
+    // Draws a straight-alpha RGBA texture region. Batches split only when the texture changes.
+    void image(GLuint tex,float x,float y,float w,float h,Uv uv,Rgba tint={1,1,1,1});
+    // Pixel-space quad with arbitrary corners (for rotated arrows and ripples).
+    void imageQuad(GLuint tex,const std::array<float,8>& xy,Uv uv,Rgba tint);
+    GLuint upload(int w,int h,const uint8_t* rgba);
     float measure(const std::string& s,float px) const;
     void end();
 private:
-    struct V { float x,y,u,v,r,g,b,a; };
+    struct V { float x,y,u,v,r,g,b,a,k; };   // k: 0 solid, 1 glyph alpha, 2 RGBA image
+    struct Draw { GLuint tex; GLint first; GLsizei count; };
     std::vector<V> verts_;
+    std::vector<Draw> draws_;
+    std::vector<GLuint> owned_;
+    void bind(GLuint tex);
     GLuint prog_{}, vao_{}, vbo_{}, tex_{};
     GLint sizeLoc_{};
     int cellW_, cellH_, width_{1}, height_{1};
     std::array<float,96> advance_;
-    void quad(float x0,float y0,float x1,float y1,float u0,float v0,float u1,float v1,Rgba c);
+    void quad(float x0,float y0,float x1,float y1,float u0,float v0,float u1,float v1,Rgba c,float k);
     void tri(float ax,float ay,float bx,float by,float cx,float cy,Rgba c);
 };
 }

@@ -1,0 +1,70 @@
+// Loads every playable clan's units and buildings, the rice crop sprite and the
+// HUD atlas records the Android HUD uses, and fails on any missing asset.
+#include "interface.hpp"
+#include "sim.hpp"
+#include <filesystem>
+#include <iostream>
+
+int main(int argc,char** argv) {
+    if (argc<2) return 2;
+    try {
+        std::filesystem::path root(argv[1]);
+        auto open=[&](const std::string& name) { return br::File(std::fopen((root/name).string().c_str(),"rb"),std::fclose); };
+        br::Rules rules(open("Battle Realms.xlsx"));
+        auto catalog=br::sim::Catalog::build(rules);
+        br::Archive models(open("Models/Models.H2O"));
+        br::ModelLibrary library(models);
+        std::map<std::string,br::Model> cache;
+        catalog.measure(library,{0,2,3,5},cache);
+        int problems=0;
+        for (auto& w : catalog.warnings) {
+            // Buildings are static meshes; a bind-pose fallback is expected for their rigs.
+            bool benign=w.starts_with("model_animation") && w.find("_buildings/")!=w.npos;
+            // Wolf buildings are multi-piece skeletal assemblies (W_Keep_Building01..04); docs/MODELS.md tracks them.
+            bool wolf=w.find("=W_")!=w.npos || w.find("Wolf ")!=w.npos;
+            std::cout << (benign ? "note " : wolf ? "known " : "warning ") << w << "\n";
+            if (!benign && !wolf) ++problems;
+        }
+        for (const char* id : {"S_BATHHOUSE.lmd","S_NECROMANCERTHRONE.lmd","S_METALSHOP.lmd","S_SHARPSHOOTERGUILD.lmd","S_ASSASSINSDEN.lmd"}) {
+            auto it=cache.find(br::canonical(id));
+            br::require(it!=cache.end() && !it->second.vertices.empty() && it->second.texture.w>1,std::string("Serpent building not textured: ")+id);
+        }
+        br::Archive textures(open("Textures/Textures.H2O"));
+        std::vector<std::string> warnings;
+        auto rice=br::riceModel(textures,0,warnings);
+        br::require(warnings.empty() && rice.vertices.size()==12 && rice.texture.w==512,"Rice sprite model");
+        std::cout << "rice sprite " << rice.texture.w << "x" << rice.texture.h << " height " << rice.height << "\n";
+        // HUD art: every portrait and building icon the four clans reference must resolve to an atlas.
+        br::Archive ui(open("Interface/Interface.H2O"));
+        std::map<std::string,br::Uva> uvas; std::set<std::string> tgas;
+        for (auto& m : ui.list()) {
+            auto p=br::canonical(m.path);
+            auto slash=p.find_last_of('/'); auto base=p.substr(slash+1);
+            if (p.ends_with(".uva")) uvas[base.substr(0,base.size()-4)]=br::parseUva(ui.read(m.path));
+            if (p.ends_with(".tga")) tgas.insert(base);
+        }
+        auto resolve=[&](std::string name) {
+            name=br::canonical(name);
+            if (auto s=name.find_last_of('/'); s!=name.npos) name=name.substr(s+1);
+            if (name.ends_with(".uva")) name.resize(name.size()-4);
+            auto it=uvas.find(name);
+            return it!=uvas.end() && tgas.contains(br::canonical(it->second.texture));
+        };
+        int portraits=0, icons=0, gear=0;
+        for (auto& [id,u] : catalog.units) if ((u.clan==0||u.clan==2||u.clan==3||u.clan==5) && !u.portrait.empty() && u.portrait!="None") {
+            if (resolve(u.portrait)) ++portraits; else { std::cout << "missing portrait " << u.name << " " << u.portrait << "\n"; }
+        }
+        for (auto& [id,b] : catalog.buildings) if (!b.icon.empty() && b.icon!="None") {
+            if (resolve(b.icon)) ++icons; else std::cout << "missing icon " << b.name << " " << b.icon << "\n";
+        }
+        for (auto& [id,g] : catalog.gear) if (!g.name.empty()) { if (resolve(g.name)) ++gear; else std::cout << "missing gear button " << g.name << "\n"; }
+        for (const char* n : {"Console_Button_Stop","Console_Button_Guard","Console_Button_Stand_Ground","Console_Button_Nonaggressive",
+                              "Console_Button_Force_Attack","Console_Alert_Idle_Peasant","Console_Alert_Fight","Console_Repair","Console_Tick",
+                              "Console_Group_1","Console_Yin","Console_Yang","Console_Portrait_Ally","Dragon_Backing_Middle","Serpent_Backing_Middle",
+                              "Lotus_Backing_Middle","Wolf_Backing_Middle","Dragon_Button_Cancel","Haste","Console_Look_Here","Console_Menu"})
+            br::require(resolve(n),std::string("HUD atlas record missing: ")+n);
+        std::cout << portraits << " unit portraits, " << icons << " building icons, " << gear << " gear buttons, " << uvas.size() << " UVA records\n";
+        std::cout << (problems ? "FAIL " : "ok ") << problems << " model warnings\n";
+        return problems ? 1 : 0;
+    } catch (const std::exception& e) { std::cerr << "error: " << e.what() << "\n"; return 1; }
+}

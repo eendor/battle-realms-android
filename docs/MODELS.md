@@ -10,3 +10,26 @@ The read-only reference parsers are in tools/models.py. Model coordinates in the
 Installed Peasant, Archer and Spearman files have distinct Idle and Walk tracks. The two static building meshes read by the Skirmish fixture are D_Dojo_Building and D_PeasantHut_Building. Native rendering and on-device animation are separate Phase 2 checks.
 
 For the three viewer units, key times run from 0 to 1. The clip duration is measured in seconds. For example, Dragon Peasant Idle lasts 2.033333 seconds and Dragon Chemist Walk lasts 0.833333 seconds. The engine divides elapsed clip time by duration before sampling. The Peasant, Archer and Chemist high-detail rigs have 19, 19 and 27 bones respectively, with up to three nonzero influences per position. The device renderer sends the sampled bone transforms to the vertex shader. The CPU path accepts larger influence counts.
+
+## Nested building descriptors, renamed textures and the rice crop
+
+`ModelLibrary::load` (engine/models.cpp) now follows a nested `*_Building.lmd` named inside a building descriptor. Several Serpent meshes don't share their descriptor's stem:
+
+| Descriptor | Nested descriptor | Mesh it names |
+| --- | --- | --- |
+| `S_AssassinsDen.lmd` | `S_AssassinsDen_Building.lmd` | `S_Assassin_Den_Building.lms` |
+| `S_MetalShop.lmd` | `S_MetalShop_Building.lmd` | `S_MetalShop_Buildling.lms` (sic) |
+| `S_SharpShooterGuild.lmd` | `S_SharpShooter_Building.lmd` | `S_SharpShooter_Building.lms` |
+
+When a mesh material names a texture that isn't in the archive (`S_BathHouse_new.mat`, `S_Necromancer.mat`), the loader uses the first non-`_Damaged` texture the descriptor lists, here `S_BathHouse.tga` and `S_NecromancerThrone.tga`.
+
+The game has no rice-plant mesh. `Battle_Realms_F.exe` loads `\Textures\Rice.uva` and `\Textures\Snow_Rice.uva` into `RiceMaterial` and `SnowyRiceMaterial` (strings at 0x3a3ce0–0x3a3d1c, next to "Rice Model Initialization Failed"). `Textures.H2O/World/Rice.UVA` describes `Rice.tga`, a 512 × 512 sprite sheet with three growth frames in two columns; each frame covers 0.4375 × 0.4766 of the sheet. `riceModel` (engine/interface.cpp) builds the crop from frame 0 as three crossed, alpha-tested quads, about one tile wide. Workbook rice-field buildings (`*_RICEFIELD`) have no descriptor, so `Catalog::measure` skips them. The game draws them as a tilled patch under the crop sprites.
+
+`check_models <game>` loads every unit and building for Dragon, Lotus, Serpent and Wolf and requires the five Serpent buildings to be textured. It also builds the rice sprite and resolves every portrait, building icon and gear button the HUD uses. Current result:
+* 58 unit portraits, 100 building icons and 131 gear buttons resolved;
+* no Dragon, Lotus or Serpent model warnings.
+
+Known gaps:
+* Wolf buildings are multi-piece assemblies (`W_Keep_Building01`…`04`) placed by a building skeleton. They still render as placeholders until that assembly is traced.
+* `W_HURLER` has an incompatible LSK.
+* Three workbook button records are absent from Interface.H2O: `Lotus_Button_Cultivated_Rice_Field`, `Wolf_Button_Cultivated_Rice_Field` and `Lotus_Button_Absorption`.
