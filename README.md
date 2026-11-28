@@ -10,8 +10,6 @@
 
 A clean-room, native `arm64-v8a` Android engine for **Battle Realms: Zen Edition** supporting **2–8 player Skirmish**, **Campaign Stories** (Kenji's Journey — Dragon & Serpent paths, Winter of the Wolf, Tutorials), and **LAN Multiplayer**. It does not emulate the Windows game: terrain, models, animation, simulation, AI, networking, audio, and the touch HUD are reimplemented in C++20 on OpenGL ES 3 and SDL2.
 
-> **No game content is stored in this repository.** This repository contains only original source code, tools, and documentation. To build from source you need a legally owned Battle Realms installation (e.g. from Steam). Battle Realms is a trademark of its respective owners; this project is unaffiliated.
-
 ## Pre-release Build (Testing & Feedback)
 
 Looking to test the latest `v0.5-prerelease` build on an ARM64 Android phone or tablet?
