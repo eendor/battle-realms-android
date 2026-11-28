@@ -1,6 +1,6 @@
 # Battle Realms for Android (native ARM64 port)
 
-[![Pre-release](https://img.shields.io/github/v/release/eendor/battle-realms-android?include_prereleases&label=pre-release&color=orange)](https://github.com/eendor/battle-realms-android/releases/tag/v0.5-prerelease)
+[![Pre-release](https://img.shields.io/github/v/release/eendor/battle-realms-android?include_prereleases&sort=date&label=pre-release&color=orange)](https://github.com/eendor/battle-realms-android/releases/tag/v0.5-prerelease)
 [![Platform](https://img.shields.io/badge/Android-ARM64%20(API%2024%2B)-3DDC84?logo=android&logoColor=white)](https://github.com/eendor/battle-realms-android/releases/tag/v0.5-prerelease)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](#architecture)
 [![OpenGL ES 3](https://img.shields.io/badge/OpenGL%20ES-3.0%2B-5586A4?logo=opengl&logoColor=white)](#architecture)
@@ -19,6 +19,22 @@ Looking to test the latest `v0.5-prerelease` build on an ARM64 Android phone or 
 - **Releases:** See [GitHub Releases](https://github.com/eendor/battle-realms-android/releases) for full pre-release notes and feedback checklist.
 
 *(Requires Android 7.0 / API 24+ on `arm64-v8a` with OpenGL ES 3.0+.)*
+
+## Screenshots
+
+*Captured on an ARM64 Android phone (2400 × 1080, 4× MSAA, ~60 FPS) and from the `v0.5` PC-accurate 3D unit renderer:*
+
+| Gameplay & Touch HUD | Unit Selection & Command Card |
+| :---: | :---: |
+| ![Gameplay HUD](docs/screenshots/gameplay-hud.jpg) | ![Unit Selection](docs/screenshots/unit-selection.jpg) |
+
+| Build Tray & Rice Crops | Dojo Unit Alchemy Training |
+| :---: | :---: |
+| ![Build Tray](docs/screenshots/build-tray.jpg) | ![Dojo Training](docs/screenshots/dojo-training.jpg) |
+
+| `v0.5` Dragon Clan 3D Units (19 models) | `v0.5` Wolf Clan 3D Units (18 models) |
+| :---: | :---: |
+| ![Dragon Units](docs/screenshots/dragon-units.jpg) | ![Wolf Units](docs/screenshots/wolf-units.jpg) |
 
 ## Architecture
 
