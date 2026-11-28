@@ -229,6 +229,7 @@ Host, all passing:
 * 18 Python tests.
 
 Phone (`SS7TX4VWVCZ9ZLVW`):
-* The arm64-v8a APK built and installed.
-* The visual audit reached the in-game HUD from the native menus, and the match loaded in 1.9 s at 60 FPS.
-* The USB link then repeatedly dropped (adb `waiting for device`, truncated `screencap` streams), even while idle. The fresh `03-ingame-hud.png`, `04-unit-closeup.png` and `05-build-tray.png` must be recaptured once the connection is stable: `python tools/check_android_game.py -s SS7TX4VWVCZ9ZLVW --audit-only`.
+* The arm64-v8a APK built and installed. At first the USB link kept dropping (adb `waiting for device`, truncated `screencap` streams). Once it held, `check_android_game.py --audit-only` passed end to end.
+* The match loaded from the native menus in 1.96 s at 60 FPS.
+* The run captured fresh `generated/visual-audit/03-ingame-hud.png` (closer default camera, peasants with heads and hats), `04-unit-closeup.png` (hats and sickles in hand) and `05-build-tray.png` (tray unobstructed, unit card hidden).
+* It also recaptured 01, 02, 06 and 07.
