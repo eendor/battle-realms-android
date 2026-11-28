@@ -1,5 +1,13 @@
 # Battle Realms for Android (native ARM64 port)
 
+[![Pre-release](https://img.shields.io/github/v/release/eendor/battle-realms-android?include_prereleases&label=pre-release&color=orange)](https://github.com/eendor/battle-realms-android/releases/tag/v0.5-prerelease)
+[![Platform](https://img.shields.io/badge/Android-ARM64%20(API%2024%2B)-3DDC84?logo=android&logoColor=white)](https://github.com/eendor/battle-realms-android/releases/tag/v0.5-prerelease)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](#architecture)
+[![OpenGL ES 3](https://img.shields.io/badge/OpenGL%20ES-3.0%2B-5586A4?logo=opengl&logoColor=white)](#architecture)
+[![SDL2](https://img.shields.io/badge/SDL2-2.32.10-17365D)](#build-and-install)
+[![Modes](https://img.shields.io/badge/Modes-Campaign%20%7C%202--8P%20Skirmish%20%7C%20LAN-8B0000)](#milestones)
+[![Download APK](https://img.shields.io/badge/Download-Pre--release%20APK%20(GDrive)-4285F4?logo=googledrive&logoColor=white)](https://drive.google.com/file/d/1zNhE2sGRxV9BQk9jhnwuqktvf2GaNK7x/view?usp=sharing)
+
 A clean-room, native `arm64-v8a` Android engine for **Battle Realms: Zen Edition** supporting **2–8 player Skirmish**, **Campaign Stories** (Kenji's Journey — Dragon & Serpent paths, Winter of the Wolf, Tutorials), and **LAN Multiplayer**. It does not emulate the Windows game: terrain, models, animation, simulation, AI, networking, audio, and the touch HUD are reimplemented in C++20 on OpenGL ES 3 and SDL2.
 
 > **No game content is stored in this repository.** This repository contains only original source code, tools, and documentation. To build from source you need a legally owned Battle Realms installation (e.g. from Steam). Battle Realms is a trademark of its respective owners; this project is unaffiliated.
