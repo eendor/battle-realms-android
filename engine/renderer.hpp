@@ -37,10 +37,11 @@ struct DrawModel {
     Anim anim{Anim::Idle};
     Color tint{0,0,0,0};   // rgb mixed in by alpha
     bool fogged{true};
-    Color team{0,0,0,0};   // player colour rim light (Data_TeamColors), strength in alpha
+    Color team{0,0,0,0};   // player team color (Data_TeamColors), alpha > 0.5 enables mask modulation
     Vec3 scale{1,1,1};     // per-axis scale (placed map props)
     bool shadow{true};     // casts a planar directional shadow
     uint8_t show{};        // Model::Carry bits: which carried attachments (bucket, rice pack) are out
+    bool damaged{};        // true for buildings at <= 50% HP (swaps *_Damaged.tga & TeamTextureMaskDamaged)
 };
 
 // Frame order: begin (terrain) -> model/disc calls are queued -> water() flushes
@@ -71,11 +72,12 @@ private:
     int width_{1},height_{1};
     float seconds_{};
     bool stencil_{};
-    GLuint shader_{},tileArray_{},fog_{};
+    GLuint shader_{},tileArray_{},fog_{},whiteTex_{};
     GLint cameraLoc_{}, scaleLoc_{}, offsetLoc_{}, modeLoc_{}, angleLoc_{}, tintLoc_{}, basisLoc_{}, sizeLoc_{};
     GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{},teamLoc_{},timeLoc_{},shadowLoc_{};
     std::vector<Patch> patches_;
-    struct Body { Batch batch; GLuint texture{}; std::vector<std::pair<Model::Part,GLuint>> parts; bool skinned{}; };
+    struct PartTex { Model::Part part; GLuint tex{}, dmgTex{}; };
+    struct Body { Batch batch; GLuint texture{}, dmgTexture{}, mask{}, dmgMask{}; std::vector<PartTex> parts; bool skinned{}; };
     std::map<const Model*,Body> bodies_;
     BonePalette palette_;
     Batch ring_, solid_;

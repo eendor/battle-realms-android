@@ -242,12 +242,12 @@ void Brain::army(World& w) {
             int(w.random()%100)<p_.gearUsage)
             w.issue({Command::ToggleAbility,player_,{id}});
     }
-    // Defend: enemies near our buildings pull the whole force.
+    // Defend: enemies near our buildings (or allied teammates' buildings) pull the force.
     std::optional<Vec2> threat;
     for (auto& e : w.entities()) {
         if (!e.alive || e.hidden || e.kind!=Kind::Unit || !w.isEnemy(player_,e.owner)) continue;
         for (auto& b : w.entities())
-            if (b.alive && b.owner==player_ && b.kind==Kind::Building && dist(e.pos,b.pos)<22 && w.sees(player_,e)) { threat=e.pos; break; }
+            if (b.alive && b.owner>=0 && !w.isEnemy(player_,b.owner) && b.kind==Kind::Building && dist(e.pos,b.pos)<22 && w.sees(player_,e)) { threat=e.pos; break; }
         if (threat) break;
     }
     if (threat && !attacking_) {
@@ -279,11 +279,14 @@ void Brain::army(World& w) {
             if (b.alive && b.kind==Kind::Building && w.isEnemy(player_,b.owner) && w.explored(player_,b.pos))
                 if (float d=dist(from,b.pos); d<bd) { bd=d; goal=b.pos; }
         if (!goal) {
+            // Pick the nearest alive enemy player (multi-player 2-8P safe) rather than the first in the list.
+            float bestP=1e30f;
             for (auto& p : w.players()) if (p.alive && w.isEnemy(player_,p.id)) {
-                // Sweep: the start first, then remaining enemy units if their base is gone.
-                goal=p.start;
-                for (auto& e : w.entities()) if (e.alive && !e.hidden && e.owner==p.id) { if (w.explored(player_,p.start)) goal=e.pos; break; }
-                break;
+                Vec2 target=p.start;
+                if (w.explored(player_,p.start)) {
+                    for (auto& e : w.entities()) if (e.alive && !e.hidden && e.owner==p.id) { target=e.pos; break; }
+                }
+                if (float d=dist(from,target); d<bestP) { bestP=d; goal=target; }
             }
         }
         if (goal) {

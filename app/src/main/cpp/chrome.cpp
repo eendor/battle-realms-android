@@ -4,7 +4,6 @@
 
 namespace br {
 namespace {
-// Python's read_uva reports (u, v, w, h); Skin::get already converts to (u0, v0, u1, v1).
 constexpr Rgba gold{.98f,.86f,.52f,1}, ink{.06f,.05f,.04f,1};
 }
 
@@ -15,14 +14,23 @@ void Chrome::load(Skin& k) {
     button=k.get("Button"); pressed=k.get("Button_Pressed");
     checkBox=k.get("Check_Box"); checkMark=k.get("Check_Mark");
     arrowNext=k.get("Arrow_Next"); arrowPrev=k.get("Arrow_Previous"); star=k.get("Winner_Star");
+    horizLink=k.get("Horizontal_Link"); vertLink=k.get("Vertical_Link");
+    loadBackL=k.get("Progress_Bar_Backing_Left"); loadBackR=k.get("Progress_Bar_Backing_Right");
+    loadEmpty=k.get("Progress_Bar_Empty"); loadFull=k.get("Progress_Bar_Full"); loadNubb=k.get("Progress_Bar_Nubb");
     corner={k.get("Corner_Top_Left"),k.get("Corner_Top_Right"),k.get("Corner_Bottom_Left"),k.get("Corner_Bottom_Right")};
+    // Clan-specific in-game menu styling (<Clan>_Menu.tga)
+    clanBtn=k.clan("In_Game_Menu_Button");
+    clanBtnDown=k.clan("In_Game_Menu_Button_Pressed");
+    clanHLink=k.clan("In_Game_Menu_Horizontal_Link");
+    clanVLink=k.clan("In_Game_Menu_Vertical_Link");
+    clanCorner={k.clan("In_Game_Menu_Top_Left"),k.clan("In_Game_Menu_Top_Right"),
+                k.clan("In_Game_Menu_Bottom_Left"),k.clan("In_Game_Menu_Bottom_Right")};
 }
 
 void Chrome::background(Canvas& cv,float w,float h,float time) const {
     cv.rect(0,0,w,h,{.035f,.03f,.03f,1});
     bool mosaic=std::all_of(backdrop.begin(),backdrop.end(),[](const Sprite& s){ return bool(s); });
     if (mosaic) {
-        // 2048 x 1536 painting scaled to cover the screen, drifting very slowly.
         float s=std::max(w/2048.f,h/1536.f)*1.06f, tw=512*s;
         float ox=(w-2048*s)*.5f+std::sin(time*.05f)*w*.012f, oy=(h-1536*s)*.5f;
         for (int i=0;i<12;++i) {
@@ -30,7 +38,6 @@ void Chrome::background(Canvas& cv,float w,float h,float time) const {
             cv.image(t.tex,ox+float(i%4)*tw,oy+float(i/4)*tw,tw+1,tw+1,t.uv,{1,.93f,.86f,1});
         }
     }
-    // Warm ember glow from below and a dark vignette at the edges.
     constexpr int strips=64;
     for (int i=0;i<strips;++i) {
         float f=float(i)/strips;
@@ -53,29 +60,46 @@ void Chrome::logo(Canvas& cv,float x,float y,float w,float h) const {
     cv.image(logoRight.tex,lx+logoLeft.w*s,ly,logoRight.w*s,logoRight.h*s,logoRight.uv);
 }
 
-void Chrome::panel(Canvas& cv,float x,float y,float w,float h,float density,float alpha) const {
-    if (dialogLeft && dialogRight) {
+void Chrome::panel(Canvas& cv,float x,float y,float w,float h,float density,float alpha,bool clanStyle) const {
+    if (clanStyle) {
+        cv.rect(x,y,w,h,{.09f,.075f,.055f,.92f*alpha});
+    } else if (dialogLeft && dialogRight) {
         cv.image(dialogLeft.tex,x,y,w*.5f+1,h,dialogLeft.uv,{1,1,1,alpha});
         cv.image(dialogRight.tex,x+w*.5f,y,w*.5f,h,dialogRight.uv,{1,1,1,alpha});
-        cv.rect(x,y,w,h,{0,0,0,.28f*alpha});   // keeps body text legible over the paper grain
-    } else cv.rect(x,y,w,h,{.09f,.07f,.06f,.9f*alpha});
-    cv.frame(x,y,w,h,std::max(1.5f,1.6f*density),{.8f,.62f,.3f,.9f*alpha});
-    float c=std::min(w,h)*.14f;
-    if (corner[0]) {
-        cv.image(corner[0].tex,x-c*.18f,y-c*.18f,c,c,corner[0].uv,{1,1,1,alpha});
-        cv.image(corner[1].tex,x+w-c*.82f,y-c*.18f,c,c,corner[1].uv,{1,1,1,alpha});
-        cv.image(corner[2].tex,x-c*.18f,y+h-c*.82f,c,c,corner[2].uv,{1,1,1,alpha});
-        cv.image(corner[3].tex,x+w-c*.82f,y+h-c*.82f,c,c,corner[3].uv,{1,1,1,alpha});
+        cv.rect(x,y,w,h,{.07f,.055f,.04f,.22f*alpha});
+    } else {
+        cv.rect(x,y,w,h,{.09f,.07f,.06f,.92f*alpha});
+    }
+    const auto& cn=(clanStyle && clanCorner[0]) ? clanCorner : corner;
+    const Sprite& hl=(clanStyle && clanHLink) ? clanHLink : horizLink;
+    const Sprite& vl=(clanStyle && clanVLink) ? clanVLink : vertLink;
+    float edge=std::max(3.f,3.2f*density);
+    if (hl && vl) {
+        cv.image(hl.tex,x,y-edge*.35f,w,edge,hl.uv,{1,1,1,alpha});
+        cv.image(hl.tex,x,y+h-edge*.65f,w,edge,hl.uv,{1,1,1,alpha});
+        cv.image(vl.tex,x-edge*.35f,y,edge,h,vl.uv,{1,1,1,alpha});
+        cv.image(vl.tex,x+w-edge*.65f,y,edge,h,vl.uv,{1,1,1,alpha});
+    } else {
+        cv.frame(x,y,w,h,std::max(1.5f,1.6f*density),{.8f,.62f,.3f,.9f*alpha});
+    }
+    float c=std::clamp(std::min(w,h)*.14f,12.f*density,26.f*density);
+    if (cn[0]) {
+        cv.image(cn[0].tex,x-c*.18f,y-c*.18f,c,c,cn[0].uv,{1,1,1,alpha});
+        cv.image(cn[1].tex,x+w-c*.82f,y-c*.18f,c,c,cn[1].uv,{1,1,1,alpha});
+        cv.image(cn[2].tex,x-c*.18f,y+h-c*.82f,c,c,cn[2].uv,{1,1,1,alpha});
+        cv.image(cn[3].tex,x+w-c*.82f,y+h-c*.82f,c,c,cn[3].uv,{1,1,1,alpha});
     }
 }
 
-void Chrome::plate(Canvas& cv,float x,float y,float w,float h,const std::string& label,float font,bool down,bool enabled,bool selected) const {
-    const Sprite& s=down ? (pressed ? pressed : button) : button;
-    Rgba tint=enabled ? (selected ? Rgba{1,.86f,.55f,1} : Rgba{1,1,1,1}) : Rgba{.5f,.5f,.5f,.8f};
+void Chrome::plate(Canvas& cv,float x,float y,float w,float h,const std::string& label,float font,bool down,bool enabled,bool selected,bool clanStyle) const {
+    const Sprite& baseBtn=(clanStyle && clanBtn) ? clanBtn : button;
+    const Sprite& downBtn=(clanStyle && clanBtnDown) ? clanBtnDown : (pressed ? pressed : baseBtn);
+    const Sprite& s=down ? (downBtn ? downBtn : baseBtn) : baseBtn;
+    Rgba tint=enabled ? (selected ? Rgba{1,.88f,.58f,1} : Rgba{1,1,1,1}) : Rgba{.5f,.5f,.5f,.8f};
     if (s) cv.image(s.tex,x,y,w,h,s.uv,tint);
     else { cv.rect(x,y,w,h,{.1f,.08f,.06f,.92f}); cv.frame(x,y,w,h,2,{.86f,.7f,.38f,.9f}); }
     float fs=std::min(font,h*.42f);
-    while (fs>font*.5f && cv.measure(label,fs)>w*.8f) fs*=.92f;
+    while (fs>font*.45f && cv.measure(label,fs)>w*.82f) fs*=.92f;
     float tw=cv.measure(label,fs), ty=y+(h-fs*1.2f)*.5f+(down ? h*.03f : 0);
     cv.text(x+(w-tw)/2+1.5f,ty+1.5f,label,fs,{ink.r,ink.g,ink.b,.85f});
     cv.text(x+(w-tw)/2,ty,label,fs,enabled ? gold : Rgba{.7f,.66f,.58f,1});
@@ -98,5 +122,22 @@ void Chrome::arrow(Canvas& cv,float x,float y,float s,bool next) const {
         float m=s*.5f;
         cv.text(x+s*.3f,y+s*.1f,next ? ">" : "<",m*1.4f,gold);
     }
+}
+
+void Chrome::loadingBar(Canvas& cv,float x,float y,float w,float h,float progress) const {
+    progress=std::clamp(progress,0.f,1.f);
+    if (loadBackL && loadBackR) {
+        cv.image(loadBackL.tex,x,y,w*.5f+1,h,loadBackL.uv);
+        cv.image(loadBackR.tex,x+w*.5f,y,w*.5f,h,loadBackR.uv);
+    } else {
+        cv.rect(x,y,w,h,{.05f,.04f,.03f,.9f});
+        cv.frame(x,y,w,h,2,gold);
+    }
+    float ix=x+w*.08f, iy=y+h*.34f, iw=w*.84f, ih=h*.32f;
+    if (loadEmpty) cv.image(loadEmpty.tex,ix,iy,iw,ih,loadEmpty.uv);
+    else cv.rect(ix,iy,iw,ih,{0,0,0,.75f});
+    if (loadFull && progress>0.01f) cv.image(loadFull.tex,ix,iy,iw*progress,ih,loadFull.uv);
+    else if (progress>0.01f) cv.rect(ix,iy,iw*progress,ih,gold);
+    if (loadNubb && progress>0.02f && progress<0.98f) cv.image(loadNubb.tex,ix+iw*progress-ih*.4f,iy-ih*.1f,ih*.8f,ih*1.2f,loadNubb.uv);
 }
 }

@@ -66,6 +66,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray terrain;
 uniform sampler2D body;
 uniform sampler2D fogMap;
+uniform sampler2D maskTex;
 uniform highp int mode;
 uniform vec4 tint, team, basis;
 uniform float fogOn, time, shadowPass;
@@ -76,13 +77,15 @@ in float distanceFromCenter;
 in vec2 fogCoord;
 out vec4 color;
 const vec3 sun=vec3(-0.3600,-0.4800,0.8000);
-const vec3 sunColor=vec3(1.00,0.90,0.74);
-const vec3 skyColor=vec3(0.58,0.64,0.74);
-const vec3 groundColor=vec3(0.40,0.33,0.24);
+const vec3 fillDir=vec3(0.5500,0.4500,0.6800);
+const vec3 sunColor=vec3(1.04,0.95,0.82);
+const vec3 skyColor=vec3(0.62,0.68,0.78);
+const vec3 groundColor=vec3(0.42,0.36,0.28);
 void main() {
     float f=texture(fogMap,fogCoord).r;
     float shade=mix(1.0,mix(0.12,1.0,f),fogOn);
-    vec3 view=normalize(vec3(basis.zw*0.76837491,0.64));
+    // Vector toward camera (fixed sign on basis.zw so front faces are lit, not inverted).
+    vec3 view=normalize(vec3(-basis.zw*0.76837491,0.64));
     if (shadowPass>0.5) {
         if (mode!=0 && mode!=3 && texture(body,texCoord.xy).a<0.3) discard;
         color=vec4(0.05,0.04,0.03,0.40*smoothstep(0.3,1.0,shade)); return;
@@ -107,17 +110,25 @@ void main() {
     vec4 base=mode==0 ? texture(terrain,texCoord) : texture(body,texCoord.xy);
     if (mode!=0 && base.a<0.3) discard;
     vec3 nn=normalize(normal);
-    // Hemisphere ambient (sky above, warm earth bounce below) plus a warm sun.
+    // PC 3-point warm key + cool fill + hemisphere ambient lighting.
     vec3 ambient=mix(groundColor,skyColor,nn.z*0.5+0.5);
-    vec3 light=ambient*0.62+sunColor*max(0.0,dot(nn,sun))*0.80;
-    vec3 lit=base.rgb*light;
+    float keyN=max(0.0,dot(nn,sun));
+    float fillN=max(0.0,dot(nn,fillDir));
+    vec3 light=ambient*0.64+sunColor*keyN*0.78+skyColor*fillN*0.22;
+    vec3 albedo=base.rgb;
+    if (mode!=0 && team.a>0.5) {
+        // Exact PC Battle Realms multitexture team mask (sub_679605 / sub_5B756F):
+        // Black pixels in TEXTURE/MASK_TEXTURES/*.tga take Data_TeamColors RGB; white stays unchanged!
+        vec3 m=texture(maskTex,texCoord.xy).rgb;
+        float keep=smoothstep(0.04,0.35,(m.r+m.g+m.b)*0.3333);
+        albedo*=mix(team.rgb,vec3(1.0),keep);
+    }
+    vec3 lit=albedo*light;
     if (mode!=0) {
-        float rim=pow(1.0-max(0.0,dot(nn,view)),2.4);
-        lit+=team.rgb*team.a*rim;
-        lit=mix(vec3(dot(lit,vec3(0.299,0.587,0.114))),lit,1.12);
+        lit=mix(vec3(dot(lit,vec3(0.299,0.587,0.114))),lit,1.08);
     }
     lit=mix(lit,tint.rgb,tint.a);
-    lit=mix(lit,vec3(0.55,0.60,0.62),smoothstep(70.0,300.0,distanceFromCenter)*0.3);
+    lit=mix(lit,vec3(0.55,0.60,0.62),smoothstep(70.0,300.0,distanceFromCenter)*0.28);
     color=vec4(lit*shade,1.0);
 })";
 
@@ -321,7 +332,12 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     glUniform1i(glGetUniformLocation(shader_,"terrain"),0);
     glUniform1i(glGetUniformLocation(shader_,"body"),1);
     glUniform1i(glGetUniformLocation(shader_,"fogMap"),2);
+    glUniform1i(glGetUniformLocation(shader_,"maskTex"),3);
     glUniform3f(sizeLoc_,1,1,1); glUniform1f(shadowLoc_,0); glUniform4f(teamLoc_,0,0,0,0);
+    // 1x1 white fallback mask so untinted props/attachments leave diffuse RGB untouched.
+    Image white{1,1,{255,255,255,255}};
+    glActiveTexture(GL_TEXTURE3);
+    whiteTex_=imageTexture(white);
     // A stencil buffer lets each pixel take one shadow, so overlapping casters do not stack.
     GLint bits=0;
     glGetIntegerv(GL_STENCIL_BITS,&bits);
@@ -393,7 +409,13 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         b.batch.upload(m.vertices,m.indices,false);
         if (m.rig && m.rig->parents.size()<=maxBones) { b.batch.uploadSkin(m); b.skinned=b.batch.skin!=0; }
         b.texture=imageTexture(m.texture);
-        for (const auto& part : m.parts) b.parts.emplace_back(Model::Part{part.first,part.count,{},part.need,part.forbid},imageTexture(part.texture));
+        if (m.damagedTexture.w>0) b.dmgTexture=imageTexture(m.damagedTexture);
+        if (m.mask.w>0) b.mask=imageTexture(m.mask);
+        if (m.damagedMask.w>0) b.dmgMask=imageTexture(m.damagedMask);
+        for (const auto& part : m.parts) {
+            GLuint dt=part.damagedTexture.w>0 ? imageTexture(part.damagedTexture) : 0;
+            b.parts.push_back({Model::Part{part.first,part.count,{},part.need,part.forbid},imageTexture(part.texture),dt});
+        }
         bodies_.emplace(&m,std::move(b));
     }
     std::vector<Vertex> ring, solid;
@@ -416,10 +438,13 @@ Renderer::~Renderer() {
     for (auto& p : patches_) { p.land.clear(); p.water.clear(); }
     for (auto& [m,b] : bodies_) {
         b.batch.clear(); glDeleteTextures(1,&b.texture);
-        for (auto& [part,tex] : b.parts) glDeleteTextures(1,&tex);
+        if (b.dmgTexture) glDeleteTextures(1,&b.dmgTexture);
+        if (b.mask) glDeleteTextures(1,&b.mask);
+        if (b.dmgMask) glDeleteTextures(1,&b.dmgMask);
+        for (auto& pt : b.parts) { glDeleteTextures(1,&pt.tex); if (pt.dmgTex) glDeleteTextures(1,&pt.dmgTex); }
     }
     ring_.clear(); solid_.clear();
-    glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_);
+    glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_); glDeleteTextures(1,&whiteTex_);
     glDeleteProgram(shader_);
 }
 std::string Renderer::driver() const {
@@ -491,13 +516,18 @@ void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
     }
     glUniform1f(fogOnLoc_,item.fogged ? 1.f : 0.f);
     pose(item.pos,item.angle,body.skinned ? 4 : 1,item.scale);
+    GLuint activeMask=(item.damaged && body.dmgMask) ? body.dmgMask : (body.mask ? body.mask : whiteTex_);
     if (body.parts.empty()) {
-        glBindTexture(GL_TEXTURE_2D,body.texture);
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,activeMask);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,(item.damaged && body.dmgTexture) ? body.dmgTexture : body.texture);
         body.batch.draw();
-    } else for (const auto& [part,tex] : body.parts) {
-        if ((item.show&part.need)!=part.need || (item.show&part.forbid)) continue;
-        glBindTexture(GL_TEXTURE_2D,tex);
-        body.batch.drawRange(part.first,part.count);
+    } else for (size_t pi=0;pi<body.parts.size();++pi) {
+        const auto& pt=body.parts[pi];
+        if ((item.show&pt.part.need)!=pt.part.need || (item.show&pt.part.forbid)) continue;
+        // Apply body's team mask to part 0 (main body mesh); attachments with separate texture sheets stay clean.
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,pi==0 ? activeMask : whiteTex_);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,(item.damaged && pt.dmgTex) ? pt.dmgTex : pt.tex);
+        body.batch.drawRange(pt.part.first,pt.part.count);
     }
 }
 void Renderer::disc(Vec3 at,float radius,Color c,bool filled) { discs_.push_back({at,radius,c,filled}); }

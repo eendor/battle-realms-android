@@ -31,6 +31,7 @@ struct Map {
     std::vector<std::string> textures;
     std::unordered_map<uint32_t,float> water;
     int width{}, height{};
+    uint32_t maxPlayers{2};
     struct TeamStart { Vec3 p; uint32_t slot; };
     std::vector<TeamStart> starts;
     struct RicePlant { Vec3 position, adjacent; uint32_t cell; };
@@ -38,6 +39,12 @@ struct Map {
     // Placed static objects (trees, rocks, ruins) from the 56-byte object records; kind/label index objectNames.
     struct Prop { Vec3 position; std::array<float,4> rotation; Vec3 scale; uint32_t kind, label; };
     std::vector<Prop> props;
+    // Wildlife/creature spawn points (CREATURE_HORSE, CREATURE_WOLF, etc.) from 40-byte records.
+    struct SpawnPoint { Vec3 position; float radius{12.f}; uint32_t maxCount{1}, kind{}, label{}; };
+    std::vector<SpawnPoint> spawns;
+    // Campaign/script waypoints (WP_*, CAM_*) decoded from object names or records.
+    struct Waypoint { Vec3 position; std::string name; };
+    std::vector<Waypoint> waypoints;
     std::vector<std::string> objectNames;
     std::vector<Tile> tiles;
     // TTS material letter -> Enum_TerrainCompositionType, -1 when unknown.
@@ -63,7 +70,7 @@ struct Track {
 struct Clip { float duration{}; std::vector<Track> tracks; };
 struct Span { uint32_t first, count; };
 struct Weight { uint32_t bone; float weight; };
-enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, Count };
+enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, MntIdle, MntWalk, MntRun, MntMelee, MntMissile, Special, Count };
 struct Rig {
     std::vector<Vec3> local, bind;
     std::vector<Vec3> world;        // LSK bind-pose bone positions (model space)
@@ -89,9 +96,13 @@ struct Model {
     std::vector<uint32_t> positionIndex;
     std::optional<Rig> rig;
     Image texture;
+    Image mask;            // TEXTURE/MASK_TEXTURES/*.tga: black pixels receive team color, white stay unchanged
+    Image damagedTexture;  // *_Damaged.tga for buildings at <= 50% HP
+    Image damagedMask;     // TeamTextureMaskDamaged for buildings at <= 50% HP
+    bool isHighLod{};
     // Multi-piece assemblies (Wolf buildings) draw index ranges with their own texture sheets.
     // need/forbid: Model::Carry bits that must be set / clear in DrawModel::show for the part to draw.
-    struct Part { uint32_t first, count; Image texture; uint8_t need{}, forbid{}; };
+    struct Part { uint32_t first, count; Image texture; uint8_t need{}, forbid{}; Image damagedTexture{}; };
     enum Carry : uint8_t { CarryWater=1, CarryRice=2 };
     std::vector<Part> parts;
     float height{};
@@ -109,10 +120,12 @@ public:
     explicit ModelLibrary(Archive& archive);
     Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings);
     std::optional<std::string> find(const std::string& basename) const;
+    Image loadMask(const std::string& maskName) const;
 private:
-    void attach(Model& m,View lmd,const std::string& descriptor,std::vector<std::string>& warnings);
+    void attach(Model& m,View lmd,const std::string& descriptor,uint32_t lodBit,std::vector<std::string>& warnings);
     std::optional<Model> assemble(const std::vector<std::string>& names,const std::string& label,std::vector<std::string>& warnings);
     Archive& archive_;
+    std::unordered_map<std::string,std::string> byPath_;
     std::unordered_map<std::string,std::string> byName_;
 };
 struct Scene {

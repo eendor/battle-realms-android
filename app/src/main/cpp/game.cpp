@@ -1,8 +1,10 @@
 // Native Skirmish: live simulation, 3D view, touch-first HUD, mouse/keyboard and audio.
 #include "ai.hpp"
 #include "audio.hpp"
+#include "campaign.hpp"
 #include "canvas.hpp"
 #include "menu.hpp"
+#include "net.hpp"
 #include "platform.hpp"
 #include "renderer.hpp"
 #include "chrome.hpp"
@@ -26,9 +28,12 @@ constexpr float defaultYaw=kPi/4;
 constexpr float kMarkerSeconds=1.4f;   // lifetime of an order's ground ripple and arrow
 
 struct Args {
-    std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"};
-    int clan{0}, enemy{3}, speed{1}, hud{100};
-    bool autoplay{}, left{}, twist{}, audio{true}, menu{};
+    MenuChoice::Mode mode{MenuChoice::Mode::Skirmish};
+    std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"}, missionId;
+    int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0};
+    bool autoplay{}, left{}, twist{}, audio{true}, menu{}, fogOfWar{true};
+    std::vector<sim::PlayerSlot> slots;
+    std::shared_ptr<net::LanSession> lan;
 };
 Args parse(int argc,char** argv) {
     Args a;
@@ -58,14 +63,20 @@ struct Match {
     Catalog catalog;
     std::map<std::string,Model> models;
     std::unique_ptr<World> world;
+    std::unique_ptr<CampaignRunner> campaign;
     std::vector<Brain> brains;
     Args args;
     Profile enemyProfile, ownProfile;
-    Match(const OpenAsset& open,const Args& a) : rules(open("Battle Realms.xlsx")), terrain(loadTerrain(open,a.map)), args(a) {
+    Match(const OpenAsset& open,const Args& a)
+        : rules(open("Battle Realms.xlsx")),
+          terrain(a.mode==MenuChoice::Mode::Campaign ? loadCampaignTerrain(open,a.map) : loadTerrain(open,a.map)),
+          args(a) {
         catalog=Catalog::build(rules);
         Archive archive(open("Models/Models.H2O"));
         ModelLibrary library(archive);
-        catalog.measure(library,{a.clan,a.enemy},models);
+        std::set<int> clans{a.clan,a.enemy};
+        for (const auto& sl : a.slots) clans.insert(sl.clan);
+        catalog.measure(library,clans,models);
         try {
             Archive textures(open("Textures/Textures.H2O"));
             models.emplace("@rice",riceModel(textures,0,catalog.warnings));
@@ -74,14 +85,13 @@ struct Match {
             try { auto f=open("AIProfiles/"+name+".ini"); auto b=readAll(f); return parseProfile({reinterpret_cast<const char*>(b.data()),b.size()}); }
             catch (const std::exception& e) { logWarn("ai_profile name=%s fallback=default reason=%s",name.c_str(),e.what()); return Profile{}; }
         };
-        // Map props: each placed object kind resolves through Data_StaticObjects / Data_Objects to a mesh.
         std::set<uint32_t> kinds;
         for (auto& p : terrain.map.props) kinds.insert(p.kind);
         int propKinds=0;
         for (auto k : kinds) {
             const auto& name=terrain.map.objectNames[k];
             auto descriptor=rules.propDescriptor(name);
-            if (descriptor.empty()) continue;   // effect emitters and creature spawns have no static mesh
+            if (descriptor.empty()) continue;
             try {
                 auto m=library.load(descriptor,name,catalog.warnings);
                 if (!m.vertices.empty()) { models.emplace("@prop:"+name,std::move(m)); ++propKinds; }
@@ -94,13 +104,24 @@ struct Match {
     }
     void restart() {
         MatchSetup setup;
-        setup.players={{args.clan,args.autoplay},{args.enemy,true}};
-        setup.town=1; setup.army=2;
-        setup.seed=uint32_t(Clock::now().time_since_epoch().count()&0x7fffffff)|1;
+        if (!args.slots.empty()) {
+            setup.slots=args.slots;
+            if (args.autoplay && !setup.slots.empty()) setup.slots[0].ai=true;
+        } else {
+            setup.players={{args.clan,args.autoplay},{args.enemy,true}};
+        }
+        setup.town=args.town; setup.army=args.army; setup.fogOfWar=args.fogOfWar;
+        setup.seed=(args.lan && args.lan->active()) ? args.lan->lobby().seed
+                   : (uint32_t(Clock::now().time_since_epoch().count()&0x7fffffff)|1);
         world=std::make_unique<World>(catalog,terrain.map,setup);
         brains.clear();
-        if (args.autoplay) brains.emplace_back(0,ownProfile);
-        brains.emplace_back(1,enemyProfile);
+        for (size_t i=0;i<world->players().size();++i) {
+            if (world->players()[i].ai) brains.emplace_back(int(i), i==0 ? ownProfile : enemyProfile);
+        }
+        campaign.reset();
+        if (args.mode==MenuChoice::Mode::Campaign) {
+            if (const auto* m=findMission(args.missionId)) campaign=std::make_unique<CampaignRunner>(*m,*world);
+        }
     }
 };
 
@@ -108,7 +129,7 @@ enum class Act {
     None, Pause, Resume, Restart, Exit, HudUp, HudDown, LeftHand, Twist, North,
     Group, Zen, Idle, Army, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
     Stances, Multi, Build, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
-    Portrait
+    Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue
 };
 enum class Look : uint8_t { Plain, Round, Tile, Pill, Chip };
 struct Button {
@@ -127,7 +148,9 @@ struct Art {
     std::array<Sprite,4> slot;           // rice, water, yin-yang, population readouts from <Clan>_Backing_Left
     Sprite yinyang, crest, panelRight, panelMiddle, roofMiddle, roofLeft;
     Sprite stop, guard, stand, passive, attack, force, run, build, cancel, tick, look, menu, idle, army, call, stances, multi, highlight;
-    Sprite menuButton, portraitFrame, portraitEnemy, barEmpty, barFull, arrow, compass;
+    Sprite menuButton, portraitFrame, portraitEnemy, portraitHighlight;
+    Sprite meterLarge, meterSmall, meterFull, barFull, barCover;
+    Sprite arrow, arrowNext, compass, dismount, callHorse, exitTower, demolish, alertFire;
     std::array<Sprite,5> group;
 };
 enum class Mode { Normal, AttackMove, Reticle, Tray, Place };
@@ -150,7 +173,7 @@ public:
         constexpr int cellW=40, cellH=56;
         canvas_=std::make_unique<Canvas>(cellW,cellH,platform.glyphs(cellW,cellH),platform.advances(cellH));
         try {
-            skin_=std::make_unique<Skin>(platform.open("Interface/Interface.H2O"),*canvas_,match.args.clan);
+            skin_=std::make_unique<Skin>(platform.open("Interface/Interface.H2O"),*canvas_,w().players()[me()].clan);
             loadArt();
             for (auto& w : skin_->warnings) logWarn("hud_art_warning %s",w.c_str());
             logInfo("hud_art clan=%s textures_ok=%d",skin_->clanName().c_str(),int(bool(art_.slot[0]) && bool(art_.stop)));
@@ -168,15 +191,19 @@ public:
         }
         for (auto& [type,key] : m_.catalog.modelOf) if (auto it=m_.models.find(key); it!=m_.models.end() && !it->second.vertices.empty()) unitModel_[type]=&it->second;
         if (auto it=m_.models.find("@rice"); it!=m_.models.end() && !it->second.vertices.empty()) riceModel_=&it->second;
+        if (m_.catalog.horseWildType>=0 && unitModel_.count(m_.catalog.horseWildType)) horseModel_=unitModel_[m_.catalog.horseWildType];
         for (auto& p : m_.terrain.map.props) {
             auto it=m_.models.find("@prop:"+m_.terrain.map.objectNames[p.kind]);
             if (it==m_.models.end()) continue;
-            // Records hold (w,x,y,z) quaternions that only ever yaw about the vertical axis.
             float yaw=2*std::atan2(p.rotation[3],p.rotation[0]);
             props_.push_back({&it->second,p.position,yaw,p.scale});
         }
-        // Player colours from Data_TeamColors: blue for the player, red for the opponent.
-        for (int i=0;i<2;++i) { auto c=m_.rules.teamColor(i==0 ? 0 : 4); teamColor_[i]={c[0],c[1],c[2],1}; }
+        // Up to 8 distinct player colours from Data_TeamColors.
+        for (size_t i=0;i<8;++i) {
+            int colIdx=(i<w().players().size()) ? w().players()[i].colorIndex : int(i);
+            auto c=m_.rules.teamColor(colIdx);
+            teamColor_[i]={c[0],c[1],c[2],1};
+        }
         for (auto& [type,key] : m_.catalog.buildingModelOf) if (auto it=m_.models.find(key); it!=m_.models.end() && !it->second.vertices.empty()) buildingModel_[type]=&it->second;
         minimapColors();
         reset();
@@ -202,11 +229,16 @@ private:
     int pressedButton_{-1};
     std::map<std::string,Sprite> sprites_;   // portraits and icons by record name
     const Model* riceModel_{};
+    const Model* horseModel_{};
     struct Placed { const Model* model; Vec3 pos; float yaw; Vec3 scale; };
     std::vector<Placed> props_;
-    std::array<Color,2> teamColor_{};
-    Color team(const Entity& e) const { return e.owner>=0 && e.owner<2 ? teamColor_[e.owner] : Color{.9f,.9f,.9f,1}; }
+    std::array<Color,8> teamColor_{};
+    Color team(const Entity& e) const { return e.owner>=0 && e.owner<8 ? teamColor_[size_t(e.owner)] : Color{.86f,.82f,.72f,1}; }
     std::vector<Marker> markers_;
+    std::optional<DialogueCue> dialogue_;
+    float dialogueUntil_{0};
+    uint32_t lanTurn_{0};
+    bool lanWaiting_{false};
     bool stancesOpen_{};
     std::unique_ptr<Renderer> renderer_;
     std::unique_ptr<Audio> audio_;
@@ -241,27 +273,31 @@ private:
     std::optional<std::pair<Vec2,Vec2>> marquee_;
 
     World& w() { return *m_.world; }
+    const World& w() const { return *m_.world; }
     float u() const { return 48.f*density_*hudScale_; }   // minimum 48 dp touch target
     float pad() const { return 8.f*density_*hudScale_; }
     float font() const { return 15.f*density_*hudScale_; }
-    int me() const { return 0; }
+    int me() const { return std::clamp(m_.args.localPlayer,0,std::max(0,int(w().players().size())-1)); }
 
     void reset() {
         selection_.clear(); boxPeasants_.clear(); for (auto& g : groups_) g.clear();
         mode_=Mode::Normal; force_=false; paused_=false; corpses_.clear(); prev_.clear(); overLogged_=false;
+        dialogue_.reset(); lanTurn_=0; lanWaiting_=false;
         auto start=w().players()[me()].start;
         cam_.focus={start.x,start.y,m_.terrain.map.floor(start.x,start.y)};
-        // Same 1:1 model scale as the PC game, but a phone screen is ~2.5 inches tall: start closer
-        // (about 4.2 world units of half-height per inch), so a 2 u peasant reads clearly.
         float inches=float(h_)/std::max(1.f,density_*160.f);
         cam_.half=std::clamp(4.2f*inches,9.f,15.f); cam_.yaw=defaultYaw;
-        if (audio_) audio_->music(m_.args.clan,false);
+        if (audio_) audio_->music(w().players()[me()].clan,false);
         renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
     }
-    void toast(const std::string& s) { toast_=s; toastUntil_=clock_+2.5f; }
+    void toast(const std::string& s) { toast_=s; toastUntil_=clock_+2.8f; }
     void issue(Command c) {
         c.player=me();
-        w().issue(c);
+        if (m_.args.lan && m_.args.lan->active()) {
+            m_.args.lan->queueLocalCommand(c);
+        } else {
+            w().issue(c);
+        }
         ++commands_;
         logInfo("command type=%d units=%zu target=%d value=%d point=%.1f,%.1f",int(c.type),c.units.size(),c.target,c.value,c.point.x,c.point.y);
     }
@@ -358,7 +394,10 @@ std::vector<int> Game::buildable() {
     std::vector<int> out;
     int clan=w().players()[me()].clan;
     for (auto& [id,b] : m_.catalog.buildings) {
-        if (b.clan!=clan || b.symbol.find("BURNING")!=std::string::npos || b.symbol.starts_with("ZZ_") || b.aiPriority<0) continue;
+        // Match PC <Clan>_Console.lsr: exclude non-buildable Rice Fields, dummy Reserved slots, and Burning states,
+        // while INCLUDING all 4 Winter of the Wolf expansion buildings (Royal Academy, Flesh Crucible, Assassins Den, Forest Temple).
+        if (b.clan!=clan || b.riceField || b.symbol.find("BURNING")!=std::string::npos ||
+            b.symbol.find("RESERVE")!=std::string::npos || b.aiPriority<0) continue;
         out.push_back(id);
     }
     return out;
@@ -368,30 +407,49 @@ std::vector<int> Game::buildable() {
 void Game::loadArt() {
     auto& k=*skin_;
     const auto& clan=k.clanName();
-    // The four readout slots share one layout on every clan's left console backing.
-    const float rows[4]={328,373,419,464};
-    for (int i=0;i<4;++i) art_.slot[i]=k.crop(clan+"_Backing_Left",2,rows[i],244,38);
+    bool silver=(clan=="Lotus" || clan=="Wolf");
+    // Trim inward slightly so there are no jagged sliced edges on the 4 readout strips.
+    const float rows[4]={329,374,420,465};
+    for (int i=0;i<4;++i) art_.slot[i]=k.crop(clan+"_Backing_Left",5,rows[i],236,36);
     art_.yinyang=k.get(clan=="Dragon" || clan=="Wolf" ? "Console_Yang" : "Console_Yin");
     art_.crest=k.get("Console_Chat_"+clan);
-    // The framed map window is the lower-right quadrant (252,252)-(512,512) of every clan's
-    // 512x512 right backing; the old horizontal-only crop also pulled in the roof and icons above it.
     art_.panelRight=k.crop(clan+"_Backing_Right",252,252,260,260);
     art_.panelMiddle=k.get(clan+"_Backing_Middle");
     art_.roofMiddle=k.get(clan+"_Backing_Top_Middle");
     art_.stop=k.get("Console_Button_Stop"); art_.guard=k.get("Console_Button_Guard");
     art_.stand=k.get("Console_Button_Stand_Ground"); art_.passive=k.get("Console_Button_Nonaggressive");
     art_.attack=k.get("Console_Button_Force_Attack"); art_.force=k.get("Console_Button_Patrol");
-    art_.run=k.get("Haste"); art_.build=k.get("Console_Repair"); art_.cancel=k.clan("Button_Cancel");
+    // Use real boot/stamina icon for Run instead of purple Lotus 'Haste' spell orb.
+    art_.run=k.get("Serpent_Button_Hobnailed_Boots");
+    if (!art_.run) art_.run=k.get("Grant_Stamina");
+    art_.build=k.get(silver ? "Console_Repair_Silver" : "Console_Repair");
+    if (!art_.build) art_.build=k.get("Console_Repair");
+    art_.cancel=k.clan("Button_Cancel");
     if (!art_.cancel) art_.cancel=k.get("Dragon_Button_Cancel");
     art_.tick=k.get("Console_Tick"); art_.look=k.get("Console_Look_Here"); art_.menu=k.get("Console_Menu");
-    art_.idle=k.get("Console_Alert_Idle_Peasant"); art_.army=k.get("Console_Alert_Fight");
+    art_.idle=k.get(silver ? "Console_Alert_Idle_Peasant_Silver" : "Console_Alert_Idle_Peasant");
+    if (!art_.idle) art_.idle=k.get("Console_Alert_Idle_Peasant");
+    art_.army=k.get(silver ? "Console_Alert_Fight_Silver" : "Console_Alert_Fight");
+    if (!art_.army) art_.army=k.get("Console_Alert_Fight");
+    art_.alertFire=k.get(silver ? "Console_Alert_Fire_Silver" : "Console_Alert_Fire");
     art_.call=k.clan("Button_Peasant_Creation_On"); art_.stances=k.get("Console_Fight_Here");
     art_.highlight=k.clan("Button_Highlight");
     if (!art_.highlight) art_.highlight=k.get("Dragon_Button_Highlight");
     art_.menuButton=k.clan("In_Game_Menu_Button");
     art_.portraitFrame=k.get("Console_Portrait_Ally"); art_.portraitEnemy=k.get("Console_Portrait_Enemy");
-    art_.barEmpty=k.get("Console_Progress_Bar_Empty"); art_.barFull=k.get("Console_Progress_Bar_Full_"+clan);
-    art_.arrow=k.get("Console_Arrow_Down"); art_.compass=k.get("Console_Look_Here_X");
+    art_.portraitHighlight=k.get("Console_Portrait_Highlight");
+    // Real Battle Realms meters and glossy progress bar cover (Console_Progress_Bar_Empty is transparent zeros).
+    art_.meterLarge=k.get("Console_Meter_Large");
+    art_.meterSmall=k.get("Console_Meter_Small");
+    art_.meterFull=k.get("Console_Meter_Full");
+    art_.barFull=k.get("Console_Progress_Bar_Full_"+clan);
+    art_.barCover=k.get("Console_Progress_Bar_Cover");
+    art_.arrow=k.get("Console_Arrow_Down"); art_.arrowNext=k.get("Console_Arrow_Next");
+    art_.compass=k.get("Console_Look_Here_X");
+    art_.dismount=k.get("Dismount_Horse");
+    art_.callHorse=k.get("Call_Horse");
+    art_.exitTower=k.get("Console_Exit_Watchtower");
+    art_.demolish=k.get("Console_Demolish_Building");
     for (int g=0;g<5;++g) art_.group[g]=k.get("Console_Group_"+std::to_string(g+1));
     chrome_.load(k);
 }
@@ -505,18 +563,20 @@ void Game::layout() {
     } else if (mode_==Mode::Reticle || mode_==Mode::AttackMove) {
         put(Act::CancelMode,-1,0,0,art_.cancel,"Cancel");
     } else if (mode_==Mode::Tray) {
-        // Build tray: the clan's original building buttons, four per row, rising above the Close button.
+        // Build tray: clan's buildings with crisp names & costs, cleanly above the Close button.
         auto list=buildable();
         int tc=std::max(4,int((list.size()+2)/3));
-        float ts=std::min(U*1.08f,(B-T-cs-U*1.4f)/3.f-P*1.7f), step=ts+P*1.7f, tw=float(tc)*ts+float(tc-1)*G, tx=left_ ? L : R-tw;
+        float ts=std::min(U*1.02f,(B-T-cs*1.35f-U*1.6f)/3.f-P*2.2f);
+        float step=ts+P*2.4f, tw=float(tc)*ts+float(tc-1)*G*1.4f, tx=left_ ? L : R-tw;
         int rows=int((list.size()+tc-1)/tc);
         for (size_t i=0;i<list.size();++i) {
             const auto& k=cat.building(list[i]);
             int r=rows-1-int(i/tc), c=int(i%tc);
-            float x=tx+float(c)*(ts+G), y=B-cs-G-float(r+1)*step+P*1.7f-P;
-            bool ready=w().prerequisitesMet(me(),k.type) && pl.rice>=k.rice && pl.water>=k.water;
+            float x=tx+float(c)*(ts+G*1.4f), y=B-cs*1.22f-G-float(r+1)*step+P*1.2f;
+            bool prereq=w().prerequisitesMet(me(),k.type);
+            bool ready=prereq && pl.rice>=k.rice && pl.water>=k.water;
             auto& b=iconButton(Act::BuildPick,k.type,x,y,ts,sprite(k.icon),shortName(k.name),false,ready);
-            b.sub=std::to_string(k.rice)+"/"+std::to_string(k.water);
+            b.sub=prereq ? (std::to_string(k.rice)+"/"+std::to_string(k.water)) : "Locked";
         }
         put(Act::CancelMode,-1,0,0,art_.cancel,"Close");
     } else if (!units.empty()) {
@@ -529,20 +589,26 @@ void Game::layout() {
         bool stance=all(Stance::Guard) || all(Stance::StandGround) || all(Stance::Passive) || force_;
         put(Act::Stances,-1,1,1,art_.stances,"Orders",stancesOpen_ || stance).look=art_.stances ? Look::Tile : Look::Plain;
         int col=2, row=1;
-        if (!selectedPeasants().empty()) { put(Act::Build,-1,col,row,art_.build,"Build"); col=2; row=2; }
+        auto advance=[&]{ if (col==2 && row==1) { col=0; row=2; } else if (++col>=cols) { col=0; ++row; } };
+        if (!selectedPeasants().empty()) { put(Act::Build,-1,col,row,art_.build,"Build"); advance(); }
+        bool anyMounted=std::any_of(units.begin(),units.end(),[&](int id){ return w().get(id)->mounted; });
+        if (anyMounted) { put(Act::Dismount,-1,col,row,art_.dismount,"Dismount"); advance(); }
+        std::set<int> shownAb;
         for (int id : units) {
             auto* e=w().get(id);
-            if (!w().gearReady(*e)) continue;
-            const auto& a=cat.abilities.at(e->ability);
-            bool on=std::any_of(units.begin(),units.end(),[&](int i){ auto* x=w().get(i); return x->ability==e->ability && x->abilityOn; });
-            Sprite icon;
-            for (auto& [gid,g] : cat.gear) if (g.ability==e->ability && (icon=sprite(g.name))) break;
-            put(Act::Ability,e->ability,col,row,icon,a.usage==2 ? "Aim" : "Gear",on);
-            row=std::max(row,1); break;
+            for (int abId : e->gearAbilities) {
+                if (row>2 || shownAb.contains(abId) || !w().abilityReady(*e,abId)) continue;
+                shownAb.insert(abId);
+                const auto& a=cat.abilities.at(abId);
+                bool on=std::any_of(units.begin(),units.end(),[&](int i){ auto* x=w().get(i); return x->ability==abId && x->abilityOn; });
+                Sprite icon;
+                for (auto& [gid,g] : cat.gear) if (g.ability==abId && (icon=sprite(g.name))) break;
+                put(Act::Ability,abId,col,row,icon,a.usage==2 ? "Aim" : "Gear",on);
+                advance();
+            }
         }
         if (stancesOpen_) {
-            // Secondary drawer above the grid: persistent stances, force-move and the hold-to-add pill.
-            float ds=cs*.9f, top=cell(0,row).second-G;
+            float ds=cs*.9f, top=cell(0,std::max(1,row)).second-G;
             const Act acts[]={Act::Guard,Act::Stand,Act::Passive,Act::ForceMove,Act::Multi};
             const Sprite icons[]={art_.guard,art_.stand,art_.passive,art_.force,{}};
             const char* names[]={"Guard","Hold","Passive","Force","+ Add"};
@@ -561,11 +627,32 @@ void Game::layout() {
         auto next=[&]{ if (++col>=cols) { col=0; ++row; } };
         bool trains=std::any_of(k.slots.begin(),k.slots.end(),[](auto& s){ return s.input>=0; });
         if (trains) { put(Act::CallPeasant,-1,col,row,art_.call,"Call peasant"); next(); }
+        if (k.stables) {
+            int ht=cat.horseTrainedType;
+            bool ok=ht>=0 && building->storedHorses<4 && pl.rice>=50 && pl.water>=50;
+            auto& b=put(Act::Summon,ht,col,row,art_.callHorse,"Horse",false,ok);
+            b.sub=std::to_string(building->storedHorses)+"/4";
+            next();
+        }
+        if (k.watchtower) {
+            if (!building->garrison.empty()) { put(Act::Ungarrison,-1,col,row,art_.exitTower,"Exit"); next(); }
+            bool ready=building->towerCharge>=.5f;
+            auto& tp=put(Act::TowerPower,-1,col,row,art_.attack,"Power",ready,ready);
+            tp.sub=ready ? "Ready" : std::to_string(int(building->towerCharge*100))+"%";
+            next();
+        }
+        if (k.upgradeTo>=0 && cat.buildings.contains(k.upgradeTo)) {
+            const auto& uk=cat.building(k.upgradeTo);
+            bool ok=pl.rice>=k.upgradeRice && pl.water>=k.upgradeWater;
+            auto& b=put(Act::Upgrade,k.upgradeTo,col,row,sprite(uk.icon),shortName(uk.name),false,ok);
+            b.sub=std::to_string(k.upgradeRice)+"/"+std::to_string(k.upgradeWater);
+            next();
+        }
         if (k.keep) for (auto& s : k.slots) {
             if (s.input>=0 || row>2) continue;
             const auto& hero=cat.unit(s.output);
             bool ok=pl.points>=hero.yinyang && pl.rice>=hero.rice && pl.water>=hero.water;
-            auto& b=put(Act::Summon,s.output,col,row,unitPortrait(s.output),shortName(hero.name).substr(0,5),false,ok);
+            auto& b=put(Act::Summon,s.output,col,row,unitPortrait(s.output),shortName(hero.name).substr(0,6),false,ok);
             b.look=b.icon ? Look::Tile : Look::Plain;
             b.sub=std::to_string(hero.yinyang)+" yy";
             next();
@@ -581,6 +668,25 @@ void Game::layout() {
             b.sub=owned ? "owned" : busy ? "..." : std::to_string(g.rice)+"/"+std::to_string(g.water);
             next();
         }
+        for (int tid : k.techniques) {
+            if (row>2 || !cat.techniques.contains(tid)) continue;
+            const auto& tk=cat.techniques.at(tid);
+            bool owned=pl.techniques.contains(tid), busy=building->techResearch==tid;
+            bool ok=!owned && !busy && pl.points>=tk.yinyang;
+            auto& b=put(Act::Technique,tid,col,row,sprite(tk.icon),tk.name.substr(0,6),owned||busy,ok);
+            b.sub=owned ? "done" : busy ? "..." : (std::to_string(tk.yinyang)+" yy");
+            next();
+        }
+        if (row<=2 && art_.demolish) { put(Act::Demolish,-1,col,row,art_.demolish,"Demolish"); }
+    }
+    if (m_.campaign && m_.campaign->alignmentPromptActive()) {
+        float bw=U*4.8f, bh=U*1.0f, cy=T+U*2.4f;
+        add(Act::ChooseDragon,-1,w_*.5f-bw-P,cy,bw,bh,"Defend Peasants (Dragon)").look=Look::Pill;
+        add(Act::ChooseSerpent,-1,w_*.5f+P,cy,bw,bh,"Join Bandits (Serpent)").look=Look::Pill;
+    }
+    if (dialogue_ && clock_<dialogueUntil_) {
+        float dw=std::min(w_*.6f,U*11.f), dh=U*1.65f, dx=(w_-dw)*.5f, dy=T+U*1.35f;
+        add(Act::DismissDialogue,-1,dx,dy,dw,dh,"").look=Look::Tile;
     }
     // --- Bottom-centre: the selected-unit card between the two thumb clusters
     if (!selection_.empty() && mode_!=Mode::Tray) {
@@ -650,9 +756,25 @@ void Game::drawWorld() {
             float r=.5f*std::max(k.hi.x-k.lo.x,k.hi.y-k.lo.y);
             if (auto it=buildingModel_.find(e.type); it!=buildingModel_.end()) {
                 DrawModel d{it->second,at,0,t,Anim::Idle};
-                d.team={tc.r,tc.g,tc.b,.35f};
-                if (!e.complete) d.tint={.55f,.42f,.25f,.55f*(1-e.progress)};
-                if (e.fire>.05f) d.tint={1.f,.35f,.05f,std::min(.6f,e.fire)};
+                d.team={tc.r,tc.g,tc.b,1.f};
+                d.damaged=(e.complete && e.hp<=e.maxHp*0.5f);
+                if (!e.complete) {
+                    float sc=0.35f+0.65f*e.progress;
+                    d.scale={1.f,1.f,sc};
+                    d.tint={.52f,.40f,.24f,.38f*(1-e.progress)};
+                }
+                if (e.fire>.05f) {
+                    d.tint={1.f,.32f,.04f,std::min(.55f,e.fire)};
+                    // Flickering flames and rising smoke embers on burning structures.
+                    for (int fi=0;fi<4;++fi) {
+                        float phase=std::fmod(t*2.4f+float(fi)*0.73f+float(e.id),1.f);
+                        float ang=float(fi)*1.57f+t*0.8f;
+                        Vec3 fp{at.x+std::cos(ang)*r*.45f,at.y+std::sin(ang)*r*.45f,at.z+1.2f+phase*3.2f};
+                        renderer_->disc(fp,0.32f*(1.f-phase*.6f),{1.f,0.45f+0.4f*(1-phase),0.08f,0.85f*(1-phase)},true);
+                        Vec3 sp{fp.x+0.3f*phase,fp.y,fp.z+1.2f};
+                        renderer_->disc(sp,0.45f*(0.5f+phase),{0.18f,0.16f,0.15f,0.45f*(1-phase)},true);
+                    }
+                }
                 renderer_->model(d);
             } else if (k.riceField) {
                 renderer_->disc(at,r*.85f,{.33f,.25f,.14f,e.complete ? .55f : .3f},true);   // tilled paddy under the crop sprites
@@ -667,34 +789,58 @@ void Game::drawWorld() {
         if (auto it=unitModel_.find(e.type); it!=unitModel_.end()) um=it->second;
         if (um && um->rig) {
             const auto& clip=um->rig->clip(e.anim);
-            if (e.anim==Anim::Melee || e.anim==Anim::Missile) {
-                // The sim holds an attack pose for 0.9 s per swing; long swings (Spearman 1.93 s)
-                // are fitted into that window instead of being cut off half way.
+            if (e.anim==Anim::Melee || e.anim==Anim::Missile || e.anim==Anim::MntMelee || e.anim==Anim::MntMissile) {
                 anim=e.animTime*std::max(1.f,clip.duration/.9f);
-            } else if (e.anim==Anim::Walk || e.anim==Anim::Run) {
-                // Feet follow the ground: the clip's root motion is the base speed, scaled by terrain.
+            } else if (e.anim==Anim::Walk || e.anim==Anim::Run || e.anim==Anim::MntWalk || e.anim==Anim::MntRun) {
                 anim*=std::clamp(k.ground[size_t(world.ground(e.pos))],.4f,1.2f);
             }
         }
+        // Mounted cavalry: draw the warhorse underneath the rider.
+        if (e.mounted && horseModel_) {
+            Anim ha=e.anim==Anim::MntRun ? Anim::Run : e.anim==Anim::MntWalk ? Anim::Walk : Anim::Idle;
+            DrawModel hd{horseModel_,at,angle,anim,ha};
+            hd.team={tc.r,tc.g,tc.b,.12f};
+            renderer_->model(hd);
+        }
         if (um) {
-            DrawModel d{um,at,angle,anim,e.anim};
-            // Carried items: bucket while fetching water, rice pack while carrying rice.
+            Vec3 unitPos=e.mounted ? Vec3{at.x,at.y,at.z+0.85f} : at;
+            DrawModel d{um,unitPos,angle,anim,e.anim};
             if (e.carryWater>0 || (e.job==Resource::Water && e.order==Order::Deliver)) d.show|=Model::CarryWater;
             if (e.carryRice>0) d.show|=Model::CarryRice;
-            d.team={tc.r,tc.g,tc.b,.55f};
+            // True PC Battle Realms team color via TEXTURE/MASK_TEXTURES/*.tga (alpha=1 enables mask).
+            d.team={tc.r,tc.g,tc.b,e.owner>=0 ? 1.f : 0.f};
+            if (!e.effects.empty()) d.tint={.55f,.75f,1.f,.18f};
             renderer_->model(d);
         }
         else renderer_->disc({at.x,at.y,at.z+.8f},k.radius,team,true);
         if (sel.contains(e.id)) renderer_->disc(at,k.radius*1.7f,{1,.9f,.3f,.95f},false);
-        else renderer_->disc(at,k.radius*1.35f,{team.r,team.g,team.b,.45f},false);
+        else if (e.owner>=0) renderer_->disc(at,k.radius*1.35f,{team.r,team.g,team.b,.55f},false);
     }
     for (auto& d : corpses_) if (auto it=unitModel_.find(d.type); it!=unitModel_.end() && world.visible(me(),{d.pos.x,d.pos.y}))
         renderer_->model({it->second,d.pos,d.angle,clock_-d.time,Anim::Death});
+    // Persistent magic zones (Burning Tar, Caltrops, Mines, Zen Arrow vision, Poison Gas, Watchtower powers)
+    for (const auto& z : world.zones()) {
+        if (!world.explored(me(),z.pos)) continue;
+        Vec3 zp{z.pos.x,z.pos.y,m_.terrain.map.floor(z.pos.x,z.pos.y)+0.12f};
+        float pulse=0.75f+0.25f*std::sin(t*5.f);
+        Color zc=z.burns ? Color{1.f,.42f,.08f,.42f*pulse} : z.reveals ? Color{.95f,.9f,.35f,.35f*pulse} : Color{.55f,.25f,.9f,.38f*pulse};
+        renderer_->disc(zp,z.radius*0.6f,zc,true);
+        renderer_->disc(zp,z.radius,{zc.r,zc.g,zc.b,0.85f},false);
+    }
     for (auto& s : world.projectiles()) {
         float f=s.flight>0 ? std::clamp((s.time+accumulator_)/s.flight,0.f,1.f) : 1;
-        Vec3 p=s.from+(s.to-s.from)*f;
-        p.z+=s.weapon.gravity*.08f*s.flight*s.flight*f*(1-f)*10;
-        if (world.visible(me(),{p.x,p.y})) renderer_->disc(p,.18f,{1,.75f,.3f,1},true);
+        auto posAt=[&](float u) {
+            Vec3 p=s.from+(s.to-s.from)*u;
+            p.z+=s.weapon.gravity*.08f*s.flight*s.flight*u*(1-u)*10;
+            return p;
+        };
+        Vec3 p=posAt(f);
+        if (world.visible(me(),{p.x,p.y})) {
+            bool fiery=s.weapon.fire>0 || s.weapon.damageClass==3 || s.weapon.damageClass==2;
+            Color head=fiery ? Color{1.f,.48f,.1f,1} : (s.weapon.damageClass==4 ? Color{.65f,.45f,1.f,1} : Color{1.f,.92f,.65f,1});
+            renderer_->disc(p,fiery ? .26f : .18f,head,true);
+            if (f>0.06f) renderer_->disc(posAt(f-0.06f),fiery ? .16f : .10f,{head.r,head.g,head.b,.55f},true);
+        }
     }
     if (mode_==Mode::Place) {
         bool ok=world.canPlace(me(),ghostType_,ghost_);
@@ -764,15 +910,25 @@ void Game::drawMinimap(const Button& b) {
                     pass ? Rgba{1,.95f,.8f,.95f} : Rgba{0,0,0,.45f},{x0,y0,x0+mw,y0+mh});
 }
 
-// Original progress bar: the empty console track with the clan's fill tile, or a tinted fill for health.
+// Authentic Battle Realms meters & progress bars:
+//  - Unit HP / Stamina (!clanFill): dark recessed trough + tinted Console_Meter_Full + Console_Meter_Large bezel
+//  - Building / Training / Research (clanFill): dark recessed trough + Console_Progress_Bar_Full_<Clan> + Console_Progress_Bar_Cover sheen
 void Game::drawBar(float x,float y,float bw,float bh,float f,Rgba fill,bool clanFill) {
     auto& cv=*canvas_;
     f=std::clamp(f,0.f,1.f);
-    if (art_.barEmpty) cv.image(art_.barEmpty.tex,x,y,bw,bh,art_.barEmpty.uv);
-    else cv.rect(x,y,bw,bh,{0,0,0,.75f});
-    float ix=x+bh*.22f, iy=y+bh*.24f, iw=(bw-bh*.44f)*f, ih=bh*.52f;
-    if (clanFill && art_.barFull) cv.image(art_.barFull.tex,ix,iy,iw,ih,art_.barFull.uv);
-    else cv.rect(ix,iy,iw,ih,fill);
+    cv.rect(x+1,y+1,bw-2,bh-2,{.04f,.04f,.04f,.85f});
+    float ix=x+bh*.18f, iy=y+bh*.18f, iw=(bw-bh*.36f)*f, ih=bh*.64f;
+    if (clanFill) {
+        if (art_.barFull && iw>1) cv.image(art_.barFull.tex,ix,iy,iw,ih,art_.barFull.uv);
+        else if (iw>1) cv.rect(ix,iy,iw,ih,fill);
+        if (art_.barCover) cv.image(art_.barCover.tex,x,y,bw,bh,art_.barCover.uv);
+        else cv.frame(x,y,bw,bh,1.2f*density_,{.75f,.62f,.35f,.85f});
+    } else {
+        if (art_.meterFull && iw>1) cv.image(art_.meterFull.tex,ix,iy,iw,ih,art_.meterFull.uv,fill);
+        else if (iw>1) cv.rect(ix,iy,iw,ih,fill);
+        if (art_.meterLarge) cv.image(art_.meterLarge.tex,x,y,bw,bh,art_.meterLarge.uv);
+        else cv.frame(x,y,bw,bh,1.2f*density_,{.75f,.62f,.35f,.85f});
+    }
 }
 
 void Game::drawResources(float L,float T) {
@@ -781,28 +937,36 @@ void Game::drawResources(float L,float T) {
     const auto& pl=world.players()[me()];
     const float U=u(), F=font();
     float h=U*.62f, x=L;
-    if (art_.crest) { cv.disc(x+h*.5f,T+h*.5f,h*.55f,{0,0,0,.55f}); cv.image(art_.crest.tex,x+h*.08f,T+h*.08f,h*.84f,h*.84f,art_.crest.uv); x+=h+U*.1f; }
+    if (art_.crest) {
+        // Crisp square metallic frame matching Console_Chat_<Clan>'s 32x32 square art.
+        cv.rect(x-2,T-2,h+4,h+4,{.07f,.06f,.05f,.92f});
+        cv.image(art_.crest.tex,x+2,T+2,h-4,h-4,art_.crest.uv);
+        cv.frame(x-2,T-2,h+4,h+4,1.6f*density_,{.85f,.68f,.35f,.95f});
+        x+=h+U*.14f;
+    }
     char text[4][32];
     std::snprintf(text[0],32,"%d/%d",int(pl.rice),world.riceCap(me()));
     std::snprintf(text[1],32,"%d/%d",int(pl.water),world.waterCap(me()));
     std::snprintf(text[2],32,"%d",pl.points);
     std::snprintf(text[3],32,"%d/%d",world.population(me()),world.cap(me()));
     const char* fallback[4]={"Rice ","Water ","Yin-Yang ","Pop "};
-    // Fit four slots between the left inset and the menu button.
-    float room=float(w_-insets_[2])-x-U*1.6f;
-    float slotW=std::min(h*244.f/38.f,(room-3*U*.08f)/4);
-    float sh=slotW*38.f/244.f;
+    float room=float(w_-insets_[2])-x-U*1.65f;
+    float slotW=std::min(h*236.f/36.f,(room-3*U*.1f)/4);
+    float sh=slotW*36.f/236.f;
     for (int i=0;i<4;++i) {
-        float sx=x+i*(slotW+U*.08f);
+        float sx=x+i*(slotW+U*.1f);
         float fs=std::min(F,sh*.62f);
         if (art_.slot[i]) {
+            cv.rect(sx-1,T-1,slotW+2,sh+2,{.04f,.04f,.04f,.9f});
             cv.image(art_.slot[i].tex,sx,T,slotW,sh,art_.slot[i].uv);
-            if (i==2 && art_.yinyang) {   // the yin-yang readout carries the clan's Yin or Yang mark over the slot icon
-                float r=sh*.86f;
-                cv.image(art_.yinyang.tex,sx+sh*.55f-r*.5f,T+sh*.5f-r*.5f,r*34.f/38.f,r,art_.yinyang.uv);
+            cv.frame(sx-1,T-1,slotW+2,sh+2,1.2f*density_,{.68f,.56f,.32f,.85f});
+            if (i==2 && art_.yinyang) {
+                // Center Yin/Yang mark directly over the baked circular socket (~0.72 * sh from left edge).
+                float r=sh*.84f, rw=r*34.f/38.f;
+                cv.image(art_.yinyang.tex,sx+sh*.72f-rw*.5f,T+(sh-r)*.5f,rw,r,art_.yinyang.uv);
             }
             float tx=sx+slotW*.25f;
-            cv.text(tx+1,T+(sh-fs*1.2f)*.5f+1,text[i],fs,{0,0,0,.8f});
+            cv.text(tx+1,T+(sh-fs*1.2f)*.5f+1,text[i],fs,{0,0,0,.85f});
             cv.text(tx,T+(sh-fs*1.2f)*.5f,text[i],fs,{.98f,.93f,.75f,1});
         } else {
             std::string s=std::string(fallback[i])+text[i];
@@ -817,13 +981,18 @@ void Game::drawButton(const Button& b) {
     auto& cv=*canvas_;
     const float F=font();
     if (b.look==Look::Chip) {
-        // Compact control-group chip: lacquer plate, clan-gold rim, crisp glyph digit. The hit area stays 48 dp.
-        float s=std::min(b.w,b.h)*.62f, cx=b.x+b.w/2, cy=b.y+b.h/2;
+        float s=std::min(b.w,b.h)*.64f, cx=b.x+b.w/2, cy=b.y+b.h/2;
         bool filled=!b.badge.empty();
-        cv.rect(cx-s/2,cy-s/2,s,s,b.on ? Rgba{.55f,.36f,.08f,.95f} : Rgba{.07f,.06f,.05f,filled ? .9f : .62f});
+        cv.rect(cx-s/2,cy-s/2,s,s,b.on ? Rgba{.55f,.36f,.08f,.95f} : Rgba{.07f,.06f,.05f,filled ? .92f : .65f});
         cv.frame(cx-s/2,cy-s/2,s,s,std::max(1.f,1.3f*density_),b.on ? Rgba{1,.88f,.45f,1} : Rgba{.82f,.66f,.34f,filled ? .95f : .55f});
-        float fs=s*.72f, tw=cv.measure(b.label,fs);
-        cv.text(cx-tw/2,cy-fs*.62f,b.label,fs,filled ? Rgba{1,.94f,.78f,1} : Rgba{.85f,.8f,.68f,.75f});
+        if (b.value>=0 && b.value<5 && art_.group[size_t(b.value)]) {
+            const auto& g=art_.group[size_t(b.value)];
+            float gh=s*.82f, gw=gh*g.w/std::max(1.f,g.h);
+            cv.image(g.tex,cx-gw/2,cy-gh/2,gw,gh,g.uv,filled ? Rgba{1,1,1,1} : Rgba{.75f,.75f,.75f,.78f});
+        } else {
+            float fs=s*.72f, tw=cv.measure(b.label,fs);
+            cv.text(cx-tw/2,cy-fs*.62f,b.label,fs,filled ? Rgba{1,.94f,.78f,1} : Rgba{.85f,.8f,.68f,.75f});
+        }
         if (filled) {
             float bs=s*.42f, bw=std::max(bs*1.1f,cv.measure(b.badge,bs)+4*density_);
             cv.rect(cx+s/2-bw*.6f,cy+s/2-bs*.7f,bw,bs*1.05f,{.62f,.1f,.06f,.95f});
@@ -835,7 +1004,6 @@ void Game::drawButton(const Button& b) {
     float cx=b.x+b.w/2, cy=b.y+b.h/2;
     if (b.icon && b.look!=Look::Pill) {
         if (b.on) cv.disc(cx,cy,b.w*.56f,{1,.78f,.25f,.55f+.2f*std::sin(clock_*5)});
-        // Square portraits/tiles keep their aspect; round buttons fill the cell.
         float iw=b.w, ih=b.h;
         if (b.look==Look::Tile && b.icon.w>0 && b.icon.h>0) {
             float a=b.icon.w/b.icon.h;
@@ -849,32 +1017,38 @@ void Game::drawButton(const Button& b) {
             if (b.round) cv.ring(cx,cy,b.w/2,4*density_,b.ring,c);
             else { cv.rect(b.x+2,b.y+b.h-5*density_,b.w-4,4*density_,{0,0,0,.8f}); cv.rect(b.x+2,b.y+b.h-5*density_,(b.w-4)*b.ring,4*density_,c); }
         }
+        // Build tray & Upgrade icons: show short building name clearly beneath icon.
+        if (b.act==Act::BuildPick || b.act==Act::Upgrade) {
+            std::string nm=b.label;
+            if (nm.size()>11) nm.resize(11);
+            float ns=F*.55f, ntw=cv.measure(nm,ns);
+            cv.rect(cx-ntw/2-2*density_,b.y+b.h-ns*.08f,ntw+4*density_,ns*1.08f,{0,0,0,.78f});
+            cv.text(cx-ntw/2,b.y+b.h-ns*.08f,nm,ns,b.enabled ? Rgba{1,.96f,.84f,1} : Rgba{.75f,.7f,.65f,.9f});
+        }
     } else {
         bool pill=b.look==Look::Pill;
         Rgba fill=b.on ? Rgba{.62f,.45f,.12f,.92f} : Rgba{.09f,.08f,.07f,.86f};
         if (!b.enabled) fill.a*=.55f;
         if (b.round) cv.disc(cx,cy,b.w/2,fill);
-        else if (pill && chrome_.button) {
-            // Uvas/Menu Button plate (pressed plate while held); toggles that are on glow gold.
+        else if (pill) {
             int index=int(&b-buttons_.data());
-            chrome_.plate(cv,b.x,b.y,b.w,b.h,b.label,F*1.15f,index==pressedButton_,b.enabled,b.on);
+            chrome_.plate(cv,b.x,b.y,b.w,b.h,b.label,F*1.08f,index==pressedButton_,b.enabled,b.on,true);
             return;
-        } else if (pill && art_.menuButton) {
-            cv.image(art_.menuButton.tex,b.x,b.y,b.w,b.h,art_.menuButton.uv,b.on ? Rgba{1,.85f,.5f,1} : Rgba{1,1,1,b.enabled ? 1.f : .5f});
         } else {
             cv.rect(b.x,b.y,b.w,b.h,fill);
-            cv.frame(b.x,b.y,b.w,b.h,(pill ? 2.f : 1.5f)*density_,{.86f,.7f,.38f,b.enabled ? .9f : .35f});
+            cv.frame(b.x,b.y,b.w,b.h,1.5f*density_,{.86f,.7f,.38f,b.enabled ? .9f : .35f});
         }
-        float fs=pill ? F : b.label.size()>6 ? F*.8f : F;
-        while (fs>F*.5f && cv.measure(b.label,fs)>b.w*(pill ? .8f : 1.f)-6) fs*=.9f;
+        float fs=b.label.size()>6 ? F*.78f : F;
+        while (fs>F*.5f && cv.measure(b.label,fs)>b.w-6) fs*=.9f;
         float tw=cv.measure(b.label,fs);
         cv.text(cx-tw/2,cy-fs*.6f,b.label,fs,{1,.95f,.85f,b.enabled ? 1.f : .45f});
         if (b.ring>=0 && b.round) cv.ring(cx,cy,b.w/2,4*density_,b.ring,b.ring>.5f ? Rgba{.3f,.9f,.3f,1} : Rgba{.95f,.3f,.2f,1});
     }
     if (!b.sub.empty()) {
-        float fs=F*.62f, tw=cv.measure(b.sub,fs);
-        cv.rect(cx-tw/2-3*density_,b.y+b.h-fs*.35f,tw+6*density_,fs*1.15f,{0,0,0,.75f});
-        cv.text(cx-tw/2,b.y+b.h-fs*.35f,b.sub,fs,b.enabled ? Rgba{1,.92f,.6f,1} : Rgba{.9f,.5f,.4f,1});
+        float fs=F*.56f, tw=cv.measure(b.sub,fs);
+        float sy=(b.act==Act::BuildPick || b.act==Act::Upgrade) ? (b.y+b.h+F*.56f) : (b.y+b.h-fs*.35f);
+        cv.rect(cx-tw/2-3*density_,sy,tw+6*density_,fs*1.1f,{0,0,0,.78f});
+        cv.text(cx-tw/2,sy,b.sub,fs,b.enabled ? Rgba{1,.92f,.6f,1} : Rgba{.95f,.48f,.38f,1});
     }
     if (!b.badge.empty()) {
         float bs=F*.72f, bw2=std::max(bs*1.2f,cv.measure(b.badge,bs)+6*density_);
@@ -884,7 +1058,7 @@ void Game::drawButton(const Button& b) {
     }
 }
 
-// Bottom-centre card: clan console backing with the unit's painted portrait, name, bars and gear slot.
+// Bottom-centre card: clan console backing, painted portrait, authentic meters & visible Dojo recipes.
 void Game::drawCard(const Button& b) {
     auto& cv=*canvas_;
     const auto& cat=m_.catalog;
@@ -908,79 +1082,99 @@ void Game::drawCard(const Button& b) {
     bool unit=e->kind==Kind::Unit;
     Sprite portrait=unit ? unitPortrait(e->type) : sprite(cat.building(e->type).icon);
     float ph=b.h*.78f, pw=ph*90.f/80.f, px0=b.x+b.h*.11f, py0=b.y+b.h*.11f;
-    Sprite frame=mine(*e) ? art_.portraitFrame : art_.portraitEnemy;
+    bool friendly=(e->owner>=0 && !w().isEnemy(me(),e->owner));
+    Sprite frame=friendly ? art_.portraitFrame : art_.portraitEnemy;
     if (portrait) {
         float aw=portrait.w>0 ? portrait.w/portrait.h : 1;
         float iw=std::min(pw*.86f,ph*.86f*aw), ih=iw/aw;
         cv.image(portrait.tex,px0+(pw-iw)/2,py0+(ph-ih)/2,iw,ih,portrait.uv);
     } else cv.rect(px0,py0,pw,ph,{0,0,0,.6f});
     if (frame) cv.image(frame.tex,px0,py0,pw,ph,frame.uv);
-    float tx=px0+pw+F*.6f, tw=b.x+b.w-tx-F*.6f;
+    float tx=px0+pw+F*.55f, tw=b.x+b.w-tx-F*.55f;
     std::string name=shortName(unit ? cat.unit(e->type).name : cat.building(e->type).name);
-    float fs=F*1.05f;
-    while (fs>F*.6f && cv.measure(name,fs)>tw) fs*=.92f;
-    // Text starts below the roof medallion that hangs over the card's top edge.
-    float ny=b.y+b.h*.3f;
+    if (unit && e->mounted) name+=" (Mounted)";
+    float fs=F*.95f;
+    while (fs>F*.58f && cv.measure(name,fs)>tw) fs*=.92f;
+    float ny=b.y+b.h*.17f;
     cv.text(tx+1,ny+1,name,fs,{0,0,0,.85f});
     cv.text(tx,ny,name,fs,{1,.93f,.7f,1});
-    float bh=std::max(10.f*density_,b.h*.14f), by=ny+fs*1.3f;
+    float bh=std::max(9.f*density_,b.h*.125f), by=ny+fs*1.15f;
     float hpF=e->hp/std::max(1.f,e->maxHp);
-    drawBar(tx,by,tw,bh,hpF,hpF>.66f ? Rgba{.3f,.85f,.3f,1} : hpF>.33f ? Rgba{.95f,.8f,.2f,1} : Rgba{.9f,.22f,.18f,1});
+    drawBar(tx,by,tw,bh,hpF,hpF>.66f ? Rgba{.3f,.88f,.32f,1} : hpF>.33f ? Rgba{.95f,.8f,.2f,1} : Rgba{.92f,.22f,.18f,1},false);
     char line[48];
     std::snprintf(line,sizeof line,"%d / %d",int(e->hp),int(e->maxHp));
-    float ls=F*.6f; cv.text(tx+tw-cv.measure(line,ls)-bh*.4f,by+(bh-ls*1.2f)*.5f,line,ls,{1,1,1,.95f});
-    by+=bh*1.25f;
+    float ls=F*.56f; cv.text(tx+tw-cv.measure(line,ls)-bh*.4f,by+(bh-ls*1.15f)*.5f,line,ls,{1,1,1,.95f});
+    by+=bh*1.18f;
     if (unit && mine(*e)) {
         const auto& k=cat.unit(e->type);
-        drawBar(tx,by,tw,bh,e->stamina/std::max(1.f,k.stamina),{.35f,.7f,1,1},true);
-        by+=bh*1.25f;
-        // Battle Gear slot: the acquired gear's original button, or an empty socket.
-        if (e->ability>=0) {
+        // Real blue stamina meter (exhausted turns amber-red), using Console_Meter_Large!
+        drawBar(tx,by,tw,bh,e->stamina/std::max(1.f,k.stamina),e->exhausted ? Rgba{.85f,.32f,.22f,1} : Rgba{.28f,.72f,1.f,1},false);
+        by+=bh*1.18f;
+        // Show all Battle Gear icons on this unit.
+        float gx=tx, gs=std::min(b.y+b.h-by-b.h*.05f,bh*2.2f);
+        for (int abId : e->gearAbilities) {
+            if (gx+gs>tx+tw || gs<bh*.8f) break;
             Sprite gear;
-            for (auto& [gid,g] : cat.gear) if (g.ability==e->ability && (gear=sprite(g.name))) break;
-            float gs=std::min(b.y+b.h-by-b.h*.06f,bh*2.6f);
-            if (gs>bh && gear) {
-                cv.image(gear.tex,tx,by,gs,gs,gear.uv,w().gearReady(*e) ? Rgba{1,1,1,1} : Rgba{.45f,.45f,.45f,.9f});
-                cv.text(tx+gs+F*.3f,by+(gs-F*.8f)*.5f,e->abilityOn ? "Battle Gear on" : "Battle Gear",F*.66f,{1,.9f,.6f,1});
+            for (auto& [gid,g] : cat.gear) if (g.ability==abId && (gear=sprite(g.name))) break;
+            if (gear) {
+                bool rdy=w().abilityReady(*e,abId);
+                cv.image(gear.tex,gx,by,gs,gs,gear.uv,rdy ? Rgba{1,1,1,1} : Rgba{.42f,.42f,.42f,.85f});
+                if (e->ability==abId && e->abilityOn && art_.highlight) cv.image(art_.highlight.tex,gx,by,gs,gs,art_.highlight.uv);
+                gx+=gs+F*.25f;
             }
         }
     } else if (!unit) {
-        if (!e->complete) { drawBar(tx,by,tw,bh,e->progress,{.9f,.75f,.4f,1},true); by+=bh*1.25f; }
-        else {
-            // Dojo panel: the trainee (Entity::training is the trainee's entity id), its recipe
-            // progress, the unit-alchemy recipes this building teaches and the waiting queue.
+        if (!e->complete) {
+            drawBar(tx,by,tw,bh,e->progress,{.9f,.75f,.4f,1},true);
+            by+=bh*1.18f;
+            cv.text(tx,by,"Constructing "+std::to_string(int(e->progress*100))+"%",F*.6f,{1,.9f,.65f,1});
+        } else {
             const auto& k=cat.building(e->type);
-            float row=std::max(bh*2.2f,b.h*.24f);
             const auto* trainee=e->training>=0 ? w().get(e->training) : nullptr;
             const Training* active=trainee ? m_.rules.recipe(e->type,trainee->type) : nullptr;
             if (active) {
                 float total=float(active->seconds/std::max(.01,active->rate));
                 drawBar(tx,by,tw,bh,total>0 ? 1-e->trainLeft/total : 0,{.9f,.75f,.4f,1},true);
                 std::string t="Training "+shortName(cat.unit(active->output).name);
-                if (!e->queue.empty()) t+="   +"+std::to_string(e->queue.size())+" waiting";
-                cv.text(tx,by+bh*1.15f,t,F*.62f,{1,.9f,.6f,1});
-                by+=bh*1.15f+F*.8f;
-            } else if (!e->queue.empty()) {
-                cv.text(tx,by,std::to_string(e->queue.size())+" waiting for rice and water",F*.62f,{1,.8f,.55f,1});
+                if (!e->queue.empty()) t+=" (+"+std::to_string(e->queue.size())+")";
+                cv.text(tx+bh*.35f,by+(bh-F*.54f*1.15f)*.5f,t,F*.54f,{1,1,1,.98f});
+                by+=bh*1.16f;
+            } else if (e->techResearch>=0 && cat.techniques.contains(e->techResearch)) {
+                const auto& tk=cat.techniques.at(e->techResearch);
+                drawBar(tx,by,tw,bh,1.f-e->techLeft/std::max(1.f,tk.seconds),{.9f,.75f,.4f,1},true);
+                cv.text(tx+bh*.35f,by+(bh-F*.54f*1.15f)*.5f,"Researching "+tk.name,F*.54f,{1,1,1,.98f});
+                by+=bh*1.16f;
+            } else if (k.watchtower) {
+                cv.text(tx,by,"Garrison: "+std::to_string(e->garrison.size())+"/2   Power: "+std::to_string(int(e->towerCharge*100))+"%",F*.6f,{1,.92f,.7f,1});
                 by+=F*.85f;
+            } else if (k.stables) {
+                cv.text(tx,by,"Stabled Horses: "+std::to_string(e->storedHorses)+"/4",F*.6f,{1,.92f,.7f,1});
+                by+=F*.85f;
+            } else if (!e->queue.empty()) {
+                cv.text(tx,by,std::to_string(e->queue.size())+" waiting for rice/water",F*.58f,{1,.8f,.55f,1});
+                by+=F*.8f;
             }
+            // Dojo alchemy recipes: ALWAYS fit below active training bar using Console_Arrow_Next!
+            float avail=b.y+b.h-by-b.h*.05f;
+            float row=std::min(avail,b.h*.27f);
             float ix=tx;
-            for (auto& slot : k.slots) {
-                if (slot.input<0 || ix+row*2.4f>tx+tw || by+row>b.y+b.h) continue;
-                Sprite in=unitPortrait(slot.input), out=unitPortrait(slot.output);
-                bool now=active && active->output==slot.output;
-                if (now) cv.rect(ix-2,by-2,row*2.4f+4,row+4,{1,.8f,.3f,.35f+.15f*std::sin(clock_*5)});
-                if (in) cv.image(in.tex,ix,by,row,row,in.uv,{.85f,.85f,.85f,1}); else cv.rect(ix,by,row,row,{0,0,0,.5f});
-                cv.text(ix+row*1.04f,by+row*.2f,">",row*.55f,{1,.9f,.6f,1});
-                if (out) cv.image(out.tex,ix+row*1.4f,by,row,row,out.uv); else cv.rect(ix+row*1.4f,by,row,row,{0,0,0,.5f});
-                ix+=row*2.4f+row*.35f;
+            if (row>=14.f*density_) {
+                for (auto& slot : k.slots) {
+                    if (slot.input<0 || ix+row*2.5f>tx+tw) continue;
+                    Sprite in=unitPortrait(slot.input), out=unitPortrait(slot.output);
+                    bool now=active && active->output==slot.output;
+                    if (now) cv.rect(ix-2,by-2,row*2.45f+4,row+4,{1,.8f,.3f,.35f+.15f*std::sin(clock_*5)});
+                    if (in) cv.image(in.tex,ix,by,row,row,in.uv,{.88f,.88f,.88f,1}); else cv.rect(ix,by,row,row,{0,0,0,.5f});
+                    if (art_.arrowNext) cv.image(art_.arrowNext.tex,ix+row*1.02f,by+row*.15f,row*.36f,row*.7f,art_.arrowNext.uv);
+                    else cv.text(ix+row*1.05f,by+row*.2f,">",row*.5f,{1,.9f,.6f,1});
+                    if (out) cv.image(out.tex,ix+row*1.42f,by,row,row,out.uv); else cv.rect(ix+row*1.42f,by,row,row,{0,0,0,.5f});
+                    ix+=row*2.55f+row*.25f;
+                }
             }
         }
     }
 }
 
-// Pause and victory/defeat screens: dimmed battlefield, the menu dialog panel, crest or winner
-// star, a title, match statistics and plate buttons.
 void Game::drawOverlay() {
     auto& cv=*canvas_;
     const float U=u(), F=font();
@@ -989,10 +1183,10 @@ void Game::drawOverlay() {
     float x0=1e9f, y0=1e9f, x1=-1e9f, y1=-1e9f;
     for (auto& b : buttons_) { x0=std::min(x0,b.x); y0=std::min(y0,b.y); x1=std::max(x1,b.x+b.w); y1=std::max(y1,b.y+b.h); }
     if (buttons_.empty()) { x0=w_*.35f; x1=w_*.65f; y0=y1=h_*.5f; }
-    bool over=world.over(), won=over && world.winner()==me();
+    bool over=world.over(), won=over && world.isWinner(me());
     float head=over ? std::min(U*3.6f,(y0-float(insets_[1]))*.92f) : std::min(U*1.9f,(y0-float(insets_[1]))*.9f);
     float px=x0-U*.9f, pw=(x1-x0)+U*1.8f, py=y0-head-U*.2f, ph=(y1-y0)+head+U*.65f;
-    chrome_.panel(cv,px,py,pw,ph,density_);
+    chrome_.panel(cv,px,py,pw,ph,density_,1.f,true);
     std::string title=!over ? "Paused" : won ? "Victory" : "Defeat";
     float ts=std::min(F*2.4f,head*.38f), tw=cv.measure(title,ts);
     float ty=py+U*.35f;
@@ -1080,18 +1274,58 @@ void Game::drawHud() {
         cv.text(w_*.5f-tw*.5f+P,ty+U*.06f,toast_,F,{1,.85f,.5f,1});
     }
     if (mode_==Mode::Tray && !paused_ && !world.over()) {
-        // Build tray: a dialog panel framing the clan's building buttons, titled like the PC console.
         float x0=1e9f, y0=1e9f, x1=-1e9f, y1=-1e9f;
         for (auto& b : buttons_) if (b.act==Act::BuildPick) { x0=std::min(x0,b.x); y0=std::min(y0,b.y); x1=std::max(x1,b.x+b.w); y1=std::max(y1,b.y+b.h); }
         if (x1>x0) {
-            float m=U*.3f;
-            chrome_.panel(cv,x0-m,y0-m-F*1.5f,x1-x0+2*m,y1-y0+2*m+F*1.5f+F*.6f,density_,.96f);
-            cv.text(x0,y0-m-F*1.25f,"Build",F*1.05f,{1,.88f,.5f,1});
+            float m=U*.32f;
+            chrome_.panel(cv,x0-m,y0-m-F*1.4f,x1-x0+2*m,y1-y0+2*m+F*2.6f,density_,.96f,true);
+            cv.text(x0,y0-m-F*1.15f,"Build Structure",F*1.0f,{1,.88f,.5f,1});
         }
+    } else if (!paused_ && !world.over()) {
+        // Anchor bottom-right command cluster inside a clan-themed console panel instead of floating buttons!
+        float x0=1e9f, y0=1e9f, x1=-1e9f, y1=-1e9f;
+        for (auto& b : buttons_) {
+            if (b.act==Act::Stop || b.act==Act::AttackMove || b.act==Act::Run || b.act==Act::Center ||
+                b.act==Act::Stances || b.act==Act::Build || b.act==Act::Ability || b.act==Act::Dismount ||
+                b.act==Act::CallPeasant || b.act==Act::Summon || b.act==Act::Gear || b.act==Act::Technique ||
+                b.act==Act::Upgrade || b.act==Act::Ungarrison || b.act==Act::TowerPower || b.act==Act::Demolish ||
+                b.act==Act::Guard || b.act==Act::Stand || b.act==Act::Passive || b.act==Act::ForceMove || b.act==Act::Multi) {
+                x0=std::min(x0,b.x); y0=std::min(y0,b.y); x1=std::max(x1,b.x+b.w); y1=std::max(y1,b.y+b.h);
+            }
+        }
+        if (x1>x0) {
+            float m=P*1.25f;
+            chrome_.panel(cv,x0-m,y0-m,x1-x0+2*m,y1-y0+2*m,density_,.90f,true);
+        }
+    }
+    // Campaign objective banner & voiced dialogue subtitle box
+    if (m_.campaign && !paused_ && !world.over()) {
+        std::string obj=m_.campaign->objectiveStatus(world);
+        float osz=F*.72f, ow=cv.measure(obj,osz)+2*P;
+        cv.rect(w_*.5f-ow*.5f,T+U*.72f,ow,osz*1.55f,{.07f,.06f,.05f,.82f});
+        cv.frame(w_*.5f-ow*.5f,T+U*.72f,ow,osz*1.55f,1.2f*density_,{.85f,.68f,.35f,.85f});
+        cv.text(w_*.5f-ow*.5f+P,T+U*.72f+osz*.22f,obj,osz,{.92f,.98f,.82f,1});
+    }
+    if (lanWaiting_ && !paused_ && !world.over()) {
+        std::string msg="Waiting for LAN players...";
+        float mw=cv.measure(msg,F)+2*P;
+        cv.rect(w_*.5f-mw*.5f,T+U*1.5f,mw,U*.6f,{.15f,.1f,.04f,.88f});
+        cv.text(w_*.5f-mw*.5f+P,T+U*1.58f,msg,F,{1,.88f,.45f,1});
     }
     for (auto& b : buttons_) {
         if (b.act==Act::Minimap) { drawMinimap(b); continue; }
         if (b.act==Act::Selection) { drawCard(b); continue; }
+        if (b.act==Act::DismissDialogue && dialogue_) {
+            chrome_.panel(cv,b.x,b.y,b.w,b.h,density_,.94f,true);
+            Sprite dp=sprite(dialogue_->portrait);
+            float ps=b.h*.78f, px0=b.x+P, py0=b.y+(b.h-ps)*.5f;
+            if (dp) cv.image(dp.tex,px0,py0,ps,ps,dp.uv);
+            float tx=px0+(dp ? ps+P : 0), tw=b.x+b.w-P-tx;
+            cv.text(tx,b.y+P*.7f,dialogue_->speaker,F*.88f,{1,.88f,.48f,1});
+            cv.text(tx,b.y+P*.7f+F*1.05f,dialogue_->text.substr(0,std::min<size_t>(dialogue_->text.size(),78)),F*.72f,{.96f,.94f,.86f,1});
+            if (dialogue_->text.size()>78) cv.text(tx,b.y+P*.7f+F*1.9f,dialogue_->text.substr(78),F*.72f,{.96f,.94f,.86f,1});
+            continue;
+        }
         if (world.over() || paused_) continue;
         drawButton(b);
     }
@@ -1136,13 +1370,26 @@ void Game::command(Vec2 p,int target,bool forced) {
     const auto& cat=m_.catalog;
     if (auto* t=w().get(target)) {
         if (w().isEnemy(me(),t->owner)) { issue({Command::Attack,0,units,at,t->id}); mark(p,true,t->id); voice(SoundBank::Voice::Attack); return; }
+        // Wild horse -> peasant tames it; trained horse -> mountable warrior mounts it!
+        if (t->kind==Kind::Unit && t->owner<0 && t->type==cat.horseWildType && !peasants.empty()) {
+            issue({Command::TameHorse,0,peasants,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return;
+        }
+        if (t->kind==Kind::Unit && mine(*t) && t->type==cat.horseTrainedType) {
+            issue({Command::MountHorse,0,units,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return;
+        }
         if (t->kind==Kind::Building && mine(*t)) {
             const auto& k=cat.building(t->type);
             if (!peasants.empty() && !t->complete) { issue({Command::Build,0,peasants,t->pos,t->id,t->type}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return; }
             if (!peasants.empty() && t->fire>.05f) { issue({Command::Extinguish,0,peasants,t->pos,t->id}); mark(p,false,t->id); return; }
             if (!peasants.empty() && t->hp<t->maxHp*.98f) { issue({Command::Repair,0,peasants,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return; }
+            if (k.watchtower && t->complete) { issue({Command::Garrison,0,units,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return; }
+            if (k.stables && t->complete && t->storedHorses>0) {
+                std::vector<int> riders;
+                for (int id : units) if (cat.unit(w().get(id)->type).mountType>=0 && !w().get(id)->mounted) riders.push_back(id);
+                if (!riders.empty()) { issue({Command::MountHorse,0,riders,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return; }
+            }
             std::vector<int> trainees;
-            for (int id : units) if (m_.rules.recipe(t->type,w().get(id)->type)) trainees.push_back(id);
+            for (int id : units) if (m_.rules.recipe(t->type,w().get(id)->type) || (k.dockUnit>=0 && w().get(id)->type==k.dockUnit)) trainees.push_back(id);
             if (!trainees.empty() && t->complete) { issue({Command::Enter,0,trainees,t->pos,t->id}); mark(p,false,t->id); voice(SoundBank::Voice::Walk); return; }
             if (!peasants.empty() && k.well) { Command c{Command::Gather,0,peasants,at}; c.value=int(Resource::Water); issue(c); mark(p,false,-1); voice(SoundBank::Voice::Walk); return; }
         }
@@ -1233,9 +1480,19 @@ void Game::minimapPoint(const Button& b,Vec2 p,Vec2& out) const {
 void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     logInfo("hud_tap act=%d value=%d double=%d long=%d",int(b.act),b.value,int(doubleTap),int(longPress));
     if (!b.enabled) {
-        if (b.act==Act::BuildPick) toast(w().prerequisitesMet(me(),b.value) ? "Not enough rice or water" : "Requires another building first");
+        if (b.act==Act::BuildPick) {
+            if (w().prerequisitesMet(me(),b.value)) toast("Not enough rice or water");
+            else {
+                std::string need="Requires ";
+                for (int pre : m_.catalog.building(b.value).prerequisites)
+                    if (!w().hasComplete(me(),pre)) { need+=shortName(m_.catalog.building(pre).name); break; }
+                toast(need);
+            }
+        }
         else if (b.act==Act::Summon) toast("Needs Yin-Yang points, rice and water");
         else if (b.act==Act::Gear) toast("Not enough rice or water");
+        else if (b.act==Act::Technique) toast("Needs more Yin-Yang points");
+        else if (b.act==Act::Upgrade) toast("Needs 150 Rice and 150 Water");
         return;
     }
     auto units=selectedUnits();
@@ -1322,11 +1579,21 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     case Act::Ability: {
         const auto& a=m_.catalog.abilities.at(b.value);
         std::vector<int> users;
-        for (int id : units) if (w().get(id)->ability==b.value && w().gearReady(*w().get(id))) users.push_back(id);
+        for (int id : units) if (w().abilityReady(*w().get(id),b.value)) users.push_back(id);
+        issue({Command::SelectAbility,0,users,{},-1,b.value});
         if (a.usage==2) { selection_=users; mode_=Mode::Reticle; }
         else issue({Command::ToggleAbility,0,users});
         break;
     }
+    case Act::Dismount: issue({Command::Dismount,0,units}); break;
+    case Act::Ungarrison: if (auto* bd=selectedBuilding()) issue({Command::Ungarrison,0,{},bd->pos,bd->id}); break;
+    case Act::TowerPower: if (auto* bd=selectedBuilding()) { issue({Command::TowerPower,0,{},bd->pos,bd->id}); toast("Watchtower power unleashed!"); } break;
+    case Act::Upgrade: if (auto* bd=selectedBuilding()) { issue({Command::UpgradeBuilding,0,{},bd->pos,bd->id,b.value}); toast("Upgraded building!"); } break;
+    case Act::Demolish: if (auto* bd=selectedBuilding()) { issue({Command::Demolish,0,{},bd->pos,bd->id}); selection_.clear(); } break;
+    case Act::Technique: if (auto* bd=selectedBuilding()) { issue({Command::BuyTechnique,0,{},bd->pos,bd->id,b.value}); toast("Researching technique"); } break;
+    case Act::ChooseDragon: if (m_.campaign) { m_.campaign->chooseAlignment(true); toast("You stand with the Dragon Clan!"); } break;
+    case Act::ChooseSerpent: if (m_.campaign) { m_.campaign->chooseAlignment(false); toast("You embrace the Serpent Clan!"); } break;
+    case Act::DismissDialogue: dialogue_.reset(); break;
     case Act::CallPeasant: if (auto* bd=selectedBuilding()) issue({Command::CallPeasant,0,{},bd->pos,bd->id}); break;
     case Act::Summon: if (auto* bd=selectedBuilding()) issue({Command::Summon,0,{},bd->pos,bd->id,b.value}); break;
     case Act::Gear: if (auto* bd=selectedBuilding()) issue({Command::BuyGear,0,{},bd->pos,bd->id,b.value}); break;
@@ -1579,27 +1846,46 @@ void Game::events() {
 
 void Game::simulate(float dt) {
     if (paused_ || w().over()) return;
-    accumulator_+=dt*float(m_.args.speed);
-    animClock_+=dt*float(m_.args.speed);
+    bool isLan=m_.args.lan && m_.args.lan->active();
+    accumulator_+=dt*float(isLan ? 1 : m_.args.speed);
+    animClock_+=dt*float(isLan ? 1 : m_.args.speed);
     int steps=0;
-    while (accumulator_>=Dt && steps<8*m_.args.speed) {
+    while (accumulator_>=Dt && steps<8*std::max(1,m_.args.speed)) {
+        if (isLan && (w().tick()%net::kLockstepInterval)==0) {
+            std::vector<Command> turnCmds;
+            if (!m_.args.lan->stepTurn(lanTurn_,w().stateHash(),turnCmds)) {
+                lanWaiting_=true;
+                accumulator_=std::min(accumulator_,Dt);
+                break;
+            }
+            lanWaiting_=false;
+            ++lanTurn_;
+            for (const auto& cmd : turnCmds) w().issue(cmd);
+        }
         auto& ents=w().entities();
         prev_.resize(ents.size());
         for (auto& e : ents) prev_[e.id]=e.pos;
         stage("ai",[&]{ for (auto& b : m_.brains) b.update(w()); });
         stage("sim_step",[&]{ w().step(); });
+        if (m_.campaign) {
+            if (const auto* cue=m_.campaign->update(w())) {
+                dialogue_=*cue;
+                dialogueUntil_=clock_+9.f;
+                if (audio_) audio_->dialogue([&](const std::string& p){ return os_.open(p); },cue->archive,cue->wavHint);
+            }
+        }
         stage("events",[&]{ events(); });
         accumulator_-=Dt; ++steps;
         if (w().tick()%4==0) renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
-        if (w().tick()%(TickHz*10)==0) {
+        if (w().tick()%(TickHz*10)==0 && w().players().size()>=2) {
             const auto& a=w().players()[0]; const auto& b=w().players()[1];
-            logInfo("match t=%.0f pop=%d,%d rice=%d,%d water=%d,%d yy=%d,%d kills=%d,%d commands=%d",w().seconds(),w().population(0),w().population(1),
+            logInfo("match t=%.0f players=%zu pop=%d,%d rice=%d,%d water=%d,%d yy=%d,%d kills=%d,%d commands=%d",w().seconds(),w().players().size(),w().population(0),w().population(1),
                     int(a.rice),int(b.rice),int(a.water),int(b.water),a.points,b.points,a.kills,b.kills,commands_);
         }
         if (w().over()) break;
     }
-    if (accumulator_>Dt*4) accumulator_=0;  // drop backlog after a stall
-    if (audio_) audio_->music(m_.args.clan,clock_<combatUntil_);
+    if (accumulator_>Dt*4) accumulator_=0;
+    if (audio_) audio_->music(w().players()[me()].clan,clock_<combatUntil_);
     std::erase_if(selection_,[&](int id){ auto* e=w().get(id); return !e || e->hidden; });
 }
 
@@ -1655,10 +1941,12 @@ Game::Outcome Game::run() {
         if (w().over() && !overLogged_) {
             overLogged_=true;
             int win=w().winner();
-            logInfo("match_over winner=%d clan=%d seconds=%.0f kills=%d,%d sounds_played=%d sounds_decoded=%d audio_device=%d",win,
-                    win>=0 ? w().players()[win].clan : -1,w().seconds(),w().players()[0].kills,w().players()[1].kills,
+            int k0=w().players().empty() ? 0 : w().players()[0].kills;
+            int k1=w().players().size()>1 ? w().players()[1].kills : 0;
+            logInfo("match_over winner=%d team=%d clan=%d seconds=%.0f kills=%d,%d sounds_played=%d sounds_decoded=%d audio_device=%d",win,
+                    w().winningTeam(),win>=0 && size_t(win)<w().players().size() ? w().players()[win].clan : -1,w().seconds(),k0,k1,
                     audio_ ? audio_->played() : 0,audio_ ? audio_->decoded() : 0,audio_ && audio_->ready() ? 1 : 0);
-            if (audio_) audio_->clanSpeech(w().players()[me()].clan,win==me() ? "SpeechFXVictory" : "SpeechFXLoss");
+            if (audio_) audio_->clanSpeech(w().players()[me()].clan,w().isWinner(me()) ? "SpeechFXVictory" : "SpeechFXLoss");
         }
         auto present=Clock::now();
         frames.push_back(std::chrono::duration<float,std::milli>(present-now).count()+dt*0);
@@ -1675,9 +1963,9 @@ Game::Outcome Game::run() {
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_org_battlerealms_skirmish_LibraryActivity_mapNames(JNIEnv* env,jclass,jint fd) {
+Java_org_battlerealms_skirmish_LibraryActivity_mapNames(JNIEnv* env,jclass,jint fd,jlong offset,jlong length) {
     try {
-        Archive a(fileFromFd(fd));
+        Archive a(fileFromRange(fd,offset,length));
         std::vector<std::string> names;
         for (auto& e:a.list()) {
             auto k=canonical(e.path);
@@ -1725,18 +2013,27 @@ extern "C" int SDL_main(int argc,char** argv) {
         // Title and Skirmish setup screens (unless the launcher asked for an immediate start),
         // then the match; quitting a match returns to the setup screen.
         auto menu=std::make_unique<Menu>(window,platform);
-        MenuChoice choice{args.map,args.profile,args.clan,args.enemy,args.hud,args.left,args.twist};
+        MenuChoice choice;
+        choice.map=args.map; choice.profile=args.profile; choice.clan=args.clan; choice.enemy=args.enemy;
+        choice.hud=args.hud; choice.left=args.left; choice.twist=args.twist;
+        choice.speed=args.speed; choice.fogOfWar=args.fogOfWar;
         bool showMenu=args.menu, atSetup=false;
         while (true) {
             if (showMenu) {
                 if (!menu->run(choice,atSetup)) break;
-                args.map=choice.map; args.profile=choice.profile; args.clan=choice.clan; args.enemy=choice.enemy;
+                args.mode=choice.mode; args.map=choice.map; args.profile=choice.profile;
+                args.clan=choice.clan; args.enemy=choice.enemy;
                 args.hud=choice.hud; args.left=choice.left; args.twist=choice.twist;
+                args.town=choice.town; args.army=choice.army; args.speed=choice.speed;
+                args.fogOfWar=choice.fogOfWar; args.slots=choice.slots;
+                args.localPlayer=choice.localPlayer; args.missionId=choice.missionId;
+                args.lan=choice.lan;
                 platform.saveSettings(args.hud,args.left,args.twist);
             }
-            menu->loading(args.map,"Reading terrain, models and the workbook");
+            menu->loading(args.map,"Reading terrain, models, audio and the workbook",0.45f);
             auto t0=Clock::now();
             auto match=std::make_unique<Match>([&](const std::string& p){ return platform.open(p); },args);
+            menu->loading(args.map,"Preparing battlefield",0.92f);
             for (auto& w : match->terrain.warnings) logWarn("asset_warning %s",w.c_str());
             for (auto& w : match->catalog.warnings) logWarn("asset_warning %s",w.c_str());
             logInfo("match_loaded seconds=%.2f models=%zu units=%zu",std::chrono::duration<float>(Clock::now()-t0).count(),match->models.size(),match->world->entities().size());

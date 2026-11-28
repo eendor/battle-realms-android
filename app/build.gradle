@@ -3,6 +3,8 @@ plugins {
 }
 
 def cachedNdk = file('../.cache/android-ndk-r28c')
+def bundleGameFiles = project.hasProperty('bundleGameFiles') && project.property('bundleGameFiles').toString().toBoolean()
+def bundledAssetsDir = file('../build/bundled-assets')
 android {
     namespace 'org.battlerealms.skirmish'
     compileSdk 35
@@ -23,8 +25,15 @@ android {
             }
         }
     }
+    androidResources {
+        // Store bundled Battle Realms archives uncompressed so AssetManager.openFd() reads them directly in-place.
+        noCompress += ['h2o', 'H2O', 'xlsx', 'tts', 'ini', 'wbr', 'dll']
+    }
     externalNativeBuild {
         cmake { path file('CMakeLists.txt') }
     }
     sourceSets.main.java.srcDir('../.cache/SDL2-2.32.10/android-project/app/src/main/java')
+    if (bundleGameFiles) {
+        sourceSets.main.assets.srcDir(bundledAssetsDir)
+    }
 }

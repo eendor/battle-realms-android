@@ -233,3 +233,53 @@ Phone (`SS7TX4VWVCZ9ZLVW`):
 * The match loaded from the native menus in 1.96 s at 60 FPS.
 * The run captured fresh `generated/visual-audit/03-ingame-hud.png` (closer default camera, peasants with heads and hats), `04-unit-closeup.png` (hats and sickles in hand) and `05-build-tray.png` (tray unobstructed, unit card hidden).
 * It also recaptured 01, 02, 06 and 07.
+
+## Complete port: PC-accurate models/shaders, full HUD & menus, 2–8P Skirmish, Campaigns, LAN & bundled APK, 2026-11-28
+
+### In-APK complete game bundling
+* `GameFolder.java`, `LibraryActivity.java`, `MapActivity.java`, and `app/src/main/cpp/platform.hpp` support `BUNDLED` assets under `assets/game/` via `AssetManager.openFd` + `funopen64`/`pread64` zero-copy sub-file streaming (`fileFromRange`), with no folder picker or disk extraction required on launch.
+* `app/build.gradle` (`noCompress` for `.h2o/.H2O/.xlsx/.tts/.ini/.wbr/.dll`, `-PbundleGameFiles=true`), `app/gradle.properties` (`-Xmx4096m`), and `tools/build_android.py --bundle` stage all 123 Battle Realms game files (`2,500.35 MiB`) uncompressed into the gitignored `build/bundled-assets/game/` directory and package them into `BattleRealms-debug.apk`.
+
+### PC-accurate 3D models, attachments & team-color mask rendering
+Verified against `Battle_Realms_F.exe` (`game.asm`):
+* `engine/models.cpp`:
+  * Fixed attachment placement to use `rig.bind[rec->parent]` (fixes Master Warlock, Hurler, Garrin, Powder Keg Cannoneer, Monk).
+  * Decoded the LMD `bs1` LOD visibility bitset after `f[0..10]` and filtered attachments by active LOD bit (`1u` for `_HP`, `2u` for base), removing duplicate heads/limbs on `_HP` units (Chemist, Geisha, Longtooth, Necromancer, etc.).
+  * Removed the heuristic `bindSpace` centroid override (fixes Longtooth spike and Serpent Cannoneer back banner).
+  * Parented secondary root bones (`parent < 0 && i > 0`) to bone `0` (matching `sub_644333`) and hid idle-disabled combat attachments (`_rocket_hand`, `s_raider_torch`, `w_ballistaman_bolt`).
+  * Added full-path `byPath_` lookup before basename fallback, mounted/special animation clips (`MntIdle`, `MntWalk`, `MntRun`, `MntMelee`, `MntMissile`, `Special`), team-color mask loading (`loadMask`), and `*_Damaged.tga` building textures.
+* `engine/catalog.cpp` & `engine/renderer.cpp`:
+  * Loaded `Models.H2O/TEXTURE/MASK_TEXTURES/*.tga` (`MaskTextureName_HighLOD`/`MaskTextureName`, `TeamTextureMaskNormal`/`TeamTextureMaskDamaged`) and implemented the PC multitexture mask modulation (`sub_679605`) on texture unit 3 instead of a uniform rim-light wash.
+  * Fixed the inverted `view` vector sign (`-basis.zw * 0.76837491`), upgraded to 3-point lighting, and enabled damaged building texture/mask swapping at ≤50% HP.
+
+### Complete gameplay mechanics (2–8P Skirmish, Horses, Towers, Battle Gear, Techniques & Magic)
+* `engine/landscape.cpp` & `engine/scene.hpp`: Added `Map::maxPlayers`, `Map::Waypoint`, and `Map::findSpawns` parsing 40-byte `STATIC_OBJECT_SPAWNPOINT` records (recovers 13 spawns / 6 wild horses on Crescent Island and 316 horse herds across 97 maps).
+* `engine/rules.cpp`, `engine/catalog.cpp`, `engine/sim.cpp`, `engine/ai.cpp`:
+  * Full 2–8 player `MatchSetup::slots` with team alliances, 8 `Data_TeamColors`, Fog of War toggle, team victory detection, multi-player/ally-aware AI, and deterministic `World::stateHash()`.
+  * Fixed all 10 Serpent Metal Shop battle gears (`SERPENT_METAL_WORKS` → `BUILDING_S_METALSHOP`), Lotus Brothers/Eat Peasant (`BUILDING_L_BROTHERSCRYPT`), Lotus ThirdTrain (`BUILDING_L_TRAININGYARD`), Wolf Druidess Blessing (`BUILDING_W_CAIRN`), and all 21 Keep Zen Masters' `DefaultBattleGear` + multi-ability `Entity::gearAbilities` + `SelectAbility`.
+  * Loaded 72 `Data_Techniques` (`AssociatedBuilding`, `Cost`, `Time`, `Portrait`) with `BuyTechnique`.
+  * Implemented wild horse spawning/fleeing, `TameHorse`, `MountHorse`, `Dismount`, Stables `storedHorses`, Watchtower `Garrison`/`Ungarrison`/`TowerPower` (+5 elevation/range, `FallDamage` on destruction), Town Square WotW `UpgradeBuilding`, building docking (Dragon Monument, Warlock Tower → Master Warlock, Necromancer Throne → Necromancer), `Demolish`, auto-healing Healers, timed `StatusEffect`s (`CreateMagicAtTarget`), and persistent `MagicZone`s (`MagicObject`).
+
+### Campaigns & LAN Multiplayer
+* `engine/campaign.hpp/.cpp`: Loads `Levels/Levels_Single.H2O`, `.lte` objectives/subtitles, and spoken dialogue cues (`Sound/Dialogue/*.H2O` via `Audio::dialogue()`) for **Kenji's Journey (Dragon — 12 chapters)**, **Kenji's Journey (Serpent — 8 chapters)** with Ch. 1A alignment choice, **Winter of the Wolf (11 chapters)**, and **Tutorials (4 chapters)**.
+* `engine/net.hpp/.cpp`: Local-network multiplayer with UDP broadcast discovery (port `27960`), direct IP join, TCP 2–8 player lobby sync (port `27961`), and deterministic lockstep simulation (`kLockstepInterval = 3` turns + `stateHash` desync detection). Added `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_MULTICAST_STATE` to `AndroidManifest.xml`.
+
+### HUD, icon & menu overhaul
+* `app/src/main/cpp/menu.cpp`, `chrome.cpp`, `game.cpp`:
+  * Complete native Main Menu: **Campaign**, **Skirmish** (2–8P slots, Clan/Team/Town/Fog), **LAN Multiplayer** (discovery + direct IP keypad + Lobby), **Options**, **Quit**.
+  * Fixed `buildable()` (restored all 4 WotW buildings; filtered out Rice Fields and 10 Serpent Reserved dummy entries), replaced transparent `Console_Progress_Bar_Empty` with `Console_Meter_Large`/`Console_Meter_Full` + `Console_Progress_Bar_Cover`, matched clan Silver icons for Lotus/Wolf, replaced Run's Haste icon with `Serpent_Button_Hobnailed_Boots`, fixed Yin/Yang socket alignment and square crest bezel, framed the bottom-right command cluster in clan console art, fixed Dojo recipe overflow, and added Build tray names/prereq messages plus Dismount, Ungarrison, TowerPower, Upgrade, Techniques, Demolish, Campaign objectives/dialogue/alignment UI, mounted horse rendering, building fire/smoke FX, and magic zone visuals.
+
+### Verification
+* Host checks (all passing):
+  * `check_models`: 0 warnings, 8,183 props / 147 kinds, 58 portraits, 100 building icons, 131 gear buttons, all Wolf buildings assembled.
+  * `check_rules` (155 units, 111 buildings, 58 training paths, 34 production slots, 132 battle gear entries) & `check_sound` (57/58 clan units voiced, 74 sound members).
+  * `check_match scenario`, `check_match melee`, `check_match crash 12` (12/12 seeds to victory, 0 repairs).
+  * `check_skirmish --verify-multiplayer` (97 maps, 435 authored starts, 15,736 rice placements).
+  * `check_features`: `serpent_metalshop=10`, `heroes_with_gear=21`, `techniques=72`, 4P multiplayer (`wild_horses=6`, `spawns=13`), determinism, campaigns (`4` campaigns, `51` `.lte` goals), and TCP LAN loopback lockstep (`slot=1 synced=1`).
+  * `model_audit.py --groups dragon-units,lotus-units,serpent-units,wolf-units`: all 79 units rendered cleanly and visually inspected in `generated/model-audit/`.
+  * 18 Phase 1 Python unit tests (`Ran 18 tests in 6.026s — OK`).
+* Android ARM64 bundled APK (`app/build/outputs/apk/debug/BattleRealms-debug.apk`):
+  * Built cleanly with NDK r28c (`arm64-v8a`), size `2,505.77 MiB`.
+  * `apksigner verify --verbose`: passed APK Signature Scheme v2.
+  * Verified `123` `assets/game/*` entries (`2,500.35 MiB`), `0` compressed (`ZIP_STORED`), and ELF64 AArch64 (`machine=183`) for both `libmain.so` and `libSDL2.so`.
+  * No physical Android device was connected via ADB at build completion (`adb devices` empty); ready to install directly onto an ARM64 Android phone/tablet with `adb install BattleRealms-debug.apk`.

@@ -76,6 +76,39 @@ std::vector<Map::Prop> findProps(View tail,const std::vector<std::string>& names
     return found;
 }
 
+std::vector<Map::SpawnPoint> findSpawns(View tail,const std::vector<std::string>& names,const Map& map) {
+    auto sp=std::find(names.begin(),names.end(),"STATIC_OBJECT_SPAWNPOINT");
+    if (sp==names.end() || tail.size()<48) return {};
+    uint32_t spIdx=uint32_t(sp-names.begin());
+    constexpr size_t stride=40;
+    float W=(map.width-1)*Map::tileSize, H=(map.height-1)*Map::tileSize;
+    std::vector<Map::SpawnPoint> found;
+    size_t off=0;
+    while (off+8+stride<=tail.size()) {
+        uint32_t ver, cnt;
+        std::memcpy(&ver,tail.data()+off,4); std::memcpy(&cnt,tail.data()+off+4,4);
+        if (ver!=1 || !cnt || cnt>4096 || off+8+size_t(cnt)*stride>tail.size()) { ++off; continue; }
+        std::vector<Map::SpawnPoint> sec;
+        sec.reserve(cnt);
+        for (uint32_t i=0;i<cnt;++i) {
+            Reader r(tail.subspan(off+8+size_t(i)*stride,stride));
+            uint32_t u0=r.get<uint32_t>(), kind=r.get<uint32_t>(), label=r.get<uint32_t>();
+            auto p=r.get<Vec3>();
+            float rad=r.get<float>();
+            uint32_t maxC=r.get<uint32_t>(), objEnum=r.get<uint32_t>(), objName=r.get<uint32_t>();
+            bool ok=(kind<names.size() && label<names.size() && objName==spIdx && objEnum==66 &&
+                     p.x>=0 && p.y>=0 && p.x<=W && p.y<=H && std::isfinite(p.z) &&
+                     std::isfinite(rad) && rad>=0 && rad<500 && maxC<=128);
+            if (!ok) break;
+            sec.push_back({p,rad,maxC,kind,label});
+        }
+        if (sec.size()!=cnt) { ++off; continue; }
+        found.insert(found.end(),sec.begin(),sec.end());
+        off+=8+size_t(cnt)*stride;
+    }
+    return found;
+}
+
 std::vector<Map::TeamStart> findTeamStarts(View tail, const std::vector<std::string>& names,
                                           const Map& map, uint32_t count) {
     if (!count || count>16) return {};
@@ -115,6 +148,7 @@ Map parseMap(View bytes) {
     r.string();
     r.take(8);
     auto players=r.get<uint32_t>();
+    m.maxPlayers=std::clamp(players,2u,8u);
     r.take(8);
     require(r.get<uint32_t>() == 1 && r.get<uint16_t>() == 0, "Unsupported map preview");
     {
@@ -168,6 +202,7 @@ Map parseMap(View bytes) {
     m.starts=findTeamStarts(objects,names,m,players);
     m.rice=findRice(objects,names,m);
     m.props=findProps(objects,names,m);
+    m.spawns=findSpawns(objects,names,m);
     m.objectNames=std::move(names);
     return m;
 }

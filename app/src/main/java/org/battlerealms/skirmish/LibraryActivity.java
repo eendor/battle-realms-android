@@ -19,7 +19,7 @@ import java.util.concurrent.Executors;
 /** Skirmish setup: game folder, map, both clans, AI profile and HUD settings. */
 public final class LibraryActivity extends Activity {
     static { System.loadLibrary("SDL2"); System.loadLibrary("main"); }
-    private static native String[] mapNames(int fd);
+    private static native String[] mapNames(int fd, long offset, long length);
     private static final int PICK = 7;
     // Enum_ClanType codes for the four playable clans.
     static final String[] CLANS = {"Dragon", "Serpent", "Lotus", "Wolf"};
@@ -111,10 +111,13 @@ public final class LibraryActivity extends Activity {
         play.setOnClickListener(v -> start(false));
         layout.addView(play);
         setContentView(scroll);
-        // Files pushed to the app's own folder (Android/data/<package>/files) need no picker or grant.
-        if (GameFolder.local(this) != null) {
-            if (!getIntent().getBooleanExtra("autostart", false)) { openMenu(GameFolder.LOCAL); return; }
-            loadFolder(GameFolder.LOCAL); return;
+        // Prefer files pushed to the app folder (developer override), then files bundled inside the APK.
+        String autoSource = null;
+        if (GameFolder.local(this) != null) autoSource = GameFolder.LOCAL;
+        else if (GameFolder.bundled(this) != null) autoSource = GameFolder.BUNDLED;
+        if (autoSource != null) {
+            if (!getIntent().getBooleanExtra("autostart", false)) { openMenu(autoSource); return; }
+            loadFolder(autoSource); return;
         }
         String existing = prefs.getString("tree", null);
         // Folder grants saved by the earlier map viewer used the activity preferences.
@@ -174,7 +177,8 @@ public final class LibraryActivity extends Activity {
         io.execute(() -> {
             try {
                 GameFolder game = GameFolder.from(this, which);
-                String[] names = mapNames(game.open("Levels/Levels_Multi.H2O"));
+                long[] ref = game.openRange("Levels/Levels_Multi.H2O");
+                String[] names = mapNames((int) ref[0], ref[1], ref[2]);
                 if (names.length == 0) throw new IllegalStateException("No multiplayer maps found.");
                 Arrays.sort(names, String.CASE_INSENSITIVE_ORDER);
                 List<String> profiles = new ArrayList<>();
@@ -192,8 +196,8 @@ public final class LibraryActivity extends Activity {
                     profile.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, p));
                     profile.setSelection(Math.max(0, profiles.indexOf("shinja")));
                     play.setEnabled(true);
-                    state.setText(names.length + " multiplayer maps, " + p.length + " AI profiles" +
-                                  (selected == null ? " (app folder)" : ""));
+                    String origin = GameFolder.BUNDLED.equals(which) ? " (bundled in APK)" : selected == null ? " (app folder)" : "";
+                    state.setText(names.length + " multiplayer maps, " + p.length + " AI profiles" + origin);
                     // Device gate hook: start immediately with the intent's map and clans.
                     if (getIntent().getBooleanExtra("autostart", false)) {
                         String wanted = getIntent().getStringExtra("map");

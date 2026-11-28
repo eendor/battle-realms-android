@@ -30,10 +30,22 @@ Rules::Rules(File file) {
     music=keyed(book,"Data_Music"); clanSfx=keyed(book,"Data_ClanSFX");
     staticObjects=keyed(book,"Data_StaticObjects"); objects=keyed(book,"Data_Objects");
     teamColors=keyed(book,"Data_TeamColors","TeamColor");
+    auto optionalTable=[&](const std::string& sheet,const std::string& key="Type") {
+        try { return keyed(book,sheet,key); } catch (const std::exception&) { return Rules::Table{}; }
+    };
+    unitInnates=optionalTable("Data_UnitAndInnateAbilities");
+    spells=optionalTable("Data_Spells");
+    magicObjects=optionalTable("Data_MagicObjects");
+    effects=optionalTable("Data_Effects");
+    provinces=optionalTable("Data_Provinces");
+    dialogueResources=optionalTable("Data_DialogueResources");
     for (auto& [id,row] : keyed(book,"Enum_StaticObjectType","Code")) staticObjectCodes[row.text("Description")]=id;
     for (auto& [id,row] : keyed(book,"Enum_ObjectType","Code")) objectCodes[row.text("Description")]=id;
     for (auto& [id,row] : keyed(book,"Enum_BattleGearAcquisitionType","Code")) acquisitionSymbols[id]=row.text("Description");
-    for (auto& [id,row] : keyed(book,"Enum_UnitType","Code")) unitSymbols[id]=row.text("Description");
+    for (auto& [id,row] : keyed(book,"Enum_UnitType","Code")) {
+        unitSymbols[id]=row.text("Description");
+        unitBySymbol[row.text("Description")]=id;
+    }
     auto classes=keyed(book,"Enum_UnitClassType","Code");
     auto role=std::find_if(classes.begin(),classes.end(),[](const auto& row) {
         return row.second.text("Description")=="UNITCLASS_PEASANT";
@@ -49,7 +61,10 @@ Rules::Rules(File file) {
         else if (symbol=="DAMAGECLASS_EXPLOSIVE") armorColumns[id]="AMExplosive";
     }
     auto symbols=keyed(book,"Enum_BuildingType","Code");
-    for (auto& [id,row] : symbols) buildingSymbols[id]=row.text("Description");
+    for (auto& [id,row] : symbols) {
+        buildingSymbols[id]=row.text("Description");
+        buildingBySymbol[row.text("Description")]=id;
+    }
     for (const auto& [id,building] : buildings) {
         int clan=building.integer("Clan");
         const auto& symbol=symbols.at(id).text("Description");

@@ -113,5 +113,23 @@ void Audio::clanEffect(int clan,const std::string& column) {
 void Audio::clanSpeech(int clan,const std::string& column) {
     play(load(speech_,bank_.clanSpeech(clan,column)),1,false,true,false);
 }
+void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const std::string& wavHint) {
+    if (!device_ || archivePath.empty()) return;
+    try {
+        Library lib;
+        lib.archive=std::make_unique<Archive>(open(archivePath));
+        std::string hint=canonical(wavHint), pick;
+        for (const auto& m : lib.archive->list()) {
+            auto c=canonical(m.path);
+            if (!c.ends_with(".wav")) continue;
+            lib.names.emplace(c,m.path);
+            if (pick.empty()) pick=c;
+            if (!hint.empty() && c.find(hint)!=c.npos) { pick=c; break; }
+        }
+        if (!pick.empty()) play(load(lib,pick,false),1.f,false,true,false);
+    } catch (const std::exception& e) {
+        warnings_.push_back("dialogue_audio "+archivePath+" "+e.what());
+    }
+}
 void Audio::pause(bool paused) { if (device_) SDL_PauseAudioDevice(device_,paused ? 1 : 0); }
 }

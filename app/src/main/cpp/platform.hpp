@@ -5,6 +5,7 @@
 #include <jni.h>
 #include <unistd.h>
 #include <array>
+#include <cerrno>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,59 @@ inline File fileFromFd(int fd) {
     return File(f,std::fclose);
 }
 
+struct SubFile {
+    int fd;
+    int64_t base;
+    int64_t length;
+    int64_t pos{0};
+};
+
+inline int subRead(void* cookie, char* buf, int n) {
+    auto* s = static_cast<SubFile*>(cookie);
+    if (n <= 0 || s->pos >= s->length) return 0;
+    int64_t left = s->length - s->pos;
+    size_t want = static_cast<size_t>(std::min<int64_t>(n, left));
+    ssize_t got;
+    do {
+        got = pread64(s->fd, buf, want, static_cast<off64_t>(s->base + s->pos));
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) return -1;
+    s->pos += got;
+    return static_cast<int>(got);
+}
+
+inline fpos64_t subSeek(void* cookie, fpos64_t offset, int whence) {
+    auto* s = static_cast<SubFile*>(cookie);
+    int64_t target = 0;
+    if (whence == SEEK_SET) target = static_cast<int64_t>(offset);
+    else if (whence == SEEK_CUR) target = s->pos + static_cast<int64_t>(offset);
+    else if (whence == SEEK_END) target = s->length + static_cast<int64_t>(offset);
+    else { errno = EINVAL; return -1; }
+    if (target < 0) { errno = EINVAL; return -1; }
+    s->pos = target;
+    return static_cast<fpos64_t>(s->pos);
+}
+
+inline int subClose(void* cookie) {
+    auto* s = static_cast<SubFile*>(cookie);
+    int rc = close(s->fd);
+    delete s;
+    return rc;
+}
+
+inline File fileFromRange(int fd, int64_t offset, int64_t length) {
+    if (length < 0) return fileFromFd(fd);
+    require(fd >= 0 && offset >= 0, "Invalid bundled asset descriptor");
+    auto* s = new SubFile{fd, offset, length, 0};
+    FILE* f = funopen64(s, subRead, nullptr, subSeek, subClose);
+    if (!f) {
+        close(fd);
+        delete s;
+    }
+    require(f, "Could not open bundled asset stream");
+    return File(f, std::fclose);
+}
+
 // JNI bridge to MapActivity.
 class Platform {
 public:
@@ -28,10 +82,14 @@ public:
     ~Platform() { env_->DeleteLocalRef(type_); env_->DeleteLocalRef(activity_); }
     File open(const std::string& path) {
         auto arg=env_->NewStringUTF(path.c_str());
-        int fd=env_->CallIntMethod(activity_,method("openAsset","(Ljava/lang/String;)I"),arg);
+        auto arr=static_cast<jlongArray>(env_->CallObjectMethod(activity_,method("openAssetRange","(Ljava/lang/String;)[J"),arg));
         env_->DeleteLocalRef(arg);
         rethrow();
-        return fileFromFd(fd);
+        require(arr && env_->GetArrayLength(arr)==3,"Asset provider returned invalid descriptor");
+        jlong ref[3]{-1,0,-1};
+        env_->GetLongArrayRegion(arr,0,3,ref);
+        env_->DeleteLocalRef(arr);
+        return fileFromRange(static_cast<int>(ref[0]),static_cast<int64_t>(ref[1]),static_cast<int64_t>(ref[2]));
     }
     std::vector<std::string> list(const std::string& directory) {
         auto arg=env_->NewStringUTF(directory.c_str());

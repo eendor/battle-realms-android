@@ -1,21 +1,31 @@
 # Battle Realms for Android (native ARM64 port)
 
-A clean-room, native `arm64-v8a` Android engine that plays Skirmish using the data files from your own copy of **Battle Realms: Zen Edition**. It does not emulate the Windows game: the terrain, models, animation, simulation, AI, audio and HUD are reimplemented in C++20 on OpenGL ES 3 and SDL2.
+A clean-room, native `arm64-v8a` Android engine for **Battle Realms: Zen Edition** supporting **2–8 player Skirmish**, **Campaign Stories** (Kenji's Journey — Dragon & Serpent paths, Winter of the Wolf, Tutorials), and **LAN Multiplayer**. It does not emulate the Windows game: terrain, models, animation, simulation, AI, networking, audio, and the touch HUD are reimplemented in C++20 on OpenGL ES 3 and SDL2.
 
-> **No game content is included.** This repository contains only original code, tools and documentation. You need a legally owned Battle Realms installation, for example from Steam. The APK reads your files at run time, and nothing from them is bundled, converted into the repository, or uploaded. Battle Realms is a trademark of its respective owners; this project is unaffiliated.
+> **No game content is stored in this repository.** This repository contains only original source code, tools, and documentation. To build from source you need a legally owned Battle Realms installation (e.g. from Steam). Battle Realms is a trademark of its respective owners; this project is unaffiliated.
+
+## Pre-release Build (Testing & Feedback)
+
+Looking to test the latest `v0.5-prerelease` build on an ARM64 Android phone or tablet?
+- **Download APK (Google Drive):** [BattleRealms-debug.apk (`v0.5-prerelease`)](https://drive.google.com/file/d/1zNhE2sGRxV9BQk9jhnwuqktvf2GaNK7x/view?usp=sharing)
+- **Releases:** See [GitHub Releases](https://github.com/eendor/battle-realms-android/releases) for full pre-release notes and feedback checklist.
+
+*(Requires Android 7.0 / API 24+ on `arm64-v8a` with OpenGL ES 3.0+.)*
 
 ## Architecture
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Asset readers | `engine/archive.cpp`, `landscape.cpp`, `models.cpp`, `interface.cpp`, `workbook.cpp` | CRC-checked H2O archives, BRE/SAM maps (terrain grid, starts, rice, placed props, preview), TTS tilesets, LMS meshes, LSK skeletons, LWT weights, LMD descriptors (Serpent nested buildings, Wolf multi-piece buildings, unit head/weapon attachments), UVA atlases, TGA, and `Battle Realms.xlsx` as OOXML |
-| Rules | `engine/rules.cpp`, `catalog.cpp` | Units, buildings, weapons, battle gear, abilities, training paths, starting towns and armies, team colours, all from the workbook |
-| Simulation | `engine/sim.cpp`, `nav.cpp`, `ai.cpp` | Deterministic 20 Hz world: peasants, rice and water, unit alchemy, stamina, Yin/Yang and Zen Masters, combat, fire, fog of war, grid pathfinding, and profile-driven skirmish AI from `AIProfiles/*.ini` |
-| Renderer | `engine/renderer.cpp` | GLES 3 terrain array textures, GPU-skinned units, map props, stencil planar shadows, hemisphere and sun lighting, animated water, MSAA |
-| App | `app/` (Gradle, SDL2, JNI) | Native title and skirmish setup screens and a touch-first HUD drawn from your `Interface.H2O` art. Also mouse and keyboard, Android audio, and asset access by app folder or Storage Access Framework |
-| Tools and tests | `tools/`, `tests/` | Python format inspectors, a workbook exporter, the device gate (`check_android_game.py`), the asset pusher, the model contact-sheet renderer, and native host checks |
+| Asset readers | `engine/archive.cpp`, `landscape.cpp`, `models.cpp`, `interface.cpp`, `workbook.cpp` | CRC-checked H2O archives, BRE/SAM maps (terrain grid, 2–8 player starts, rice, placed props, wild horse spawns, preview), TTS tilesets, LMS meshes, LSK skeletons, LWT weights, LMD descriptors (LOD visibility bitsets, Serpent nested buildings, Wolf multi-piece buildings, unit head/weapon attachments, team-color masks, damaged building textures), UVA atlases, TGA, and `Battle Realms.xlsx` as OOXML |
+| Rules | `engine/rules.cpp`, `catalog.cpp` | Units, buildings, weapons, battle gear (including Serpent Metal Shop, Lotus Crypt/Brothers, Wolf Cairn, all 21 Keep Zen Masters), 72 techniques, spells, magic objects, training paths, starting towns and armies, 8 team colours, all from the workbook |
+| Simulation | `engine/sim.cpp`, `nav.cpp`, `ai.cpp` | Deterministic 20 Hz world (`stateHash()` verified): 2–8 players & teams, peasants, rice/water, wild horses/stables/mounted cavalry, watchtower garrisoning & Tower Power, Town Square WotW upgrades, unit alchemy, stamina, Yin/Yang & Zen Masters, healers, status effects, magic zones, combat, fire, fog of war, grid pathfinding, and team-aware skirmish AI from `AIProfiles/*.ini` |
+| Campaigns | `engine/campaign.cpp`, `campaign.hpp` | `Levels/Levels_Single.H2O` loader, `.lte` goals & subtitles, voiced `Sound/Dialogue/*.H2O` cues, hero survival checks, and Ch. 1A Dragon/Serpent path selection for Kenji's Journey (Dragon & Serpent), Winter of the Wolf, and Tutorials |
+| LAN Multiplayer | `engine/net.cpp`, `net.hpp` | Local Wi-Fi / hotspot multiplayer: UDP broadcast discovery (port `27960`), direct IP join, TCP 2–8 player lobby sync (port `27961`), and deterministic lockstep turns with hash desync checks |
+| Renderer | `engine/renderer.cpp` | GLES 3 terrain array textures, GPU-skinned units with PC `MASK_TEXTURES` multitexture team coloring, damaged building states, map props, stencil planar shadows, 3-point lighting, fire/smoke & magic zone FX, animated water, MSAA |
+| App | `app/` (Gradle, SDL2, JNI) | Native Main Menu (Campaign, 2–8P Skirmish, LAN Lobby, Options), touch-first Battle Realms HUD drawn from `Interface.H2O`, mouse/keyboard support, Android audio + dialogue, and zero-copy asset access via in-APK bundled assets, app folder, or Storage Access Framework |
+| Tools and tests | `tools/`, `tests/` | Python format inspectors, workbook exporter, device gate (`check_android_game.py`), asset pusher, model contact-sheet renderer, and native host checks (`check_models`, `check_skirmish`, `check_rules`, `check_sound`, `check_match`, `check_features`) |
 
-File formats and every proven-versus-provisional rule are documented in `docs/`: `LEVELS.md`, `MODELS.md`, `TERRAIN.md`, `SIMULATION.md`, `CONTROLS.md`, `WORKBOOK.md` and `re/`. The milestone log is `docs/PROGRESS.md`.
+File formats and proven-versus-provisional rules are documented in `docs/`: `LEVELS.md`, `MODELS.md`, `TERRAIN.md`, `SIMULATION.md`, `CONTROLS.md`, `WORKBOOK.md` and `re/`. The milestone log is `docs/PROGRESS.md`.
 
 ## Milestones
 
@@ -25,19 +35,21 @@ File formats and every proven-versus-provisional rule are documented in `docs/`:
 | `v0.2-phase2-viewer` | ARM64 Skirmish map viewer: textured terrain, skinned units, touch camera, SAF asset library |
 | `v0.3-skirmish-playable` | Deterministic simulation, combat, fog of war and AI; live 1v1 Skirmish on Android with the touch HUD, audio and a device gate |
 | `v0.4-hud-and-units` | HUD and native menus from the original Interface art, map props and shadows, Wolf buildings, unit heads and weapons, melee against buildings, and a gate passed on a physical phone |
+| `v0.5-prerelease` | PC-accurate 3D unit rigs, LOD attachments & team-color mask shaders; overhauled HUD, icons & menus; 2–8P Skirmish & teams; wild horses, stables, watchtowers, full Battle Gear, techniques, healers & magic zones; Campaigns (Kenji Dragon/Serpent, Winter of the Wolf, Tutorials); LAN Multiplayer; zero-copy `--bundle` APK packaging |
 
-Measured on a physical phone (Mali-G76, 2400 × 1080, 4× MSAA): median 60 FPS. An unattended AI-vs-AI match runs to victory with audio and every touch check passing.
+Measured on a physical phone (Mali-G76, 2400 × 1080, 4× MSAA): median 60 FPS.
 
 ## Supply your own game files
 
-The app looks for an unmodified Battle Realms installation folder: the one containing `Levels/`, `Models/`, `Terrain/`, `Textures/`, `Interface/`, `Sound/`, `Effects/`, `AIProfiles/` and `Battle Realms.xlsx`. Either:
+The app looks for an unmodified Battle Realms installation folder containing `Levels/`, `Models/`, `Terrain/`, `Textures/`, `Interface/`, `Sound/`, `Effects/`, `AIProfiles/`, and `Battle Realms.xlsx`. Three ways to provide them:
 
-1. **Copy it to the app's folder with adb.** This needs no picker. Only missing files are pushed, and it can be rerun:
+1. **Copy to the app's folder with adb** (no picker needed; only missing files are pushed):
    ```sh
    python tools/push_assets.py -s <device-serial>
    ```
-   Files go to `/sdcard/Android/data/org.battlerealms.skirmish/files/`. The script expects this repository to sit inside the game folder, as `<game>/android_port`.
-2. **Or choose the folder on the device.** If the app folder is empty, the launcher asks for the game folder through the Storage Access Framework and remembers the grant.
+   Files go to `/sdcard/Android/data/org.battlerealms.skirmish/files/`.
+2. **Choose the folder on the device.** If neither local nor bundled assets are present, the launcher opens Android's Storage Access Framework picker and remembers the grant.
+3. **Optional local self-contained APK build (`--bundle`).** Stages your local installation uncompressed inside `build/bundled-assets/game/` (gitignored) and packages it into the APK for zero-copy streaming with no external folder setup.
 
 ## Build and install
 
@@ -48,7 +60,8 @@ Requirements:
 * Ninja and a host C++20 compiler (MinGW-w64 or Clang) for the host checks.
 
 ```sh
-python tools/build_android.py            # fetches SDL2 2.32.10 (checksum-verified) and runs Gradle
+python tools/build_android.py              # lean source-only APK (fetches checksum-verified SDL2 2.32.10)
+python tools/build_android.py --bundle     # optional local APK with your game files bundled uncompressed
 adb -s <device-serial> install --no-streaming -r app/build/outputs/apk/debug/BattleRealms-debug.apk
 ```
 
@@ -57,15 +70,16 @@ The APK targets `arm64-v8a` with minimum SDK 24 and target SDK 35.
 ### Checks against your installation
 
 ```sh
-cmake -S engine -B build/host -G Ninja && ninja -C build/host check_models check_skirmish check_rules check_sound check_match model_audit
-build/host/check_models <game>                 # every model, prop, Wolf building and HUD record
+cmake -S engine -B build/host -G Ninja && ninja -C build/host check_models check_skirmish check_rules check_sound check_match check_features model_audit
+build/host/check_models <game>                 # every model, prop, Wolf building and HUD record (0 warnings)
 build/host/check_skirmish <game> --verify-multiplayer
 build/host/check_match <game> scenario         # economy, alchemy, gear, Zen Master, victory
 build/host/check_match <game> melee            # a Swordsman destroys an enemy building
 build/host/check_match <game> crash 12         # invalid coordinates and 12 AI matches
+build/host/check_features <game>               # 4P multiplayer, horses, gear, 72 techniques, campaigns, TCP LAN lockstep
 python -m unittest discover -s tests
 python tools/check_android_game.py -s <device-serial>   # menus, touch HUD, match to victory, FPS, audio
 python tools/model_audit.py                    # contact sheets into the ignored generated/
 ```
 
-Screenshots, contact sheets and logs go to the ignored `generated/` folder and are never committed.
+Screenshots, contact sheets, build caches, bundled assets, and logs go to gitignored directories (`generated/`, `build/`, `.cache/`) and are never committed.

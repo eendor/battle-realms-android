@@ -54,9 +54,34 @@ Catalog Catalog::build(const Rules& rules) {
         a.invulnerable=whole(r,"Invulnerability",0); a.immobile=whole(r,"DisableMobility",0);
         a.affectEnemies=whole(r,"AffectEnemyItems",0); a.affectAllies=whole(r,"AffectAlliedItems",0);
         a.affectUnits=whole(r,"AffectUnits",0); a.affectBuildings=whole(r,"AffectBuildings",0);
-        a.charges=whole(r,"LimitedCharges",0); a.setWeapon=whole(r,"SetWeapon",-1); a.createMagic=whole(r,"CreateMagicAtTarget",-1);
+        a.charges=whole(r,"LimitedCharges",0); a.setWeapon=whole(r,"SetWeapon",-1);
+        a.createMagic=whole(r,"CreateMagicAtTarget",-1); a.magicObject=whole(r,"MagicObject",-1);
         a.range=float(num(r,"Range")); a.staminaMin=float(num(r,"MinStaminaRequired")); a.staminaCost=float(num(r,"StaminaCost"));
         a.staminaDrain=float(num(r,"StaminaDrainRate"));
+        a.duration=float(num(r,"DurationOfEffect",0));
+        a.moveMult=float(num(r,"MoveTimeScaleMultiplier",1));
+        if (a.moveMult<=0) a.moveMult=1;
+        a.attackMult=float(num(r,"AttackTimeScaleMultiplier",1));
+        if (a.attackMult<=0) a.attackMult=1;
+        a.damageMult=float(num(r,"DamageMultiplier",1));
+        if (a.damageMult<=0) a.damageMult=1;
+        a.losMult=float(num(r,"LOSMultiplier",1));
+        if (a.losMult<=0) a.losMult=1;
+        static constexpr const char* armApply[]={"ApplyBluntArmorMultiplier","ApplyCuttingArmorMultiplier","ApplyExplosiveArmorMultiplier",
+            "ApplyFireArmorMultiplier","ApplyMagicalArmorMultiplier","ApplyPiercingArmorMultiplier"};
+        static constexpr const char* armVal[]={"BluntArmorMultiplier","CuttingArmorMultiplier","ExplosiveArmorMultiplier",
+            "FireArmorMultiplier","MagicalArmorMultiplier","PiercingArmorMultiplier"};
+        for (int k=0;k<6;++k) if (whole(r,armApply[k],0)) a.armorDelta[k]=float(num(r,armVal[k],0));
+        a.disableOrders=whole(r,"DisableOrderProcessing",0)!=0;
+        a.disableAttack=whole(r,"DisableAttackCapable",0)!=0;
+        a.conceal=whole(r,"Concealment",0)!=0;
+        a.revealStealth=whole(r,"RevealConcealedEnemiesInLOS",0)!=0 || whole(r,"RevealAllConcealedEnemies",0)!=0;
+        a.killSelf=whole(r,"KillSelf",0)!=0;
+        a.dot=whole(r,"ApplyDamageOverTime",0)!=0;
+        if (whole(r,"CreateUnit",0)) { a.createUnit=whole(r,"CreatedUnitType",-1); a.maxCreated=std::max(1,whole(r,"MaxCreatedUnits",1)); }
+        if (whole(r,"AddStamina",0)) a.staminaAdd=float(num(r,"StaminaPercentageToAdd",0));
+        a.yinyangCost=float(num(r,"YinCost",0)+num(r,"YangCost",0));
+        a.riceCost=whole(r,"RiceCost",0); a.waterCost=whole(r,"WaterCost",0);
         if (whole(r,"AddHealth",0)) { a.healthPercent=float(num(r,"HealthPercentageToAdd")); a.healOverTime=whole(r,"HealthAddedOverTime",0); }
         static constexpr std::pair<const char*,const char*> direct[]={
             {"ApplyBluntDamage","BluntDamage"},{"ApplyCuttingDamage","CuttingDamage"},{"ApplyExplosiveDamage","ExplosiveDamage"},
@@ -66,11 +91,17 @@ Catalog Catalog::build(const Rules& rules) {
     }
     std::map<std::string,int> buildingBySquash;
     for (const auto& [id,sym] : rules.buildingSymbols) buildingBySquash[squash(sym)]=id;
+    auto findBuilding=[&](const std::string& sym) -> int {
+        auto it=buildingBySquash.find(squash(sym));
+        return it!=buildingBySquash.end() ? it->second : -1;
+    };
     for (const auto& [id,r] : rules.gear) {
         GearKind g; g.type=id; g.ability=whole(r,"AbilityType"); g.rice=whole(r,"RiceCost",0); g.water=whole(r,"WaterCost",0);
         g.seconds=float(num(r,"Time",5)); g.name=r.contains("ButtonUVA") ? r.text("ButtonUVA") : "";
         auto acq=whole(r,"AcquisitionType");
-        if (rules.acquisitionSymbols.contains(acq)) {
+        if (acq<0) {
+            g.innate=true;
+        } else if (rules.acquisitionSymbols.contains(acq)) {
             // BATTLE_GEAR_ACQUIRE_DRAGON_FIREWORKS_FACTORY -> BUILDING_D_FIREWORKSFACTORY
             auto sym=rules.acquisitionSymbols.at(acq);
             const std::string prefix="BATTLE_GEAR_ACQUIRE_";
@@ -81,8 +112,15 @@ Catalog Catalog::build(const Rules& rules) {
                 auto what=under==rest.npos ? "" : rest.substr(under+1);
                 if (what.starts_with("THIRDTRAIN_")) what=what.substr(11);
                 char letter=clan=="DRAGON"?'D':clan=="LOTUS"?'L':clan=="SERPENT"?'S':clan=="WOLF"?'W':'?';
-                auto it=buildingBySquash.find(squash(std::string("BUILDING_")+letter+"_"+what));
-                if (it!=buildingBySquash.end()) g.building=it->second;
+                int bld=findBuilding(std::string("BUILDING_")+letter+"_"+what);
+                // Fix workbook acquisition symbol mismatches & non-building clan rules:
+                if (bld<0 && sym=="BATTLE_GEAR_ACQUIRE_SERPENT_METAL_WORKS") bld=findBuilding("BUILDING_S_METALSHOP");
+                else if (bld<0 && (what.starts_with("BROTHER") || what=="EAT_PEASANT")) {
+                    bld=findBuilding("BUILDING_L_BROTHERSCRYPT");
+                    if (what=="EAT_PEASANT") g.eatPeasant=true;
+                } else if (bld<0 && sym=="BATTLE_GEAR_ACQUIRE_LOTUS_THIRDTRAIN") bld=findBuilding("BUILDING_L_TRAININGYARD");
+                else if (bld<0 && sym=="BATTLE_GEAR_ACQUIRE_WOLF_DRUIDESS_BLESSING") bld=findBuilding("BUILDING_W_CAIRN");
+                g.building=bld;
             }
         }
         c.gear[id]=g;
@@ -100,15 +138,48 @@ Catalog Catalog::build(const Rules& rules) {
         b.unique=whole(r,"CanOnlyHaveOne",0);
         b.hut=b.symbol.ends_with("_PEASANTHUT"); b.keep=b.symbol.ends_with("_KEEP");
         b.well=b.symbol.ends_with("_WELL"); b.riceField=b.symbol.ends_with("_RICEFIELD");
-        b.dropOff=b.hut || b.symbol.ends_with("_TOWNSQUARE");
+        b.stables=b.symbol.ends_with("_STABLES"); b.watchtower=b.symbol.ends_with("_WATCHTOWER");
+        b.wolvesDen=b.symbol.ends_with("_WOLVESDEN"); b.townSquare=b.symbol.ends_with("_TOWNSQUARE");
+        b.dropOff=b.hut || b.townSquare;
+        b.upgradeTo=whole(r,"UpgradeToType",-1);
+        b.upgradeRice=whole(r,"UpgradeRiceCost",0); b.upgradeWater=whole(r,"UpgradeWaterCost",0);
+        b.dockUnit=whole(r,"UnitToDock",-1); b.dockCount=whole(r,"DockingUnitCount",0);
+        b.dockAbility=whole(r,"DockedAbility",-1); b.dockSpawn=whole(r,"DockingUnitToSpawn",-1);
+        b.dockTime=float(num(r,"DockingTrainingTime",25));
         if (rules.training.contains(id)) b.slots=rules.training.at(id);
         if (rules.prerequisites.contains(id)) b.prerequisites=rules.prerequisites.at(id);
         b.aiPriority=whole(r,"AIBuildingPriority",99); b.aiMax=whole(r,"AIMaxDefault",1);
         b.aiClass=whole(r,"AIBuildingClass",-1); b.aiFirstPass=whole(r,"AIMustHaveFirstPass",0);
         c.buildings[id]=b;
     }
+    // Techniques from Data_Techniques (attached to their clan's research buildings via AssociatedBuilding)
+    for (const auto& [id,r] : rules.techniques) {
+        int bld=whole(r,"AssociatedBuilding",-1);
+        if (bld<0 || !c.buildings.contains(bld)) continue;
+        TechniqueKind tk; tk.type=id; tk.building=bld; tk.clan=c.buildings.at(bld).clan;
+        tk.rice=0; tk.water=0; tk.yinyang=std::max(0,whole(r,"Cost",1));
+        tk.seconds=std::max(3.f,float(num(r,"Time",20)));
+        if (r.contains("Portrait")) tk.icon=r.text("Portrait");
+        // Derive clean display name from Portrait UVA (e.g. "Dragon\Dragon_Button_Arrow_Craftsmanship.UVA" -> "Arrow Craftsmanship").
+        std::string nm=tk.icon;
+        if (auto sl=nm.find_last_of("/\\"); sl!=nm.npos) nm=nm.substr(sl+1);
+        if (auto dt=nm.rfind('.'); dt!=nm.npos) nm.resize(dt);
+        if (auto bp=nm.find("_Button_"); bp!=nm.npos) nm=nm.substr(bp+8);
+        for (char& ch : nm) if (ch=='_') ch=' ';
+        tk.name=nm.empty() ? ("Technique "+std::to_string(id)) : nm;
+        auto low=canonical(tk.name);
+        if (low.find("armor")!=low.npos || low.find("steel")!=low.npos || low.find("hide")!=low.npos || low.find("shield")!=low.npos || low.find("carapace")!=low.npos) tk.armorBonus=0.08f;
+        else if (low.find("stamina")!=low.npos || low.find("sprint")!=low.npos || low.find("boot")!=low.npos || low.find("wind")!=low.npos || low.find("horse")!=low.npos || low.find("animal")!=low.npos) { tk.speedBonus=0.10f; tk.staminaBonus=0.15f; }
+        else if (low.find("health")!=low.npos || low.find("life")!=low.npos || low.find("herb")!=low.npos || low.find("blood")!=low.npos || low.find("blessing")!=low.npos) tk.hpBonus=0.10f;
+        else tk.damageBonus=0.10f;
+        c.techniques[id]=tk;
+        c.buildings[bld].techniques.push_back(id);
+    }
     std::set<int> heroes;
     for (const auto& [id,b] : c.buildings) if (b.keep) for (auto& s : b.slots) if (s.input<0) heroes.insert(s.output);
+    c.horseWildType=rules.unitCode("UNIT_U_WILDHORSE");
+    c.horseTrainedType=rules.unitCode("UNIT_U_TRAINEDHORSE");
+    c.wolfType=rules.unitCode("UNIT_U_WOLF");
     // Units
     for (const auto& [id,r] : rules.units) {
         UnitKind u; u.type=id; u.clan=whole(r,"Clan"); u.cls=whole(r,"UnitClass"); u.model=whole(r,"ModelType");
@@ -128,8 +199,22 @@ Catalog Catalog::build(const Rules& rules) {
         u.deathYY=whole(r,"DeathYinYangAwarded",0);
         u.attacks=whole(r,"AttackCapable",1)!=0 && (u.melee.valid() || u.missile.valid());
         u.peasant=u.cls==rules.peasantClass; u.hero=heroes.contains(id);
+        u.mountType=whole(r,"Mount",-1);
+        u.canEnterWatchtower=whole(r,"CanEnterWatchtower",0)!=0;
+        u.spooksHorses=whole(r,"SpooksHorses",0)!=0;
+        u.numOwnedWolves=whole(r,"NumOwnedWolves",0);
+        u.defaultGear=whole(r,"DefaultBattleGear",-1);
+        auto addGear=[&](int g) {
+            if (g>=0 && c.gear.contains(g) && std::find(u.gear.begin(),u.gear.end(),g)==u.gear.end()) u.gear.push_back(g);
+        };
+        addGear(u.defaultGear);
+        for (int k=1;k<=3;++k) addGear(whole(r,("BattleGear"+std::to_string(k)).c_str(),-1));
+        for (const auto& [gid,g] : rules.unitGear) if (whole(g,"UnitType")==id) addGear(whole(g,"BattleGearType",-1));
+        for (const auto& [iid,ir] : rules.unitInnates) if (whole(ir,"UnitType")==id && whole(ir,"AbilityType",-1)>=0) u.innates.push_back(whole(ir,"AbilityType",-1));
+        // Healers: Geisha, Fan Geisha, Channeler, Druidess (or units with a healing spell/innate).
+        auto sym=rules.unitSymbols.contains(id) ? rules.unitSymbols.at(id) : "";
+        u.healer=(sym.find("GEISHA")!=sym.npos || sym.find("CHANNELER")!=sym.npos || sym.find("DRUIDESS")!=sym.npos);
         for (int k=0;k<3;++k) u.needs[k]=whole(r,("BuildingRequired"+std::to_string(k+1)).c_str());
-        for (const auto& [gid,g] : rules.unitGear) if (whole(g,"UnitType")==id && whole(g,"BattleGearType")>=0) u.gear.push_back(whole(g,"BattleGearType"));
         c.units[id]=u;
     }
     return c;
@@ -150,14 +235,26 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
     };
     std::set<int> summonable;
     for (auto& [id,b] : buildings) if (b.keep && clans.contains(b.clan)) for (auto& s : b.slots) if (s.input<0) summonable.insert(s.output);
+    if (horseWildType>=0) summonable.insert(horseWildType);
+    if (horseTrainedType>=0) summonable.insert(horseTrainedType);
+    if (wolfType>=0) summonable.insert(wolfType);
     for (auto& [id,u] : units) {
         if (!clans.contains(u.clan) && !summonable.contains(id)) continue;
-        auto* m=model(u.descriptor,u.name);
+        auto* m=const_cast<Model*>(model(u.descriptor,u.name));
         if (!m || m->vertices.empty()) continue;
+        // Load PC Battle Realms team-color mask TGA from TEXTURE/MASK_TEXTURES/ (Data_Units).
+        if (!m->mask.w && rules->units.contains(id)) {
+            const auto& r=rules->units.at(id);
+            std::string maskHi=r.contains("MaskTextureName_HighLOD") ? r.text("MaskTextureName_HighLOD") : "";
+            std::string maskLo=r.contains("MaskTextureName") ? r.text("MaskTextureName") : "";
+            if (m->isHighLod && !maskHi.empty()) m->mask=library.loadMask(maskHi);
+            if (!m->mask.w && !maskLo.empty()) m->mask=library.loadMask(maskLo);
+            if (!m->mask.w && !maskHi.empty()) m->mask=library.loadMask(maskHi);
+        }
         if (m->rig && m->rig->walkSpeed>0) {
             u.walk=m->rig->walkSpeed;
             u.run=m->rig->runSpeed>0 ? m->rig->runSpeed : u.walk*1.8f;
-        } else warnings.push_back("unit_speed_fallback unit="+u.name);
+        } else if (id!=horseWildType && id!=horseTrainedType && id!=wolfType) warnings.push_back("unit_speed_fallback unit="+u.name);
         float span=std::max(m->hi.x-m->lo.x,m->hi.y-m->lo.y);
         u.radius=std::clamp(span*.3f,.35f,1.6f);
         modelOf[id]=canonical(u.descriptor);
@@ -165,9 +262,13 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
     for (auto& [id,b] : buildings) {
         // Rice fields have no mesh: the game draws the crop from the Rice.UVA material.
         if (!clans.contains(b.clan) || b.riceField) continue;
-        auto* m=model(b.descriptor,b.name);
+        auto* m=const_cast<Model*>(model(b.descriptor,b.name));
         if (!m || m->vertices.empty()) continue;
-        // Footprint from the static building mesh, slightly inset so lanes stay open.
+        if (!m->mask.w && rules->buildings.contains(id)) {
+            const auto& r=rules->buildings.at(id);
+            if (r.contains("TeamTextureMaskNormal")) m->mask=library.loadMask(r.text("TeamTextureMaskNormal"));
+            if (r.contains("TeamTextureMaskDamaged")) m->damagedMask=library.loadMask(r.text("TeamTextureMaskDamaged"));
+        }
         Vec2 inset{(m->hi.x-m->lo.x)*.06f,(m->hi.y-m->lo.y)*.06f};
         b.lo={m->lo.x+inset.x,m->lo.y+inset.y}; b.hi={m->hi.x-inset.x,m->hi.y-inset.y};
         buildingModelOf[id]=canonical(b.descriptor);

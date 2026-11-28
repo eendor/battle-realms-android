@@ -28,9 +28,20 @@ struct Weapon {
 struct Ability {
     int type{-1}, usage{0};
     bool toggle{}, autoOff{}, invulnerable{}, immobile{}, affectEnemies{}, affectAllies{}, affectUnits{}, affectBuildings{};
-    int charges{}, setWeapon{-1}, createMagic{-1};
+    int charges{}, setWeapon{-1}, createMagic{-1}, magicObject{-1};
     float range{}, staminaMin{}, staminaCost{}, staminaDrain{}, healthPercent{}, damage{}, damageClassIndex{-1};
     bool healOverTime{};
+    // Expanded workbook ability fields: timed buffs/debuffs, stat multipliers, crowd control, unit spawns, costs.
+    float duration{0}, moveMult{1}, attackMult{1}, damageMult{1}, losMult{1}, staminaAdd{0}, yinyangCost{0};
+    std::array<float,6> armorDelta{};
+    bool disableOrders{}, disableAttack{}, conceal{}, revealStealth{}, killSelf{}, dot{};
+    int createUnit{-1}, maxCreated{0}, riceCost{0}, waterCost{0};
+};
+struct TechniqueKind {
+    int type{-1}, clan{-1}, building{-1}, rice{}, water{}, yinyang{};
+    float seconds{12};
+    std::string name, icon;
+    float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
 };
 struct UnitKind {
     int type{-1}, clan{-1}, cls{-1}, model{-1};
@@ -41,8 +52,10 @@ struct UnitKind {
     std::array<float,6> armor{1,1,1,1,1,1};  // Enum_DamageClassType order
     Weapon melee, missile;
     int rice{}, water{}, yinyang{}, deathYY{};
-    bool attacks{true}, peasant{}, hero{};
-    std::vector<int> gear;  // battle gear types this unit can use
+    bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{};
+    int mountType{-1}, defaultGear{-1}, numOwnedWolves{0};
+    std::vector<int> gear;     // battle gear types this unit can use (including DefaultBattleGear)
+    std::vector<int> innates;  // innate ability types from Data_UnitAndInnateAbilities
     std::array<int,3> needs{-1,-1,-1};
 };
 struct BuildingKind {
@@ -53,19 +66,31 @@ struct BuildingKind {
     std::array<float,6> armor{1,1,1,1,1,1};
     Vec2 lo{-3,-3}, hi{3,3};
     int rice{}, water{};
-    bool hut{}, keep{}, well{}, riceField{}, dropOff{}, unique{};
+    bool hut{}, keep{}, well{}, riceField{}, dropOff{}, unique{}, stables{}, watchtower{}, wolvesDen{}, townSquare{};
+    int upgradeTo{-1}, upgradeRice{0}, upgradeWater{0};
+    int dockUnit{-1}, dockCount{0}, dockAbility{-1}, dockSpawn{-1};
+    float dockTime{25};
     std::vector<Training> slots;
     std::vector<int> prerequisites;
+    std::vector<int> techniques;
     int aiPriority{99}, aiMax{1}, aiClass{-1};
     bool aiFirstPass{};
 };
-struct GearKind { int type{-1}, ability{-1}, building{-1}, rice{}, water{}; float seconds{5}; std::string name; };
+struct GearKind {
+    int type{-1}, ability{-1}, building{-1}, rice{}, water{};
+    float seconds{5};
+    std::string name;
+    bool innate{};       // hero/default gear automatically unlocked
+    bool eatPeasant{};   // Lotus corrupted gear acquired by consuming a peasant or Crypt
+};
 
 struct Catalog {
     std::map<int,UnitKind> units;
     std::map<int,BuildingKind> buildings;
     std::map<int,GearKind> gear;
     std::map<int,Ability> abilities;
+    std::map<int,TechniqueKind> techniques;
+    int horseWildType{-1}, horseTrainedType{-1}, wolfType{-1};
     const Rules* rules{};
     std::vector<std::string> warnings;
     std::map<int,std::string> modelOf, buildingModelOf;  // unit/building type -> model cache key
@@ -78,9 +103,28 @@ struct Catalog {
 };
 
 enum class Kind : uint8_t { Unit, Building };
-enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish };
+enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal };
 enum class Resource : uint8_t { None, Rice, Water };
 enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
+
+struct StatusEffect {
+    int ability{-1};
+    float left{0};
+    float moveMult{1}, attackMult{1}, damageMult{1}, losMult{1};
+    std::array<float,6> armorDelta{};
+    bool stunned{}, disarmed{}, concealed{}, invulnerable{};
+    float dotDps{0};
+    int sourcePlayer{-1};
+};
+
+struct MagicZone {
+    int owner{-1}, magicType{-1}, ability{-1};
+    Vec2 pos{};
+    float radius{3.5f}, left{8.f}, tickAccum{0};
+    float dps{0};
+    int damageClass{4};
+    bool reveals{}, slows{}, burns{};
+};
 
 struct Entity {
     int id{-1}, owner{-1}, type{-1};
@@ -93,7 +137,10 @@ struct Entity {
     Stance stance{Stance::Default};
     Resource job{Resource::None};
     int target{-1}, node{-1}, buildType{-1};
-    bool run{}, force{}, exhausted{};
+    bool run{}, force{}, exhausted{}, mounted{}, invincible{};
+    float horseHp{0};
+    int garrisonedIn{-1};     // Watchtower entity id when garrisoned
+    int masterUnit{-1};       // owner unit id for summoned wolves
     float stamina{}, cooldown{}, work{}, lastHit{-100}, animTime{};
     Anim anim{Anim::Idle};
     int carryRice{}, carryWater{};  // milli-units, compared against 1000 * clan capacity
@@ -101,36 +148,45 @@ struct Entity {
     size_t step{};
     int repath{}, stuck{};
     int ability{-1}; bool abilityOn{}; int charges{};
+    std::vector<int> gearAbilities; // all usable ability IDs for this unit
+    std::vector<StatusEffect> effects;
     int ignore{-1}; float ignoreUntil{};  // target found unreachable
     std::set<int> attackers;
     // Buildings
-    float progress{1}, fire{}, trainLeft{};
+    float progress{1}, fire{}, trainLeft{}, towerCharge{1.f};
     bool complete{true};
     std::deque<int> queue;     // units waiting inside
+    std::vector<int> garrison; // units garrisoned in Watchtower or docked in Monument/Tower/Throne
+    int storedHorses{0};       // horses stabled in a Stables
     int training{-1}, trainSlot{-1};
     std::deque<int> produce;   // keep summons waiting for a slot
     int gearResearch{-1}; float gearLeft{};
+    int techResearch{-1}; float techLeft{};
     Vec2 rally{};
 };
 struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; };  // bit per player
 struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; float mult; };
 
 struct Player {
-    int id{}, clan{}, team{};
+    int id{}, clan{}, team{}, colorIndex{};
     std::string name;
     float rice{}, water{};
     int points{}; float score{};
     int spawnLeft{};  // milliseconds until the next peasant
     bool alive{true}, ai{};
     Vec2 start{};
-    std::set<int> gear;  // purchased battle gear
+    std::set<int> gear;        // purchased battle gear
+    std::set<int> techniques;  // researched techniques
+    float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat } type; int player; int entity; Vec2 pos; int value{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade } type; int player; int entity; Vec2 pos; int value{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
-                ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish } type{Move};
+                ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish,
+                TameHorse, MountHorse, Dismount, Garrison, Ungarrison, TowerPower,
+                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility } type{Move};
     int player{};
     std::vector<int> units;
     Vec2 point{};
@@ -138,11 +194,22 @@ struct Command {
     bool force{}, flag{};
 };
 
+struct PlayerSlot {
+    int clan{0};
+    bool ai{true};
+    int team{-1};   // -1 => unique FFA team
+    int color{-1};  // -1 => default distinct color index
+    std::string name;
+};
+
 struct MatchSetup {
-    std::vector<std::pair<int,bool>> players;  // clan, ai
+    std::vector<std::pair<int,bool>> players;  // legacy 1v1/simple list: clan, ai
+    std::vector<PlayerSlot> slots;             // full 2-8 player configuration (takes precedence if non-empty)
     int town{1}, army{2};                      // Enum_StartingTownType / ArmyType size offset (0 large .. 2 small)
     int cap{-1};                               // population cap, defaults to the clan NormalUnitCap
     uint32_t seed{1};
+    bool fogOfWar{true};
+    bool spawnWildlife{true};
 };
 
 class World {
@@ -160,11 +227,16 @@ public:
     const std::vector<Player>& players() const { return players_; }
     const std::vector<RiceNode>& rice() const { return rice_; }
     const std::vector<Projectile>& projectiles() const { return shots_; }
+    const std::vector<MagicZone>& zones() const { return zones_; }
     std::vector<Event> events;  // cleared by the caller
     uint64_t tick() const { return tick_; }
     float seconds() const { return tick_*Dt; }
     int winner() const { return winner_; }
+    int winningTeam() const { return winningTeam_; }
+    bool isWinner(int player) const { return finished_ && player>=0 && size_t(player)<players_.size() && players_[player].team==winningTeam_; }
     bool over() const { return winner_>=-1 && finished_; }
+    bool fogEnabled() const { return fogEnabled_; }
+    uint64_t stateHash() const;
     Entity* get(int id) { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
     const Entity* get(int id) const { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
     int population(int player) const;
@@ -182,16 +254,18 @@ public:
     Ground ground(Vec2 p) const;
     float radius(const Entity& e) const;
     Vec2 edgeTowards(const Entity& building,Vec2 from) const;
-    bool isEnemy(int a,int b) const { return a!=b && a>=0 && b>=0 && players_[a].team!=players_[b].team; }
+    bool isEnemy(int a,int b) const { return a!=b && a>=0 && b>=0 && size_t(a)<players_.size() && size_t(b)<players_.size() && players_[a].team!=players_[b].team; }
     int spawnUnit(int player,int type,Vec2 at);
     int placeBuilding(int player,int type,Vec2 at,bool complete);
     bool gearReady(const Entity& u) const;
+    bool abilityReady(const Entity& u,int abilityId) const;
     int fogWidth() const { return fogW_; }
     int fogHeight() const { return fogH_; }
     const std::vector<uint8_t>& fog(int player) const { return fog_[player]; }  // 0 unknown 1 explored 2 visible
     uint32_t random();
     float multiplier(const Entity& attacker,const Entity& target,const Weapon& w) const;
     void destroy(int id) { if (auto* e=get(id)) killed(*e,-1); }  // scenario setup and scripted removal
+    void finishCampaign(int winningTeam) { finished_=true; winningTeam_=winningTeam; winner_=winningTeam; }
     int repairs() const { return repairs_; }  // non-finite unit positions repaired by sanitize()
 private:
     const Catalog& cat_;
@@ -201,18 +275,23 @@ private:
     std::vector<Player> players_;
     std::vector<RiceNode> rice_;
     std::vector<Projectile> shots_;
+    std::vector<MagicZone> zones_;
     std::vector<Ground> ground_;
     std::vector<std::vector<uint8_t>> fog_;
     int fogW_{}, fogH_{};
     uint64_t tick_{};
     uint32_t rng_;
     int cap_{};
-    int winner_{-2};
+    int winner_{-2}, winningTeam_{-2};
     bool finished_{};
+    bool fogEnabled_{true};
     int repairs_{};
     void stepBody();
     void sanitize();
     void think(Entity& u);
+    void thinkWildlife(Entity& u);
+    void updateZones();
+    void updateEffects(Entity& u);
     void moveUnit(Entity& u,float speed);
     bool travel(Entity& u,Vec2 to,float reach);
     void setPath(Entity& u,Vec2 to);
@@ -235,6 +314,8 @@ private:
     void block(const Entity& b,bool on);
     float speedOf(const Entity& u) const;
     void applyAbility(Entity& u,const Ability& a,Vec2 at,int target);
+    void applyEffectTo(Entity& target,const Ability& effectAbility,int sourcePlayer);
+    void initUnitAbilities(Entity& u);
     Weapon swapped_;
 };
 

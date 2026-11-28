@@ -1,6 +1,9 @@
 #pragma once
-// Native title and Skirmish setup screens, drawn with the installed Interface.H2O menu art.
+// Native Title, Campaign Stories, 2-8 Player Skirmish Setup, LAN Multiplayer Lobby, and Options screens,
+// drawn with the installed Interface.H2O menu art.
+#include "campaign.hpp"
 #include "chrome.hpp"
+#include "net.hpp"
 #include "platform.hpp"
 #include "scene.hpp"
 #include <map>
@@ -8,21 +11,30 @@
 
 namespace br {
 struct MenuChoice {
+    enum class Mode : uint8_t { Skirmish, Campaign, Lan } mode{Mode::Skirmish};
     std::string map{"[ZE] Crescent Island.bre"}, profile{"shinja"};
-    int clan{0}, enemy{3}, hud{100};
-    bool left{}, twist{};
+    int clan{0}, enemy{3}, hud{100}, town{1}, army{2}, speed{1};
+    bool left{}, twist{}, fogOfWar{true};
+    // Full 2-8 player skirmish / LAN configuration
+    std::vector<sim::PlayerSlot> slots;
+    int localPlayer{0};
+    // Campaign mission selection
+    CampaignId campaign{CampaignId::KenjiDragon};
+    std::string missionId{"dragon_1a"};
+    // Active LAN multiplayer session (non-null when launching a LAN game)
+    std::shared_ptr<net::LanSession> lan;
 };
 
 class Menu {
 public:
     Menu(SDL_Window* window,Platform& os);
     ~Menu();
-    // Shows the title (or the setup screen directly) until the player starts a battle (true) or quits (false).
+    // Shows the menus until the player starts a battle (true) or quits (false).
     bool run(MenuChoice& choice,bool atSetup);
-    // One frame of the loading card, shown while the match builds.
-    void loading(const std::string& map,const std::string& detail);
+    // One frame of the loading card with Battle Realms' authentic progress bar.
+    void loading(const std::string& map,const std::string& detail,float progress=0.5f);
 private:
-    enum class Screen { Title, Setup };
+    enum class Screen { Title, Setup, Campaign, Lan, LanLobby, Options };
     struct Hit { std::string id; float x,y,w,h; bool contains(float px,float py) const { return px>=x && px<=x+w && py>=y && py<=y+h; } };
     SDL_Window* window_;
     Platform& os_;
@@ -33,20 +45,33 @@ private:
     std::unique_ptr<Skin> skin_;
     Chrome chrome_;
     std::array<Sprite,4> crests_;
-    std::unique_ptr<Archive> levels_;
+    std::unique_ptr<Archive> levels_, singleLevels_;
     std::vector<std::string> maps_, profiles_;
     std::map<std::string,Sprite> previews_;
     std::map<std::string,int> players_;
     Screen screen_{Screen::Title};
     std::vector<Hit> hits_;
     std::string pressed_, signature_;
-    float scroll_{}, clock_{};
+    float scroll_{}, clock_{}, lastBroadcast_{};
     bool dragging_{};
     float dragStart_{}, scrollStart_{};
+    // Skirmish 2-8P slot editor & LAN state
+    int playerCount_{2};
+    std::vector<sim::PlayerSlot> skirmishSlots_;
+    net::LanDiscovery discovery_;
+    std::shared_ptr<net::LanSession> lan_;
+    std::string directIp_{"192.168.1."};
+    std::string lanStatus_;
+
     float u() const { return 48.f*density_; }
-    Sprite preview(const std::string& map);
+    Sprite preview(const std::string& map,bool singlePlayer=false);
+    void ensureSlots(const MenuChoice& c);
     void drawTitle();
     void drawSetup(const MenuChoice& c);
+    void drawCampaign(const MenuChoice& c);
+    void drawLan(const MenuChoice& c);
+    void drawLanLobby(const MenuChoice& c);
+    void drawOptions(const MenuChoice& c);
     bool tap(const std::string& id,MenuChoice& c,bool& start,bool& quit);
     void logLayout();
 };

@@ -20,6 +20,7 @@ public:
     void impact(int weaponType,bool building,float volume);
     void clanEffect(int clan,const std::string& column);
     void clanSpeech(int clan,const std::string& column);
+    void dialogue(const OpenAsset& open,const std::string& archivePath,const std::string& wavHint);
     void pause(bool paused);
     int played() const { return played_; }
     int decoded() const { return decoded_; }

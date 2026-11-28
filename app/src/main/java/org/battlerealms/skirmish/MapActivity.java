@@ -26,7 +26,13 @@ public final class MapActivity extends SDLActivity {
     private TextView status;
 
     @Override protected void onCreate(Bundle saved) {
-        try { folder = GameFolder.from(this, getIntent().getStringExtra("tree")); }
+        String source = getIntent().getStringExtra("tree");
+        if (source == null) {
+            if (GameFolder.local(this) != null) source = GameFolder.LOCAL;
+            else if (GameFolder.bundled(this) != null) source = GameFolder.BUNDLED;
+        }
+        android.util.Log.i("BRSkirmish", "asset_source=" + source);
+        try { folder = GameFolder.from(this, source); }
         catch (IOException missing) { folder = new GameFolder(this, Uri.parse("content://missing")); }
         super.onCreate(saved);
         if (Build.VERSION.SDK_INT >= 28)
@@ -61,6 +67,8 @@ public final class MapActivity extends SDLActivity {
     }
 
     public int openAsset(String path) throws IOException { return folder.open(path); }
+
+    public long[] openAssetRange(String path) throws IOException { return folder.openRange(path); }
 
     public String[] listAssets(String directory) throws IOException { return folder.list(directory); }
 
