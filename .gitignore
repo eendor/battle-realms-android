@@ -29,3 +29,33 @@ docs/re/ui-fn-*.txt
 *.keystore
 .cxx/
 .externalNativeBuild/
+
+# Never publish the player's game data or reverse-engineering dumps (public repository).
+# Raw IDA output anywhere: disassembly, logs, databases, listings, pseudocode dumps.
+*.asm
+*.log
+*.lst
+docs/re/*.txt
+docs/re/*.c
+docs/re/*.json
+# Copied or converted proprietary assets, in any folder.
+*.tga
+*.wav
+*.lms
+*.lsk
+*.lwt
+*.lmd
+*.lfx
+*.uva
+*.bre
+*.sam
+*.tts
+/Models/
+/Textures/
+/Terrain/
+/Levels/
+/Sound/
+/Interface/
+/Effects/
+/AIProfiles/
+/Scripts/
