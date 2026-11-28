@@ -26,6 +26,7 @@ public final class LibraryActivity extends Activity {
     static final int[] CLAN_CODES = {0, 3, 2, 5};
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private Uri root;
+    private String rootName;   // GameFolder.LOCAL or the SAF tree URI string
     private TextView state;
     private Spinner maps, clan, enemy, profile;
     private Button play;
@@ -110,10 +111,29 @@ public final class LibraryActivity extends Activity {
         play.setOnClickListener(v -> start(false));
         layout.addView(play);
         setContentView(scroll);
+        // Files pushed to the app's own folder (Android/data/<package>/files) need no picker or grant.
+        if (GameFolder.local(this) != null) {
+            if (!getIntent().getBooleanExtra("autostart", false)) { openMenu(GameFolder.LOCAL); return; }
+            loadFolder(GameFolder.LOCAL); return;
+        }
         String existing = prefs.getString("tree", null);
         // Folder grants saved by the earlier map viewer used the activity preferences.
         if (existing == null) existing = getPreferences(MODE_PRIVATE).getString("tree", null);
         if (existing != null) load(Uri.parse(existing));
+    }
+    /** The native title and setup screens take over once the game folder is known. */
+    private void openMenu(String tree) {
+        Intent launch = new Intent(this, MapActivity.class);
+        launch.putExtra("tree", tree);
+        launch.putExtra("menu", true);
+        launch.putExtra("map", "[ZE] Crescent Island.bre");
+        launch.putExtra("clan", 0); launch.putExtra("enemy", 3); launch.putExtra("profile", "shinja");
+        startActivity(launch);
+        finish();
+    }
+    private void loadFolder(String tree) {
+        rootName = tree;
+        load(null);
     }
 
     /** Also used by the device gate: autoplay lets the AI command both sides. */
@@ -122,7 +142,7 @@ public final class LibraryActivity extends Activity {
             .putInt("hudScale", 80 + scale.getProgress()).putBoolean("leftHanded", left.isChecked())
             .putBoolean("twist", twist.isChecked()).apply();
         Intent launch = new Intent(this, MapActivity.class);
-        launch.putExtra("tree", root.toString());
+        launch.putExtra("tree", rootName);
         launch.putExtra("map", maps.getSelectedItem().toString());
         launch.putExtra("clan", CLAN_CODES[clan.getSelectedItemPosition()]);
         launch.putExtra("enemy", CLAN_CODES[enemy.getSelectedItemPosition()]);
@@ -147,11 +167,13 @@ public final class LibraryActivity extends Activity {
 
     private void load(Uri selected) {
         root = selected;
+        if (selected != null) rootName = selected.toString();
+        final String which = rootName;
         play.setEnabled(false);
         state.setText("Reading multiplayer maps…");
         io.execute(() -> {
             try {
-                GameFolder game = new GameFolder(this, selected);
+                GameFolder game = GameFolder.from(this, which);
                 String[] names = mapNames(game.open("Levels/Levels_Multi.H2O"));
                 if (names.length == 0) throw new IllegalStateException("No multiplayer maps found.");
                 Arrays.sort(names, String.CASE_INSENSITIVE_ORDER);
@@ -162,15 +184,16 @@ public final class LibraryActivity extends Activity {
                 } catch (Exception missing) { profiles.add("kenji"); }
                 profiles.sort(String.CASE_INSENSITIVE_ORDER);
                 runOnUiThread(() -> {
-                    if (isDestroyed() || !selected.equals(root)) return;
-                    getSharedPreferences("settings", MODE_PRIVATE).edit().putString("tree", selected.toString()).apply();
+                    if (isDestroyed() || !which.equals(rootName)) return;
+                    if (selected != null) getSharedPreferences("settings", MODE_PRIVATE).edit().putString("tree", which).apply();
                     maps.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
                     maps.setSelection(Math.max(0, Arrays.asList(names).indexOf("[ZE] Crescent Island.bre")));
                     String[] p = profiles.toArray(new String[0]);
                     profile.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, p));
                     profile.setSelection(Math.max(0, profiles.indexOf("shinja")));
                     play.setEnabled(true);
-                    state.setText(names.length + " multiplayer maps, " + p.length + " AI profiles");
+                    state.setText(names.length + " multiplayer maps, " + p.length + " AI profiles" +
+                                  (selected == null ? " (app folder)" : ""));
                     // Device gate hook: start immediately with the intent's map and clans.
                     if (getIntent().getBooleanExtra("autostart", false)) {
                         String wanted = getIntent().getStringExtra("map");
@@ -179,7 +202,7 @@ public final class LibraryActivity extends Activity {
                     }
                 });
             } catch (Exception ex) {
-                runOnUiThread(() -> { if (!isDestroyed() && selected.equals(root)) state.setText(ex.getMessage()); });
+                runOnUiThread(() -> { if (!isDestroyed() && which.equals(rootName)) state.setText(ex.getMessage()); });
             }
         });
     }

@@ -40,6 +40,42 @@ std::vector<Map::RicePlant> findRice(View tail,const std::vector<std::string>& n
     return found;
 }
 
+// Static object sections: u32 version 1, u32 count, then count 56-byte records of
+// rotation quaternion (4 f32), world XYZ, u32, kind and label name indices, u32 and XYZ scale.
+// A section is accepted only when every record has a unit quaternion, an on-map
+// position, valid name indices and a sane scale; overlapping matches are skipped.
+std::vector<Map::Prop> findProps(View tail,const std::vector<std::string>& names,const Map& map) {
+    constexpr size_t stride=56;
+    std::vector<Map::Prop> found;
+    float W=(map.width-1)*Map::tileSize, H=(map.height-1)*Map::tileSize;
+    size_t off=0;
+    while (off+8<=tail.size()) {
+        uint32_t version, count;
+        std::memcpy(&version,tail.data()+off,4); std::memcpy(&count,tail.data()+off+4,4);
+        if (version!=1 || !count || count>20000 || off+8+size_t(count)*stride>tail.size()) { ++off; continue; }
+        std::vector<Map::Prop> section;
+        section.reserve(count);
+        for (uint32_t i=0;i<count;++i) {
+            Reader r(tail.subspan(off+8+size_t(i)*stride,stride));
+            auto q=r.get<std::array<float,4>>();
+            auto p=r.get<Vec3>();
+            r.take(4);
+            auto kind=r.get<uint32_t>(), label=r.get<uint32_t>();
+            r.take(4);
+            auto s=r.get<Vec3>();
+            float n=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+            bool ok=std::abs(n-1)<1e-3f && p.x>=0 && p.y>=0 && p.x<=W && p.y<=H && std::isfinite(p.z) &&
+                    kind<names.size() && label<names.size() && s.x>.05f && s.y>.05f && s.z>.05f && s.x<20 && s.y<20 && s.z<20;
+            if (!ok) break;
+            section.push_back({p,q,s,kind,label});
+        }
+        if (section.size()!=count) { ++off; continue; }
+        found.insert(found.end(),section.begin(),section.end());
+        off+=8+size_t(count)*stride;
+    }
+    return found;
+}
+
 std::vector<Map::TeamStart> findTeamStarts(View tail, const std::vector<std::string>& names,
                                           const Map& map, uint32_t count) {
     if (!count || count>16) return {};
@@ -81,7 +117,11 @@ Map parseMap(View bytes) {
     auto players=r.get<uint32_t>();
     r.take(8);
     require(r.get<uint32_t>() == 1 && r.get<uint16_t>() == 0, "Unsupported map preview");
-    r.take(128*128*2);
+    {
+        auto thumb=r.take(128*128*2);
+        m.preview.resize(128*128);
+        std::memcpy(m.preview.data(),thumb.data(),thumb.size());
+    }
     require(r.get<uint32_t>() == 1, "Invalid map texture table");
     m.textures = stringTable(r.take(r.get<uint32_t>()));
     require(r.get<uint32_t>() == 1, "Invalid tileset record");
@@ -127,6 +167,8 @@ Map parseMap(View bytes) {
     auto objects=r.take(r.left());
     m.starts=findTeamStarts(objects,names,m,players);
     m.rice=findRice(objects,names,m);
+    m.props=findProps(objects,names,m);
+    m.objectNames=std::move(names);
     return m;
 }
 
@@ -154,6 +196,8 @@ Vec3 Map::terrainUV(int x,int y,int corner) const {
 }
 
 float Map::floor(float x, float y) const {
+    if (!std::isfinite(x)) x = 0;
+    if (!std::isfinite(y)) y = 0;
     float u = std::clamp(x/tileSize,0.f,float(width-1)), v = std::clamp(y/tileSize,0.f,float(height-1));
     int i = std::min(int(u),width-2), j = std::min(int(v),height-2);
     u -= i; v -= j;

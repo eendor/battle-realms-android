@@ -119,6 +119,23 @@ void Canvas::ring(float cx,float cy,float r,float t,float fraction,Rgba c) {
         tri(ox0,oy0,ox1,oy1,ix0,iy0,c); tri(ox1,oy1,ix1,iy1,ix0,iy0,c);
     }
 }
+void Canvas::line(float ax,float ay,float bx,float by,float t,Rgba c,std::array<float,4> clip) {
+    // Liang-Barsky clipping of the segment to the rectangle.
+    float t0=0, t1=1, dx=bx-ax, dy=by-ay;
+    const float p[4]={-dx,dx,-dy,dy}, q[4]={ax-clip[0],clip[2]-ax,ay-clip[1],clip[3]-ay};
+    for (int i=0;i<4;++i) {
+        if (std::abs(p[i])<1e-6f) { if (q[i]<0) return; continue; }
+        float r=q[i]/p[i];
+        if (p[i]<0) t0=std::max(t0,r); else t1=std::min(t1,r);
+        if (t0>t1) return;
+    }
+    float x0=ax+dx*t0, y0=ay+dy*t0, x1=ax+dx*t1, y1=ay+dy*t1;
+    float len=std::hypot(x1-x0,y1-y0);
+    if (len<1e-3f) return;
+    float nx=-(y1-y0)/len*t*.5f, ny=(x1-x0)/len*t*.5f;
+    tri(x0+nx,y0+ny,x1+nx,y1+ny,x0-nx,y0-ny,c);
+    tri(x1+nx,y1+ny,x1-nx,y1-ny,x0-nx,y0-ny,c);
+}
 void Canvas::image(GLuint tex,float x,float y,float w,float h,Uv uv,Rgba tint) {
     if (!tex) return;
     bind(tex);
@@ -144,7 +161,7 @@ float Canvas::text(float x,float y,const std::string& s,float px,Rgba c) {
     for (unsigned char ch : s) {
         int i=ch>=32 && ch<128 ? ch-32 : 0;
         float cx=float(i%16*cellW_), cy=float(i/16*cellH_);
-        quad(x,y,x+cellW_*k,y+cellH_*k,cx/aw,cy/ah,(cx+cellW_)/aw,(cy+cellH_)/ah,c,1);
+        quad(x,y+k,x+cellW_*k,y+(cellH_-1.5f)*k,(cx+.5f)/aw,(cy+1)/ah,(cx+cellW_-.5f)/aw,(cy+cellH_-1.5f)/ah,c,1);
         x+=advance_[i]*k;
     }
     return x-start;

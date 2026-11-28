@@ -28,6 +28,10 @@ Rules::Rules(File file) {
     speech=keyed(book,"Data_SpeechFX"); speechEvents=keyed(book,"Data_SpeechFXEvents");
     unitSpeech=keyed(book,"Data_UnitSpeechFXEvents"); weaponSfx=keyed(book,"Data_WeaponSFX");
     music=keyed(book,"Data_Music"); clanSfx=keyed(book,"Data_ClanSFX");
+    staticObjects=keyed(book,"Data_StaticObjects"); objects=keyed(book,"Data_Objects");
+    teamColors=keyed(book,"Data_TeamColors","TeamColor");
+    for (auto& [id,row] : keyed(book,"Enum_StaticObjectType","Code")) staticObjectCodes[row.text("Description")]=id;
+    for (auto& [id,row] : keyed(book,"Enum_ObjectType","Code")) objectCodes[row.text("Description")]=id;
     for (auto& [id,row] : keyed(book,"Enum_BattleGearAcquisitionType","Code")) acquisitionSymbols[id]=row.text("Description");
     for (auto& [id,row] : keyed(book,"Enum_UnitType","Code")) unitSymbols[id]=row.text("Description");
     auto classes=keyed(book,"Enum_UnitClassType","Code");
@@ -90,5 +94,24 @@ int Rules::spawnMilliseconds(int clan,int population,int cap,int workingHuts) co
     for (int i=1;i<workingHuts;++i) hutWeight+=(1.f-hutWeight)/10.f;
     float blend=(1.f-hutWeight)*progress+hutWeight*progress*progress*progress;
     return low+int(float(high-low)*blend);
+}
+std::string Rules::propDescriptor(const std::string& kind) const {
+    auto lookup=[&](const std::map<std::string,int>& codes,const Table& table) -> std::string {
+        auto code=codes.find(kind);
+        if (code==codes.end()) return {};
+        auto row=table.find(code->second);
+        if (row==table.end()) return {};
+        int model=row->second.integer("ModelType");
+        auto m=models.find(model);
+        return model<0 || m==models.end() ? std::string{} : m->second.text("FileName");
+    };
+    auto name=lookup(staticObjectCodes,staticObjects);
+    return name.empty() ? lookup(objectCodes,objects) : name;
+}
+std::array<float,3> Rules::teamColor(int index) const {
+    if (teamColors.empty()) return {1,1,1};
+    auto it=teamColors.begin();
+    std::advance(it,size_t(std::max(0,index))%teamColors.size());
+    return {float(it->second.number("R")),float(it->second.number("G")),float(it->second.number("B"))};
 }
 }

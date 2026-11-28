@@ -4,6 +4,8 @@
 namespace br::sim {
 namespace {
 float len(Vec2 v) { return std::sqrt(v.x*v.x+v.y*v.y); }
+// NaN-safe tile index: non-finite coordinates fall outside every grid (-1).
+int tileOf(float v) { return std::isfinite(v) ? int(std::floor(std::clamp(v/Map::tileSize,-1.f,1e6f))) : -1; }
 Vec2 sub(Vec2 a,Vec2 b) { return {a.x-b.x,a.y-b.y}; }
 Vec2 add(Vec2 a,Vec2 b) { return {a.x+b.x,a.y+b.y}; }
 Vec2 mul(Vec2 a,float s) { return {a.x*s,a.y*s}; }
@@ -180,7 +182,7 @@ int World::waterCap(int player) const {
 }
 
 Ground World::ground(Vec2 p) const {
-    int x=std::clamp(int(p.x/Map::tileSize),0,fogW_-1), y=std::clamp(int(p.y/Map::tileSize),0,fogH_-1);
+    int x=std::clamp(tileOf(p.x),0,fogW_-1), y=std::clamp(tileOf(p.y),0,fogH_-1);
     return ground_[size_t(y)*fogW_+x];
 }
 float World::radius(const Entity& e) const {
@@ -212,12 +214,12 @@ Vec2 World::edgeTowards(const Entity& b,Vec2 from) const {
 }
 
 bool World::visible(int player,Vec2 p) const {
-    int x=int(p.x/Map::tileSize), y=int(p.y/Map::tileSize);
+    int x=tileOf(p.x), y=tileOf(p.y);
     if (x<0 || y<0 || x>=fogW_ || y>=fogH_) return false;
     return fog_[player][size_t(y)*fogW_+x]==2;
 }
 bool World::explored(int player,Vec2 p) const {
-    int x=int(p.x/Map::tileSize), y=int(p.y/Map::tileSize);
+    int x=tileOf(p.x), y=tileOf(p.y);
     if (x<0 || y<0 || x>=fogW_ || y>=fogH_) return false;
     return fog_[player][size_t(y)*fogW_+x]>=1;
 }
@@ -383,6 +385,29 @@ void World::issue(const Command& c) {
 void World::step() {
     if (finished_) return;
     ++tick_;
+    stepBody();
+    sanitize();
+}
+
+// A unit that leaves the map or acquires a non-finite position (separation at the edge,
+// a degenerate steering vector) is put back on the nearest open cell instead of later
+// reaching a cell lookup with an invalid index. Each repair is counted and reported.
+void World::sanitize() {
+    float W=(map_.width-1)*Map::tileSize-.01f, H=(map_.height-1)*Map::tileSize-.01f;
+    for (auto& e : ents_) {
+        if (!e.alive || e.kind!=Kind::Unit) continue;
+        bool finite=std::isfinite(e.pos.x) && std::isfinite(e.pos.y);
+        Vec2 fixed=finite ? Vec2{std::clamp(e.pos.x,0.f,W),std::clamp(e.pos.y,0.f,H)} : players_[std::max(0,e.owner)%int(players_.size())].start;
+        if (!finite || fixed.x!=e.pos.x || fixed.y!=e.pos.y) {
+            if (!finite) { fixed=grid_.nearestOpen(fixed); ++repairs_; e.path.clear(); }
+            e.pos=fixed; e.z=map_.floor(e.pos.x,e.pos.y);
+        }
+        if (!std::isfinite(e.facing)) e.facing=0;
+        if (!std::isfinite(e.goal.x) || !std::isfinite(e.goal.y)) e.goal=e.pos;
+    }
+}
+
+void World::stepBody() {
     spawnPeasants();
     size_t count=ents_.size();
     for (size_t i=0;i<count;++i) if (ents_[i].alive && ents_[i].kind==Kind::Building) updateBuilding(ents_[i]);

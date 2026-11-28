@@ -26,7 +26,8 @@ public final class MapActivity extends SDLActivity {
     private TextView status;
 
     @Override protected void onCreate(Bundle saved) {
-        folder = new GameFolder(this, Uri.parse(getIntent().getStringExtra("tree")));
+        try { folder = GameFolder.from(this, getIntent().getStringExtra("tree")); }
+        catch (IOException missing) { folder = new GameFolder(this, Uri.parse("content://missing")); }
         super.onCreate(saved);
         if (Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -55,6 +56,7 @@ public final class MapActivity extends SDLActivity {
             "left=" + (prefs.getBoolean("leftHanded",false) ? 1 : 0),
             "twist=" + (prefs.getBoolean("twist",false) ? 1 : 0),
             "audio=" + (getIntent().getBooleanExtra("mute",false) ? 0 : 1),
+            "menu=" + (getIntent().getBooleanExtra("menu",false) ? 1 : 0),
         };
     }
 

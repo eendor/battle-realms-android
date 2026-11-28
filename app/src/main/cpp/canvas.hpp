@@ -18,6 +18,8 @@ public:
     void frame(float x,float y,float w,float h,float t,Rgba c);
     void disc(float cx,float cy,float r,Rgba c,int segments=24);
     void ring(float cx,float cy,float r,float t,float fraction,Rgba c);
+    // Thick line segment clipped to the rectangle clip = {x0,y0,x1,y1}.
+    void line(float ax,float ay,float bx,float by,float t,Rgba c,std::array<float,4> clip);
     float text(float x,float y,const std::string& s,float px,Rgba c);   // returns advance
     // Draws a straight-alpha RGBA texture region. Batches split only when the texture changes.
     void image(GLuint tex,float x,float y,float w,float h,Uv uv,Rgba tint={1,1,1,1});

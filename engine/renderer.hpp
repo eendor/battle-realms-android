@@ -11,6 +11,7 @@ struct Batch {
     void upload(std::span<const Vertex> vertices,std::span<const uint16_t> indices={},bool dynamic=false);
     void uploadSkin(const Model& model);
     void draw() const;
+    void drawRange(uint32_t first,uint32_t count) const;
     void clear();
 };
 struct Patch { Vec2 minimum,maximum; Batch land, water; };
@@ -36,8 +37,13 @@ struct DrawModel {
     Anim anim{Anim::Idle};
     Color tint{0,0,0,0};   // rgb mixed in by alpha
     bool fogged{true};
+    Color team{0,0,0,0};   // player colour rim light (Data_TeamColors), strength in alpha
+    Vec3 scale{1,1,1};     // per-axis scale (placed map props)
+    bool shadow{true};     // casts a planar directional shadow
 };
 
+// Frame order: begin (terrain) -> model/disc calls are queued -> water() flushes
+// shadows, opaque models and blended discs, then draws the animated water.
 class Renderer {
 public:
     Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models);
@@ -49,27 +55,35 @@ public:
     int height() const { return height_; }
     // Fog cells: 0 unexplored, 1 explored, 2 visible (one per terrain tile).
     void fog(const std::vector<uint8_t>& cells,int w,int h);
-    void begin(const Camera& camera);
+    void begin(const Camera& camera,float seconds=0);
     void model(const DrawModel& item);
     void disc(Vec3 at,float radius,Color color,bool filled);
     void water();
     std::string driver() const;
+    // Shadows need a stencil buffer; without one they are skipped rather than double-darkened.
+    bool shadows() const { return stencil_; }
     // The palette upload path falls back to bind pose for rigs beyond the GPU limits.
     static constexpr size_t maxBones=64;
 private:
     const Map& map_;
     Camera cam_;
     int width_{1},height_{1};
+    float seconds_{};
+    bool stencil_{};
     GLuint shader_{},tileArray_{},fog_{};
     GLint cameraLoc_{}, scaleLoc_{}, offsetLoc_{}, modeLoc_{}, angleLoc_{}, tintLoc_{}, basisLoc_{}, sizeLoc_{};
-    GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{};
+    GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{},teamLoc_{},timeLoc_{},shadowLoc_{};
     std::vector<Patch> patches_;
-    struct Body { Batch batch; GLuint texture{}; bool skinned{}; };
+    struct Body { Batch batch; GLuint texture{}; std::vector<std::pair<Model::Part,GLuint>> parts; bool skinned{}; };
     std::map<const Model*,Body> bodies_;
     BonePalette palette_;
     Batch ring_, solid_;
-    Vec2 center_{};
+    struct Disc { Vec3 at; float radius; Color color; bool filled; };
+    std::vector<DrawModel> queue_;
+    std::vector<Disc> discs_;
     bool visible(const Patch& p) const;
-    void pose(Vec3 offset,float angle,int mode,float size=1) const;
+    void pose(Vec3 offset,float angle,int mode,Vec3 size={1,1,1}) const;
+    void drawBody(const DrawModel& item,bool shadowPass);
+    void flush();
 };
 }

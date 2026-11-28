@@ -14,6 +14,12 @@ public:
     Table units, buildings, clans, weapons, gear, abilities, techniques, upgrades;
     Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies, models, projectiles;
     Table sounds, soundEvents, speech, speechEvents, unitSpeech, weaponSfx, music, clanSfx;
+    Table staticObjects, objects, teamColors;   // map props (Data_StaticObjects / Data_Objects), player colours
+    std::map<std::string,int> staticObjectCodes, objectCodes;   // Enum_StaticObjectType / Enum_ObjectType symbol -> code
+    // Map object kind symbol (STATIC_OBJECT_FLORA_TREE1, OBJECT_STONE_HEAD) -> Data_Models descriptor, empty if none.
+    std::string propDescriptor(const std::string& kind) const;
+    // Data_TeamColors RGB, 0..1; index wraps over the table.
+    std::array<float,3> teamColor(int index) const;
     std::map<int,std::string> buildingSymbols, acquisitionSymbols, unitSymbols;
     DataRow world;
     std::map<int,std::vector<Training>> training;

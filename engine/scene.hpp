@@ -27,6 +27,7 @@ struct Tile { float z; int texture; uint32_t water; uint8_t material; };
 struct Map {
     static constexpr float tileSize = 2.f;
     std::string name, tileset;
+    std::vector<uint16_t> preview;   // 128x128 RGB565 thumbnail from the map header
     std::vector<std::string> textures;
     std::unordered_map<uint32_t,float> water;
     int width{}, height{};
@@ -34,6 +35,10 @@ struct Map {
     std::vector<TeamStart> starts;
     struct RicePlant { Vec3 position, adjacent; uint32_t cell; };
     std::vector<RicePlant> rice;
+    // Placed static objects (trees, rocks, ruins) from the 56-byte object records; kind/label index objectNames.
+    struct Prop { Vec3 position; std::array<float,4> rotation; Vec3 scale; uint32_t kind, label; };
+    std::vector<Prop> props;
+    std::vector<std::string> objectNames;
     std::vector<Tile> tiles;
     // TTS material letter -> Enum_TerrainCompositionType, -1 when unknown.
     std::array<int8_t,256> composition{};
@@ -81,6 +86,9 @@ struct Model {
     std::vector<uint32_t> positionIndex;
     std::optional<Rig> rig;
     Image texture;
+    // Multi-piece assemblies (Wolf buildings) draw index ranges with their own texture sheets.
+    struct Part { uint32_t first, count; Image texture; };
+    std::vector<Part> parts;
     float height{};
     Vec2 lo{}, hi{};  // horizontal mesh bounds
     void pose(float seconds,Anim anim,BonePalette& palette) const;
@@ -97,6 +105,7 @@ public:
     Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings);
     std::optional<std::string> find(const std::string& basename) const;
 private:
+    std::optional<Model> assemble(const std::vector<std::string>& names,const std::string& label,std::vector<std::string>& warnings);
     Archive& archive_;
     std::unordered_map<std::string,std::string> byName_;
 };

@@ -14,7 +14,9 @@ public:
     int height() const { return h_; }
     bool inside(int x,int y) const { return x>=0 && y>=0 && x<w_ && y<h_; }
     bool open(int x,int y) const { return inside(x,y) && !terrain_[idx(x,y)] && !blocked_[idx(x,y)]; }
-    bool open(Vec2 p) const { return open(int(p.x/cell),int(p.y/cell)); }
+    // NaN or infinite coordinates map to -1 (outside) instead of an undefined int conversion.
+    static int cellOf(float v) { return std::isfinite(v) ? int(std::floor(std::clamp(v/cell,-1.f,1e6f))) : -1; }
+    bool open(Vec2 p) const { return open(cellOf(p.x),cellOf(p.y)); }
     bool terrainOpen(int x,int y) const { return inside(x,y) && !terrain_[idx(x,y)]; }
     bool water(int x,int y) const { return inside(x,y) && terrain_[idx(x,y)]==2; }
     void addBlock(Vec2 lo,Vec2 hi,int delta);

@@ -29,6 +29,50 @@ int main(int argc,char** argv) {
             auto it=cache.find(br::canonical(id));
             br::require(it!=cache.end() && !it->second.vertices.empty() && it->second.texture.w>1,std::string("Serpent building not textured: ")+id);
         }
+        // Wolf buildings assemble from their nested piece descriptors, each with its own texture sheet.
+        int wolf=0;
+        for (auto& [id,b] : catalog.buildings) {
+            if (b.clan!=5 || b.riceField || b.descriptor.empty()) continue;
+            auto it=cache.find(br::canonical(b.descriptor));
+            br::require(it!=cache.end() && !it->second.vertices.empty(),"Wolf building has no mesh: "+b.name);
+            const auto& m=it->second;
+            for (auto& part : m.parts) br::require(part.texture.w>1,"Wolf building piece untextured: "+b.name);
+            std::cout << "wolf " << b.name << " pieces=" << m.parts.size() << " vertices=" << m.vertices.size() << "\n";
+            ++wolf;
+        }
+        br::require(wolf>=10,"Too few Wolf buildings assembled");
+        // Map props: every placed non-effect object kind on all multiplayer maps resolves to a mesh.
+        {
+            br::Archive levels(open("Levels/Levels_Multi.H2O"));
+            std::map<std::string,int> kinds;
+            size_t maps=0, placed=0;
+            for (auto& e : levels.list()) {
+                auto p=br::canonical(e.path);
+                if (!p.ends_with(".bre") && !p.ends_with(".sam")) continue;
+                auto map=br::parseMap(levels.read(e.path));
+                ++maps; placed+=map.props.size();
+                for (auto& prop : map.props) ++kinds[map.objectNames[prop.kind]];
+            }
+            int loaded=0, effects=0, unresolved=0;
+            for (auto& [kind,n] : kinds) {
+                auto descriptor=rules.propDescriptor(kind);
+                if (descriptor.empty()) {
+                    if (kind.find("EFFECT_")!=kind.npos || kind.find("CREATURE")!=kind.npos) ++effects;
+                    else { ++unresolved; std::cout << "prop_unresolved " << kind << " x" << n << "\n"; }
+                    continue;
+                }
+                std::vector<std::string> w;
+                try {
+                    auto m=library.load(descriptor,kind,w);
+                    br::require(!m.vertices.empty(),"empty");
+                    ++loaded;
+                } catch (const std::exception& ex) { ++unresolved; std::cout << "prop_failed " << kind << " " << descriptor << " " << ex.what() << "\n"; }
+            }
+            std::cout << "props " << placed << " on " << maps << " maps, " << kinds.size() << " kinds: " << loaded
+                      << " meshes, " << effects << " effect/creature kinds, " << unresolved << " unresolved\n";
+            br::require(maps==97 && placed>8000 && loaded>=40,"Map props did not resolve");
+            br::require(unresolved*10<=loaded,"Too many unresolved prop kinds");
+        }
         br::Archive textures(open("Textures/Textures.H2O"));
         std::vector<std::string> warnings;
         auto rice=br::riceModel(textures,0,warnings);

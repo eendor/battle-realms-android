@@ -5,6 +5,8 @@
 #include <jni.h>
 #include <unistd.h>
 #include <array>
+#include <string>
+#include <vector>
 
 namespace br {
 template<class... A> void logInfo(const char* fmt,A... args) { __android_log_print(ANDROID_LOG_INFO,"BRSkirmish",fmt,args...); }
@@ -30,6 +32,23 @@ public:
         env_->DeleteLocalRef(arg);
         rethrow();
         return fileFromFd(fd);
+    }
+    std::vector<std::string> list(const std::string& directory) {
+        auto arg=env_->NewStringUTF(directory.c_str());
+        auto arr=static_cast<jobjectArray>(env_->CallObjectMethod(activity_,method("listAssets","(Ljava/lang/String;)[Ljava/lang/String;"),arg));
+        env_->DeleteLocalRef(arg);
+        rethrow();
+        std::vector<std::string> out;
+        if (!arr) return out;
+        for (jsize i=0;i<env_->GetArrayLength(arr);++i) {
+            auto s=static_cast<jstring>(env_->GetObjectArrayElement(arr,i));
+            const char* utf=env_->GetStringUTFChars(s,nullptr);
+            out.emplace_back(utf ? utf : "");
+            if (utf) env_->ReleaseStringUTFChars(s,utf);
+            env_->DeleteLocalRef(s);
+        }
+        env_->DeleteLocalRef(arr);
+        return out;
     }
     float density() { return env_->CallFloatMethod(activity_,method("density","()F")); }
     std::array<int,4> insets() {

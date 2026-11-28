@@ -3,6 +3,7 @@
 //   check_match <game-dir> match [seconds] AI vs AI 1v1 on Crescent Island until victory
 #include "ai.hpp"
 #include <chrono>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -271,12 +272,75 @@ int match(float limit,const std::string& level,int a,int b,uint32_t seed) {
 }
 }
 
+// Regression for the Android `game_failed reason=vector` crash seen just after the first
+// Yin/Yang points. 1) Invalid coordinates (NaN, infinite, negative, past the edge) must never
+// reach a cell lookup. 2) AI-vs-AI matches that also consume the world RNG on deaths, as the
+// app's death-voice roll does, run through the first Yin/Yang award to victory on many seeds.
+int crash(int seeds) {
+    Fixture f("[ZE] Crescent Island.bre",{0,2,3,5});
+    MatchSetup setup; setup.players={{0,true},{3,true}}; setup.seed=1;
+    {
+        World w(f.catalog,f.map,setup);
+        const float bad[]={std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity(),-3.f,-1e9f,1e9f,(f.map.width+4)*Map::tileSize};
+        for (float x : bad) for (float y : bad) {
+            Vec2 p{x,y};
+            (void)f.map.floor(x,y); (void)w.ground(p); (void)w.visible(0,p); (void)w.explored(0,p);
+            (void)w.grid().open(p); (void)w.grid().component(p); (void)w.grid().nearestOpen(p,3);
+        }
+        // A unit pushed off the map or given a NaN position is repaired on the next tick.
+        int id=-1;
+        for (auto& e : w.entities()) if (e.kind==Kind::Unit && e.alive) { id=e.id; break; }
+        require(id>=0,"No unit to perturb");
+        w.entities()[id].pos={std::numeric_limits<float>::quiet_NaN(),-5.f};
+        w.step();
+        auto& e=w.entities()[id];
+        require(std::isfinite(e.pos.x) && std::isfinite(e.pos.y) && e.pos.x>=0 && e.pos.y>=0 && w.repairs()==1,"NaN unit position not repaired");
+        w.entities()[id].pos={-2.f,(f.map.height+3)*Map::tileSize};
+        w.step();
+        require(e.pos.x>=0 && e.pos.y<=(f.map.height-1)*Map::tileSize,"Off-map unit not clamped");
+        std::cout<<"invalid coordinates: lookups safe, unit positions repaired\n";
+    }
+    const std::pair<int,int> pairings[]={{0,3},{3,0},{5,2},{2,5},{0,5},{3,2}};
+    auto kenji=parseProfile(text(root/"AIProfiles/Kenji.ini")), shinja=parseProfile(text(root/"AIProfiles/Shinja.ini"));
+    int finished=0;
+    for (int s=0;s<seeds;++s) {
+        auto [a,b]=pairings[s%6];
+        MatchSetup m; m.players={{a,true},{b,true}}; m.town=1; m.army=2; m.seed=uint32_t(1000+s*7919);
+        World w(f.catalog,f.map,m);
+        std::vector<Brain> brains{{0,kenji},{1,shinja}};
+        float firstPoints=-1;
+        uint32_t rolls=0;
+        try {
+            while (!w.over() && w.seconds()<2400) {
+                for (auto& br : brains) br.update(w);
+                w.step();
+                for (auto& ev : w.events)
+                    if (ev.type==Event::Died && ev.entity>=0 && size_t(ev.entity)<w.entities().size() && w.visible(0,ev.pos)) { w.random(); ++rolls; }
+                w.events.clear();
+                if (firstPoints<0 && (w.players()[0].points>0 || w.players()[1].points>0)) firstPoints=w.seconds();
+            }
+        } catch (const std::exception& e) {
+            throw std::runtime_error("seed "+std::to_string(m.seed)+" clans "+std::to_string(a)+","+std::to_string(b)+" at "+
+                                     std::to_string(int(w.seconds()))+" s: "+e.what());
+        }
+        require(firstPoints>=0,"No Yin/Yang points awarded on seed "+std::to_string(m.seed));
+        if (w.over()) ++finished;
+        std::cout<<"seed "<<m.seed<<" clans "<<a<<"v"<<b<<": first yin/yang "<<int(firstPoints)<<" s, "<<(w.over() ? "winner "+std::to_string(w.winner()) : std::string("time limit"))
+                 <<" at "<<int(w.seconds()/60)<<" min, rng rolls "<<rolls<<", repairs "<<w.repairs()<<'\n';
+    }
+    require(finished*2>=seeds,"Most stress matches did not finish");
+    std::cout<<"crash regression passed: "<<seeds<<" seeds, "<<finished<<" to victory\n";
+    return 0;
+}
+
 int main(int argc,char** argv) {
     try {
         if (argc<3) return 2;
         root=argv[1];
         std::string mode=argv[2];
         if (mode=="scenario") return scenario();
+        if (mode=="crash") return crash(argc>3 ? std::stoi(argv[3]) : 12);
         if (mode=="match") return match(argc>3 ? std::stof(argv[3]) : 7200.f,argc>4 ? argv[4] : "[ZE] Crescent Island.bre",
                                         argc>5 ? std::stoi(argv[5]) : 0,argc>6 ? std::stoi(argv[6]) : 3,argc>7 ? uint32_t(std::stoul(argv[7])) : 7);
         return 2;

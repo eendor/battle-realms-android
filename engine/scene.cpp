@@ -29,16 +29,21 @@ Terrain loadTerrain(const OpenAsset& open, const std::string& mapName) {
     std::set<int> used;
     for (auto t : out.map.tiles) if (t.texture>=0) used.insert(t.texture);
     std::unordered_map<int,int> layers;
-    constexpr int side=128;
+    constexpr int side=256;
     out.tiles.push_back({side,side,Bytes(side*side*4,160)});
     for (int texture : used) {
         auto& path=out.map.textures[texture];
         try {
             auto src=decodeTga(terrain.read(path));
+            // Box filter (area average) to the common layer size; nearest sampling aliased badly.
             Image mip{side,side,Bytes(side*side*4)};
             for (int y=0; y<side; ++y) for (int x=0; x<side; ++x) {
-                int sx = x*src.w/side, sy = y*src.h/side;
-                std::memcpy(&mip.rgba[(y*side+x)*4], &src.rgba[(sy*src.w+sx)*4],4);
+                int x0=x*src.w/side, x1=std::max(x0+1,(x+1)*src.w/side);
+                int y0=y*src.h/side, y1=std::max(y0+1,(y+1)*src.h/side);
+                uint32_t sum[4]{}, n=0;
+                for (int sy=y0; sy<y1; ++sy) for (int sx=x0; sx<x1; ++sx, ++n)
+                    for (int c=0;c<4;++c) sum[c]+=src.rgba[(size_t(sy)*src.w+sx)*4+c];
+                for (int c=0;c<4;++c) mip.rgba[(size_t(y)*side+x)*4+c]=uint8_t((sum[c]+n/2)/n);
             }
             layers[texture]=int(out.tiles.size());
             out.tiles.push_back(std::move(mip));

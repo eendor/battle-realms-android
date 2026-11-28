@@ -258,6 +258,62 @@ std::optional<std::string> ModelLibrary::find(const std::string& name) const {
     return it->second;
 }
 
+// Wolf buildings (W_Keep.lmd and friends) have no mesh of their own. Their descriptor
+// nests piece descriptors from the same folder (W_Keep_Building01..04.lmd), each naming
+// one mesh and one texture sheet, authored in the building's model space; the GENERIC
+// folder holds construction scaffolding and ruins attachments that the idle state hides.
+std::optional<Model> ModelLibrary::assemble(const std::vector<std::string>& names,const std::string& label,
+                                            std::vector<std::string>& warnings) {
+    std::vector<std::string> pieces;
+    for (auto& n : names) {
+        if (!n.ends_with(".lmd") || n.find("/generic/")!=n.npos || n.find("\\generic\\")!=n.npos) continue;
+        if (std::find(pieces.begin(),pieces.end(),n)==pieces.end()) pieces.push_back(n);
+    }
+    // Keep the authored order (Building01, 02, ...) regardless of where the scan found each name.
+    std::sort(pieces.begin(),pieces.end(),[](auto& a,auto& b){ return stem(a)<stem(b); });
+    Model m;
+    m.label=label;
+    for (auto& piece : pieces) {
+        auto path=find(piece);
+        if (!path) { warnings.push_back("model_piece_missing piece="+piece); continue; }
+        std::string mesh, sheet;
+        for (auto& x : descriptorNames(archive_.read(*path))) {
+            if (x.ends_with(".lms") && mesh.empty()) mesh=x;
+            if (x.ends_with(".tga") && !stem(x).ends_with("_damaged") && sheet.empty()) sheet=x;
+        }
+        auto meshPath=mesh.empty() ? std::nullopt : find(mesh);
+        if (!meshPath) { warnings.push_back("model_piece_mesh_missing piece="+piece); continue; }
+        Model part;
+        std::string material;
+        parseMesh(archive_.read(*meshPath),part,material);
+        if (m.vertices.size()+part.vertices.size()>65535) { warnings.push_back("model_piece_skipped piece="+piece+" reason=16-bit index limit"); continue; }
+        // The material names the sheet; a "_damaged" material falls back to its clean sheet.
+        auto base=stem(material);
+        if (base.ends_with("_damaged")) base.resize(base.size()-8);
+        auto texture=find(base+".tga");
+        if (!texture && !sheet.empty()) texture=find(sheet);
+        Model::Part out{uint32_t(m.indices.size()),uint32_t(part.indices.size()),{1,1,{168,159,143,255}}};
+        try {
+            require(texture.has_value(),"missing "+base+".tga");
+            out.texture=decodeTga(archive_.read(*texture));
+        } catch (const std::runtime_error& e) {
+            warnings.push_back("model_texture piece="+piece+" reason="+e.what());
+        }
+        auto offset=uint16_t(m.vertices.size());
+        for (auto i : part.indices) m.indices.push_back(uint16_t(i+offset));
+        m.vertices.insert(m.vertices.end(),part.vertices.begin(),part.vertices.end());
+        m.positionIndex.insert(m.positionIndex.end(),part.positionIndex.begin(),part.positionIndex.end());
+        if (m.parts.empty()) { m.lo=part.lo; m.hi=part.hi; }
+        m.height=std::max(m.height,part.height);
+        m.lo={std::min(m.lo.x,part.lo.x),std::min(m.lo.y,part.lo.y)};
+        m.hi={std::max(m.hi.x,part.hi.x),std::max(m.hi.y,part.hi.y)};
+        m.parts.push_back(std::move(out));
+    }
+    if (m.parts.empty()) return std::nullopt;
+    m.texture=m.parts.front().texture;
+    return m;
+}
+
 Model ModelLibrary::load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings) {
     auto lmd=find(descriptor);
     require(lmd.has_value(),"Missing model descriptor "+descriptor);
@@ -289,6 +345,8 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     candidates.emplace_back(id+".lms",id+".lwt");
     candidates.emplace_back(id+"_building.lms","");
     for (auto& mesh : meshes) candidates.emplace_back(mesh,"");
+    // World objects name their mesh directly (Tree01.lmd -> Flora_Tree1.lms).
+    for (auto& n : names) if (n.ends_with(".lms")) candidates.emplace_back(n,"");
     Model m;
     m.label=label;
     std::string material, chosenWeight;
@@ -298,6 +356,9 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
         if (!path) continue;
         parseMesh(archive_.read(*path),m,material);
         chosenWeight=weight; found=true; break;
+    }
+    if (!found) {
+        if (auto assembled=assemble(names,label,warnings)) return std::move(*assembled);
     }
     require(found,"No mesh for "+descriptor);
     auto dotPos=material.rfind('.');

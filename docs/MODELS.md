@@ -27,9 +27,30 @@ The game has no rice-plant mesh. `Battle_Realms_F.exe` loads `\Textures\Rice.uva
 
 `check_models <game>` loads every unit and building for Dragon, Lotus, Serpent and Wolf and requires the five Serpent buildings to be textured. It also builds the rice sprite and resolves every portrait, building icon and gear button the HUD uses. Current result:
 * 58 unit portraits, 100 building icons and 131 gear buttons resolved;
-* no Dragon, Lotus or Serpent model warnings.
+* no model warnings for any of the four clans;
+* all Wolf buildings assembled;
+* all map prop kinds resolved.
+
+### Wolf building assemblies
+
+A Wolf building descriptor such as `W_Keep.lmd` names no mesh of its own. It lists a building skeleton (`W_Keep.lsk`), animation-state names (`BLDGANIMSTATE_CONSTRUCTION`, `_DESTRUCTION`, `_RUINS`) and attachment records. Each attachment record is a `0x67` tag, a counted UTF-16 path to a nested descriptor and fixed fields. Two kinds of nested descriptor appear:
+* Pieces in the building's own folder, for example `MODEL\Wolf_Buildings\W_Keep_Building01.lmd` … `04.lmd`. Each names one mesh (`W_Keep_Building0N.lms`) and one texture sheet (`w_texturesheet_0N.tga`).
+* `MODEL\Wolf_Buildings\GENERIC\W_Const_*` and `W_Ruins_*`. These are construction scaffolding and ruins attachments that the state script toggles with `EnableAttachment(n)` / `DisableAttachment(n)`.
+
+Proven on all 14 Wolf buildings:
+* Every non-GENERIC piece's mesh is authored in the building's shared model space. For example, the four keep pieces all lie within x −6.1…6.1, y −7.5…5.1, and the roof piece sits at z 6.2–7.2.
+* Placing the pieces at identity reproduces the building.
+
+`ModelLibrary::assemble` merges the non-GENERIC pieces into one vertex and index buffer, and records a `Model::Part` (index range plus texture) for each piece. The renderer binds each part's sheet. A piece whose material is a `_damaged` sheet (`W_Shalery_Building_04`) uses the clean sheet. `W_Forest_Temple` has a single `_Building` piece and loads through the nested-descriptor path.
+
+Not used yet: the attachment records' bone indices and the construction and ruins states.
+
+`check_models` now requires every Wolf building to assemble with textured pieces. The Keep has 4 pieces and 754 vertices, the Quarry 5 pieces, and the Town Square 2. The contact sheet `generated/model-audit/wolf-buildings.png` shows the assembled meshes.
+
+### Map props
+
+World-object descriptors often name a mesh that does not match their stem (`Tree01.lmd` → `Mesh\WorldObjects\Flora\Flora_Tree1.lms`). The loader also tries every mesh a descriptor lists. The map record format and the kind → model chain are in docs/LEVELS.md. All 147 object kinds placed on the 97 multiplayer maps resolve: 97 to meshes, and 50 to effect emitters or creature spawns with no static mesh.
 
 Known gaps:
-* Wolf buildings are multi-piece assemblies (`W_Keep_Building01`…`04`) placed by a building skeleton. They still render as placeholders until that assembly is traced.
 * `W_HURLER` has an incompatible LSK.
 * Three workbook button records are absent from Interface.H2O: `Lotus_Button_Cultivated_Rice_Field`, `Wolf_Button_Cultivated_Rice_Field` and `Lotus_Button_Absorption`.

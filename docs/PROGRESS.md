@@ -140,3 +140,65 @@ Next steps:
 * Assemble the multi-piece Wolf buildings.
 * Make the placement-ghost and ripple screenshots deterministic.
 * Run on a physical handset.
+
+## Graphics, Wolf buildings, native menus and a physical-phone gate, 2026-11-28
+
+### Bugs fixed
+* **`game_failed reason=vector`.** Before f33d719, `Map::at` was `tiles.at(...)`. libc++'s `vector::at` throws `out_of_range("vector")`, the exact crash text, for any negative or past-the-end cell. In C++, converting a NaN or infinite coordinate to `int` is undefined. The app also consumes the world RNG on visible deaths (the death-voice roll), so its matches follow trajectories the headless seeds never reach, and the first kill is also the moment the first Yin/Yang points are awarded. The fix has three parts:
+  * Every world-to-cell lookup goes through NaN-safe `tileOf` / `Grid::cellOf`, and `Map::floor` ignores non-finite input.
+  * `World::sanitize` runs each tick. It clamps units pushed off the map by separation and repairs non-finite positions onto the nearest open cell, counting each repair in `World::repairs()`.
+  * Regression test `check_match <game> crash 12`:
+    * NaN, infinite, negative and past-edge probes against every lookup;
+    * a forced NaN and an off-map unit, both repaired on the next tick;
+    * 12 AI-vs-AI seeds across all four clans that replay the app's RNG consumption. Every seed passed its first Yin/Yang award (196–445 s); 11 reached victory, with 0 repairs needed.
+
+  The original crash was never reproduced. Two new emulator matches and the 12 seeds ran clean, so this is hardening against the most likely cause, proven by the regression test rather than a captured repro.
+* **Dojo card crash.** `drawCard` looked up the trainee's entity id (`Entity::training`) as a unit type. Selecting a dojo mid-training threw `map::at` or named the wrong unit. The new Dojo panel resolves the trainee's recipe instead.
+* **Wolf buildings** now render their real meshes. docs/MODELS.md describes the assembly; `check_models` requires all of them to assemble.
+
+### 3D fidelity
+* Map props (trees, rocks, ruins) are decoded from 56-byte object records: 8,183 placements on 97 maps. They resolve to meshes through `Data_StaticObjects` / `Data_Objects`; all 147 placed kinds resolve. See docs/LEVELS.md.
+* Planar directional shadows are drawn under units, buildings and props, using a stencil so overlapping shadows never double-darken.
+* Lighting: a warm sun plus hemisphere ambient. A rim light in the player's color comes from the workbook's `Data_TeamColors` (blue for the player, red for the opponent). The workbook proves the colors; texture alpha has no team-color mask, so where the color is applied is a port choice. Distance haze is lighter and model saturation slightly raised.
+* Water: scrolling ripples, a sun glint, a depth tint and shoreline foam. Each vertex carries its water depth so the shoreline fades in alpha.
+* Filtering:
+  * 4× MSAA, with a fallback when the device refuses it;
+  * anisotropic filtering where the extension exists;
+  * terrain layers box-filtered to 256 px, replacing nearest-sampled 128 px layers.
+
+### HUD and menus
+docs/CONTROLS.md covers:
+* the native title, skirmish setup, loading, pause, victory/defeat, Dojo and build tray screens, all drawn from Interface.H2O `Uvas/Menu` records;
+* half-size control-group chips;
+* the minimap frame crop fix and the solid viewport outline.
+
+The launcher reads game files from the app's own external folder, so a device can be prepared with `tools/push_assets.py -s <serial>`, which pushes only missing files and fixes folder permissions.
+
+### Model audit
+`tools/model_audit.py` composes labeled contact sheets in the ignored `generated/model-audit/`. The CPU rasterizer is `tests/native_model_audit.cpp`; it uses the in-game camera pitch and the same lighting. Rendered this session:
+* `dragon-buildings.png` (14 models), `serpent-buildings.png` (34), `lotus-buildings.png` (13) and `wolf-buildings.png` (13, all assembled);
+* `props-and-trees.png` (94).
+
+The unit and Zen Master sheets were not generated in this session. Run them locally with `python tools/model_audit.py --groups dragon-units,serpent-units,lotus-units,wolf-units`.
+
+### Checks
+Host, rerun on the final code:
+* `check_models`: 0 warnings, Wolf assembly and props required;
+* `check_skirmish --verify-multiplayer` (97 maps), `check_rules`, `check_sound`;
+* `check_match scenario` and `check_match crash 12`;
+* 18 Python tests.
+
+**Physical phone.** Xiaomi M2101K7BG, Android API 36, Mali-G76, OpenGL ES 3.2, 2400 × 1080 at 440 dpi, 4× MSAA plus stencil:
+* The APK, rebuilt for arm64-v8a, was installed with `adb install`. 2.4 GB of assets were pushed to the app folder.
+* `tools/check_android_game.py -s <phone> --audit-only` walked the normal launcher: title → setup → Begin Battle → HUD. It also covered the Idle-finder close-up with wheel zoom, the build tray, sending a peasant into the Dragon Dojo and selecting the Dojo with its training panel, and pause and resume. It wrote `generated/visual-audit/01`–`07`.
+* `tools/check_android_game.py -s <phone> --skip-audit --speed 8` passed every touch check: Army finder, one-finger marquee, portrait focus, smart tap, Stop, Run, the Orders drawer and Guard, Attack-Move, control group long-press and tap, Idle finder, build tray and placement ghost, minimap jump, and pause and resume.
+* The unattended match ended with Serpent beating Dragon at 19.7 simulated minutes, kills 19 / 50. Audio decoded 58 clips and played 2,444 on an open output device. Over 30 frame windows the median was 60.4 FPS and the minimum 54.2, with 8× simulation.
+* The match loaded in 1.4–2.4 s.
+* `08-victory-screen.png` shows the Defeat variant, because the player side lost. The Victory variant (winner star) was not captured.
+
+Next steps:
+* Capture the Victory variant.
+* Show the Dojo recipe row in tighter cards.
+* Use `ShadowShape` / `ShadowLength` for prop shadows.
+* Effect emitters (fireflies, butterflies).
+* Wolf construction and ruins attachment states.

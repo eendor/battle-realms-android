@@ -192,6 +192,7 @@ public:
     uint32_t random();
     float multiplier(const Entity& attacker,const Entity& target,const Weapon& w) const;
     void destroy(int id) { if (auto* e=get(id)) killed(*e,-1); }  // scenario setup and scripted removal
+    int repairs() const { return repairs_; }  // non-finite unit positions repaired by sanitize()
 private:
     const Catalog& cat_;
     const Map& map_;
@@ -208,6 +209,9 @@ private:
     int cap_{};
     int winner_{-2};
     bool finished_{};
+    int repairs_{};
+    void stepBody();
+    void sanitize();
     void think(Entity& u);
     void moveUnit(Entity& u,float speed);
     bool travel(Entity& u,Vec2 to,float reach);

@@ -48,7 +48,7 @@ void Grid::label() {
 }
 
 int Grid::component(Vec2 p) const {
-    int x=int(p.x/cell), y=int(p.y/cell);
+    int x=cellOf(p.x), y=cellOf(p.y);
     return inside(x,y) ? components_[idx(x,y)] : -1;
 }
 
@@ -64,7 +64,7 @@ void Grid::addBlock(Vec2 lo,Vec2 hi,int delta) {
 }
 
 Vec2 Grid::nearestOpen(Vec2 p,int radius) const {
-    int cx=int(p.x/cell), cy=int(p.y/cell);
+    int cx=cellOf(p.x), cy=cellOf(p.y);
     if (open(cx,cy)) return p;
     for (int r=1;r<=radius;++r) {
         float best=1e30f; Vec2 found{};

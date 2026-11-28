@@ -72,3 +72,36 @@ An attack marker follows its target.
 | Pause | Menu button, Back or Esc. The menu offers Resume, Restart, HUD −/+, Left-handed, Twist rotate and Quit. |
 
 A Bluetooth or USB mouse and keyboard work at the same time as touch. SDL reports hardware pointers separately from fingers, so the mouse never triggers touch gestures.
+
+## Menus and overlay screens
+
+When the game files are in `Android/data/org.battlerealms.skirmish/files/` (see `tools/push_assets.py`), or a folder grant is saved, the launcher goes straight to the native menus. `app/src/main/cpp/menu.cpp` and `chrome.cpp` draw them from the `Uvas/Menu` records in Interface.H2O:
+* `Dragon_Piece_1`…`12`: the 4 × 3 painted mosaic behind the title;
+* `BR_Logo_01` / `BR_Logo_02`: the logo, split across two pages;
+* `Dialog_Box_Left` / `_Right` and the `Corner_*` records: panels;
+* `Button` / `Button_Pressed`: plates;
+* `Arrow_Next` / `Arrow_Previous`, `Check_Box` / `Check_Mark`, `Winner_Star`: selectors, toggles and the victory star.
+
+Screens:
+* **Title:** Skirmish, Quit.
+* **Skirmish setup:**
+  * a scrollable list of all 97 multiplayer maps, tap to choose;
+  * the map's own RGB565 preview and its number of start positions;
+  * four clan cards with the `Console_Chat_<Clan>` crest for each side;
+  * opponent AI profile and HUD scale arrows, left-handed and twist check boxes;
+  * Back and Begin Battle.
+* **Loading:** the backdrop with a panel naming the map. Quitting a match returns to the setup screen.
+* **Pause:** a dialog panel with Resume, Restart, HUD − / +, Left-hand, Twist and Quit to setup plates.
+* **Victory / defeat:** a dialog panel with the winner star (victory) or the dimmed crest (defeat). It shows minutes, kills, losses and Yin-Yang points, with Play again and Back to setup.
+* **Build tray:** the clan's building buttons in at most three rows inside a titled dialog panel.
+* **Dojo:** selecting a training building shows:
+  * the trainee's recipe progress (`Entity::training` is the trainee's entity id);
+  * the queue waiting for rice and water;
+  * the building's unit-alchemy recipes as input → output portraits.
+
+Menu screens log `menu_layout` / `menu_hit` lines and the HUD logs `hud_building` lines, so device tests tap real controls.
+
+HUD proportion changes:
+* Control groups are compact chips at about half the old visual size: a lacquer plate, a gold rim and a crisp glyph digit. Each chip keeps a 48 dp hit area.
+* The minimap frame is the lower-right quadrant (252,252)–(512,512) of every clan's `<Clan>_Backing_Right`. The old crop also pulled in the roof and icons above it.
+* The camera footprint is a solid, clipped outline.

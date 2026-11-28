@@ -19,11 +19,49 @@ import java.util.Map;
 final class GameFolder {
     private final Context context;
     private final Uri tree;
+    private final File base;   // app-specific external folder (adb push target), or null for a SAF tree
     private final Map<String, Map<String,String>> directories = new HashMap<>();
+    static final String LOCAL = "local";
 
     GameFolder(Context context, Uri tree) {
         this.context = context;
         this.tree = tree;
+        this.base = null;
+    }
+    private GameFolder(Context context, File base) {
+        this.context = context;
+        this.tree = null;
+        this.base = base;
+    }
+
+    /** The app's own external files folder when it holds a Battle Realms install, else null. */
+    static GameFolder local(Context context) {
+        File dir = context.getExternalFilesDir(null);
+        if (dir == null) return null;
+        GameFolder folder = new GameFolder(context, dir);
+        return folder.resolve("Levels/Levels_Multi.H2O") != null ? folder : null;
+    }
+    static GameFolder from(Context context, String tree) throws IOException {
+        if (LOCAL.equals(tree)) {
+            GameFolder folder = local(context);
+            if (folder == null) throw new IOException("The app folder no longer holds the game files.");
+            return folder;
+        }
+        return new GameFolder(context, Uri.parse(tree));
+    }
+
+    /** Case-insensitive path inside the local folder. */
+    private File resolve(String path) {
+        File at = base;
+        for (String part : path.split("/")) {
+            File[] entries = at.listFiles();
+            if (entries == null) return null;
+            File next = null;
+            for (File e : entries) if (e.getName().equalsIgnoreCase(part)) { next = e; break; }
+            if (next == null) return null;
+            at = next;
+        }
+        return at;
     }
 
     private Map<String,String> children(String parent) throws IOException {
@@ -41,6 +79,13 @@ final class GameFolder {
 
     /** Lower-case names inside a folder of the selected tree, for example AIProfiles. */
     String[] list(String path) throws IOException {
+        if (base != null) {
+            File dir = resolve(path);
+            String[] names = dir == null ? null : dir.list();
+            if (names == null) throw new IOException("Missing folder " + path);
+            for (int i = 0; i < names.length; ++i) names[i] = names[i].toLowerCase(Locale.ROOT);
+            return names;
+        }
         String id = DocumentsContract.getTreeDocumentId(tree);
         for (String part : path.split("/")) {
             id = children(id).get(part.toLowerCase(Locale.ROOT));
@@ -50,6 +95,13 @@ final class GameFolder {
     }
 
     int open(String path) throws IOException {
+        if (base != null) {
+            File file = resolve(path);
+            if (file == null || !file.isFile()) throw new IOException("Missing " + path + " in " + base);
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                return fd.detachFd();
+            }
+        }
         String id = DocumentsContract.getTreeDocumentId(tree);
         for (String part : path.split("/")) {
             id = children(id).get(part.toLowerCase(Locale.ROOT));

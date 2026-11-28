@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <numbers>
 
@@ -13,17 +14,19 @@ layout(location=2) in vec2 uv;
 layout(location=3) in float layer;
 layout(location=4) in uvec4 joints;
 layout(location=5) in vec4 weights;
-uniform vec3 camera, shift;
+uniform vec3 camera, shift, size3;
 uniform vec2 scale, turn, fogScale;
 uniform vec4 basis;
-uniform float size;
 uniform highp int mode;
+uniform float shadowPass;
 uniform vec4 boneRot[64];
 uniform vec3 boneShift[64];
 out vec3 normal;
 out vec3 texCoord;
+out vec3 worldPos;
 out float distanceFromCenter;
 out vec2 fogCoord;
+const vec3 sun=vec3(-0.3600,-0.4800,0.8000);
 vec2 rotate2(vec2 v) { return vec2(turn.x*v.x-turn.y*v.y,turn.y*v.x+turn.x*v.y); }
 vec3 rotateBone(vec4 q,vec3 v) {
     vec3 t=2.0*cross(q.yzw,v);
@@ -39,7 +42,13 @@ void main() {
             n0+=weights[j]*rotateBone(boneRot[bone],n);
         }
     }
-    vec3 world=vec3(rotate2(p0.xy*size),p0.z*size)+shift;
+    vec3 world=vec3(rotate2(p0.xy*size3.xy),p0.z*size3.z)+shift;
+    if (shadowPass>0.5) {
+        // Planar projection along the sun onto the ground plane under the model origin.
+        float h=max(0.0,world.z-shift.z);
+        world.xy-=sun.xy/sun.z*h;
+        world.z=shift.z+0.05;
+    }
     vec3 v=world-camera;
     float along=dot(v.xy,basis.zw);
     gl_Position=vec4(dot(v.xy,basis.xy)*scale.x,
@@ -47,6 +56,7 @@ void main() {
                      -(along*0.76837491+v.z*0.64)/4096.0,1.0);
     normal=vec3(rotate2(n0.xy),n0.z);
     texCoord=vec3(uv,layer);
+    worldPos=world;
     distanceFromCenter=length(v.xy);
     fogCoord=world.xy*fogScale;
 })";
@@ -57,23 +67,57 @@ uniform sampler2DArray terrain;
 uniform sampler2D body;
 uniform sampler2D fogMap;
 uniform highp int mode;
-uniform vec4 tint;
-uniform float fogOn;
+uniform vec4 tint, team, basis;
+uniform float fogOn, time, shadowPass;
 in vec3 normal;
 in vec3 texCoord;
+in vec3 worldPos;
 in float distanceFromCenter;
 in vec2 fogCoord;
 out vec4 color;
+const vec3 sun=vec3(-0.3600,-0.4800,0.8000);
+const vec3 sunColor=vec3(1.00,0.90,0.74);
+const vec3 skyColor=vec3(0.58,0.64,0.74);
+const vec3 groundColor=vec3(0.40,0.33,0.24);
 void main() {
     float f=texture(fogMap,fogCoord).r;
     float shade=mix(1.0,mix(0.12,1.0,f),fogOn);
-    if(mode==2) { color=vec4(vec3(0.16,0.48,0.61)*shade,0.55); return; }
-    if(mode==3) { color=vec4(tint.rgb*shade,tint.a); return; }
+    vec3 view=normalize(vec3(basis.zw*0.76837491,0.64));
+    if (shadowPass>0.5) {
+        if (mode!=0 && mode!=3 && texture(body,texCoord.xy).a<0.3) discard;
+        color=vec4(0.05,0.04,0.03,0.40*smoothstep(0.3,1.0,shade)); return;
+    }
+    if (mode==2) {
+        // Animated water: two scrolling ripple layers, depth tint, sun glint and a soft shoreline.
+        float depth=texCoord.z;
+        vec2 w=worldPos.xy;
+        float a1=w.x*0.85+w.y*0.35+time*1.25, a2=w.y*1.05-w.x*0.25-time*0.95, a3=(w.x+w.y)*1.9+time*2.3;
+        float ripple=(sin(a1)+sin(a2))*0.25+sin(a3)*0.12;
+        vec3 nw=normalize(vec3(cos(a1)*0.10-cos(a3)*0.05,cos(a2)*0.10-cos(a3)*0.05,1.0));
+        vec3 c=mix(vec3(0.20,0.50,0.53),vec3(0.06,0.24,0.34),smoothstep(0.0,2.6,depth));
+        c+=vec3(0.07,0.09,0.09)*ripple;
+        float spec=pow(max(0.0,dot(reflect(-sun,nw),view)),28.0);
+        c+=sunColor*spec*0.55;
+        float foam=(1.0-smoothstep(0.0,0.32,depth))*(0.55+0.45*sin(a3*0.5+time));
+        c=mix(c,vec3(0.86,0.91,0.88),clamp(foam,0.0,1.0)*0.35);
+        float alpha=0.80*smoothstep(-0.05,0.85,depth);
+        color=vec4(c*shade,alpha); return;
+    }
+    if (mode==3) { color=vec4(tint.rgb*shade,tint.a); return; }
     vec4 base=mode==0 ? texture(terrain,texCoord) : texture(body,texCoord.xy);
     if (mode!=0 && base.a<0.3) discard;
-    float light=0.52+0.48*max(0.0,dot(normalize(normal),vec3(-0.36,-0.48,0.80)));
-    vec3 lit=mix(base.rgb*light,tint.rgb,tint.a);
-    lit=mix(lit,vec3(0.41,0.51,0.56),smoothstep(48.0,260.0,distanceFromCenter)*0.5);
+    vec3 nn=normalize(normal);
+    // Hemisphere ambient (sky above, warm earth bounce below) plus a warm sun.
+    vec3 ambient=mix(groundColor,skyColor,nn.z*0.5+0.5);
+    vec3 light=ambient*0.62+sunColor*max(0.0,dot(nn,sun))*0.80;
+    vec3 lit=base.rgb*light;
+    if (mode!=0) {
+        float rim=pow(1.0-max(0.0,dot(nn,view)),2.4);
+        lit+=team.rgb*team.a*rim;
+        lit=mix(vec3(dot(lit,vec3(0.299,0.587,0.114))),lit,1.12);
+    }
+    lit=mix(lit,tint.rgb,tint.a);
+    lit=mix(lit,vec3(0.55,0.60,0.62),smoothstep(70.0,300.0,distanceFromCenter)*0.3);
     color=vec4(lit*shade,1.0);
 })";
 
@@ -108,6 +152,21 @@ GLuint program() {
     return p;
 }
 
+// Anisotropic filtering keeps ground and roof textures sharp at the isometric pitch.
+float anisotropy() {
+    static float level=-1;
+    if (level<0) {
+        level=0;
+        auto* ext=reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        if (ext && std::strstr(ext,"GL_EXT_texture_filter_anisotropic")) {
+            glGetFloatv(0x84FF,&level);   // MAX_TEXTURE_MAX_ANISOTROPY_EXT
+            level=std::min(level,8.f);
+        }
+    }
+    return level;
+}
+void sharpen(GLenum target) { if (anisotropy()>1) glTexParameterf(target,0x84FE,anisotropy()); }
+
 GLuint imageTexture(const Image& img) {
     GLuint texture;
     glGenTextures(1,&texture);
@@ -116,6 +175,7 @@ GLuint imageTexture(const Image& img) {
     glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    sharpen(GL_TEXTURE_2D);
     return texture;
 }
 
@@ -175,6 +235,11 @@ void Batch::draw() const {
     glBindVertexArray(vao);
     if (ebo) glDrawElements(GL_TRIANGLES,count,indexType,nullptr);
     else glDrawArrays(GL_TRIANGLES,0,count);
+}
+void Batch::drawRange(uint32_t first,uint32_t n) const {
+    if (!n || !ebo) return;
+    glBindVertexArray(vao);
+    glDrawElements(GL_TRIANGLES,GLsizei(n),indexType,reinterpret_cast<const void*>(uintptr_t(first)*sizeof(uint16_t)));
 }
 void Batch::uploadSkin(const Model& model) {
     const auto& rig=model.rig.value();
@@ -247,14 +312,25 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     scaleLoc_=glGetUniformLocation(shader_,"scale"); offsetLoc_=glGetUniformLocation(shader_,"shift");
     modeLoc_=glGetUniformLocation(shader_,"mode"); angleLoc_=glGetUniformLocation(shader_,"turn");
     tintLoc_=glGetUniformLocation(shader_,"tint"); basisLoc_=glGetUniformLocation(shader_,"basis");
-    sizeLoc_=glGetUniformLocation(shader_,"size");
+    sizeLoc_=glGetUniformLocation(shader_,"size3");
+    teamLoc_=glGetUniformLocation(shader_,"team"); timeLoc_=glGetUniformLocation(shader_,"time");
+    shadowLoc_=glGetUniformLocation(shader_,"shadowPass");
     fogScaleLoc_=glGetUniformLocation(shader_,"fogScale"); fogOnLoc_=glGetUniformLocation(shader_,"fogOn");
     rotationsLoc_=glGetUniformLocation(shader_,"boneRot[0]");
     shiftsLoc_=glGetUniformLocation(shader_,"boneShift[0]");
     glUniform1i(glGetUniformLocation(shader_,"terrain"),0);
     glUniform1i(glGetUniformLocation(shader_,"body"),1);
     glUniform1i(glGetUniformLocation(shader_,"fogMap"),2);
-    glUniform1f(sizeLoc_,1);
+    glUniform3f(sizeLoc_,1,1,1); glUniform1f(shadowLoc_,0); glUniform4f(teamLoc_,0,0,0,0);
+    // A stencil buffer lets each pixel take one shadow, so overlapping casters do not stack.
+    GLint bits=0;
+    glGetIntegerv(GL_STENCIL_BITS,&bits);
+    if (glGetError()!=GL_NO_ERROR || bits==0) {
+        bits=0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER,GL_STENCIL,GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE,&bits);
+        glGetError();
+    }
+    stencil_=bits>0;
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1,&tileArray_); glBindTexture(GL_TEXTURE_2D_ARRAY,tileArray_);
     GLint limit=0;
@@ -263,6 +339,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     uploadTerrainLayers(tiles);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    sharpen(GL_TEXTURE_2D_ARRAY);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glActiveTexture(GL_TEXTURE2);
@@ -302,7 +379,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
                 }
                 for (int j : order) {
                     land.push_back(corners[j]);
-                    if (plane!=map.water.end()) { Vertex v=corners[j]; v.p.z=plane->second; water.push_back(v); }
+                    if (plane!=map.water.end()) { Vertex v=corners[j]; v.layer=plane->second-v.p.z; v.p.z=plane->second; water.push_back(v); }
                 }
             }
         }
@@ -316,7 +393,8 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         b.batch.upload(m.vertices,m.indices,false);
         if (m.rig && m.rig->parents.size()<=maxBones) { b.batch.uploadSkin(m); b.skinned=b.batch.skin!=0; }
         b.texture=imageTexture(m.texture);
-        bodies_.emplace(&m,b);
+        for (const auto& part : m.parts) b.parts.emplace_back(Model::Part{part.first,part.count,{}},imageTexture(part.texture));
+        bodies_.emplace(&m,std::move(b));
     }
     std::vector<Vertex> ring, solid;
     for (int i=0;i<40;++i) {
@@ -336,7 +414,10 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
 
 Renderer::~Renderer() {
     for (auto& p : patches_) { p.land.clear(); p.water.clear(); }
-    for (auto& [m,b] : bodies_) { b.batch.clear(); glDeleteTextures(1,&b.texture); }
+    for (auto& [m,b] : bodies_) {
+        b.batch.clear(); glDeleteTextures(1,&b.texture);
+        for (auto& [part,tex] : b.parts) glDeleteTextures(1,&tex);
+    }
     ring_.clear(); solid_.clear();
     glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_);
     glDeleteProgram(shader_);
@@ -368,20 +449,23 @@ bool Renderer::visible(const Patch& p) const {
     }
     return hi[0]>=0 && lo[0]<=1 && hi[1]>=0 && lo[1]<=1;
 }
-void Renderer::pose(Vec3 offset,float angle,int mode,float size) const {
+void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size) const {
     glUniform3f(offsetLoc_,offset.x,offset.y,offset.z);
     glUniform2f(angleLoc_,std::cos(angle),std::sin(angle)); glUniform1i(modeLoc_,mode);
-    glUniform1f(sizeLoc_,size);
+    glUniform3f(sizeLoc_,size.x,size.y,size.z);
 }
-void Renderer::begin(const Camera& camera) {
-    cam_=camera; cam_.aspect=float(width_)/float(height_);
-    glClearColor(.05f,.07f,.07f,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+void Renderer::begin(const Camera& camera,float seconds) {
+    cam_=camera; cam_.aspect=float(width_)/float(height_); seconds_=seconds;
+    queue_.clear(); discs_.clear();
+    glClearColor(.05f,.07f,.07f,1); glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|(stencil_ ? GL_STENCIL_BUFFER_BIT : 0));
     glEnable(GL_DEPTH_TEST); glDisable(GL_BLEND); glUseProgram(shader_);
     glUniform3f(cameraLoc_,cam_.focus.x,cam_.focus.y,cam_.focus.z);
     glUniform2f(scaleLoc_,1/(cam_.half*cam_.aspect),1/cam_.half);
     auto r=cam_.right(), f=cam_.forward();
     glUniform4f(basisLoc_,r.x,r.y,f.x,f.y);
-    glUniform4f(tintLoc_,0,0,0,0); glUniform1f(fogOnLoc_,1);
+    glUniform4f(tintLoc_,0,0,0,0); glUniform4f(teamLoc_,0,0,0,0); glUniform1f(fogOnLoc_,1);
+    glUniform1f(timeLoc_,std::fmod(seconds_,628.3f)); glUniform1f(shadowLoc_,0);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY,tileArray_);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D,fog_);
     pose({},0,0);
@@ -389,9 +473,10 @@ void Renderer::begin(const Camera& camera) {
     glActiveTexture(GL_TEXTURE1);
 }
 void Renderer::model(const DrawModel& item) {
-    auto it=bodies_.find(item.model);
-    if (it==bodies_.end()) return;
-    const auto& body=it->second;
+    if (bodies_.contains(item.model)) queue_.push_back(item);
+}
+void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
+    const auto& body=bodies_.at(item.model);
     const Model& m=*item.model;
     if (body.skinned) {
         static_assert(sizeof(Quat)==4*sizeof(float) && sizeof(Vec3)==3*sizeof(float));
@@ -400,21 +485,53 @@ void Renderer::model(const DrawModel& item) {
         glUniform4fv(rotationsLoc_,count,&palette_.rotations.front().w);
         glUniform3fv(shiftsLoc_,count,&palette_.shifts.front().x);
     }
-    glUniform4f(tintLoc_,item.tint.r,item.tint.g,item.tint.b,item.tint.a);
+    if (!shadowPass) {
+        glUniform4f(tintLoc_,item.tint.r,item.tint.g,item.tint.b,item.tint.a);
+        glUniform4f(teamLoc_,item.team.r,item.team.g,item.team.b,item.team.a);
+    }
     glUniform1f(fogOnLoc_,item.fogged ? 1.f : 0.f);
-    pose(item.pos,item.angle,body.skinned ? 4 : 1);
-    glBindTexture(GL_TEXTURE_2D,body.texture);
-    body.batch.draw();
+    pose(item.pos,item.angle,body.skinned ? 4 : 1,item.scale);
+    if (body.parts.empty()) {
+        glBindTexture(GL_TEXTURE_2D,body.texture);
+        body.batch.draw();
+    } else for (const auto& [part,tex] : body.parts) {
+        glBindTexture(GL_TEXTURE_2D,tex);
+        body.batch.drawRange(part.first,part.count);
+    }
 }
-void Renderer::disc(Vec3 at,float radius,Color c,bool filled) {
-    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-    glUniform4f(tintLoc_,c.r,c.g,c.b,c.a); glUniform1f(fogOnLoc_,1);
-    pose({at.x,at.y,at.z+.06f},0,3,radius);
-    (filled ? solid_ : ring_).draw();
-    pose({},0,0,1);
-    glDisable(GL_BLEND);
+void Renderer::disc(Vec3 at,float radius,Color c,bool filled) { discs_.push_back({at,radius,c,filled}); }
+void Renderer::flush() {
+    glActiveTexture(GL_TEXTURE1);
+    if (stencil_) {
+        // Shadow pass: every caster flattened along the sun onto its ground plane,
+        // darkening each pixel at most once.
+        glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glEnable(GL_STENCIL_TEST); glStencilFunc(GL_EQUAL,0,0xFF); glStencilOp(GL_KEEP,GL_KEEP,GL_INCR); glStencilMask(0xFF);
+        glUniform1f(shadowLoc_,1);
+        for (const auto& item : queue_) if (item.shadow && item.tint.a<.5f) drawBody(item,true);
+        glUniform1f(shadowLoc_,0);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND); glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST);
+    }
+    for (const auto& item : queue_) drawBody(item,false);
+    glUniform4f(teamLoc_,0,0,0,0);
+    if (!discs_.empty()) {
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glUniform1f(fogOnLoc_,1);
+        for (const auto& d : discs_) {
+            glUniform4f(tintLoc_,d.color.r,d.color.g,d.color.b,d.color.a);
+            pose({d.at.x,d.at.y,d.at.z+.06f},0,3,{d.radius,d.radius,d.radius});
+            (d.filled ? solid_ : ring_).draw();
+        }
+        glDisable(GL_BLEND);
+    }
+    glUniform4f(tintLoc_,0,0,0,0);
+    pose({},0,0);
+    queue_.clear(); discs_.clear();
 }
 void Renderer::water() {
+    flush();
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
     glUniform1f(fogOnLoc_,1); glUniform4f(tintLoc_,0,0,0,0);
     pose({},0,2);
