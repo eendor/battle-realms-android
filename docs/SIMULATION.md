@@ -39,6 +39,16 @@ These rules are marked in code. The workbook or the decompiled code does not yet
 * Magic objects (`CreateMagicAtTarget`) emit a `Gear` event as a visual placeholder. The game does not yet simulate them.
 * Lotus and Wolf battle gear acquired through non-building rules (for example `LOTUS_EAT_PEASANT`) has no acquisition building and cannot be bought yet.
 
+## Melee against buildings
+
+Range to a building is measured from the unit's edge to the building's footprint edge.
+
+Blocked navigation cells round the footprint out to whole 1 u cells, so the nearest standing point can be up to one cell beyond the edge. Melee weapons therefore get 1.25 cells of slack against buildings, and melee units walk all the way to the approach point. This is provisional.
+
+Before this rule, units stopped `reach × 0.8 + 0.6` short of a point already 0.8 u outside the footprint. Short-reach units (the Swordsman and Samurai, `MaxRange` 0.5) then stood beside the building without ever swinging.
+
+`check_match <game> melee` orders a Swordsman onto an enemy Peasant Hut. It requires the Swordsman to walk in, swing and destroy the hut: 650 hp in 165 s with 165 swings. The same test fails on the old rule ("never swung").
+
 ## Pathfinding and movement
 
 A* runs on 8-connected cells with octile cost, no corner cutting and a node budget. When the goal is unreachable it returns the path to the closest node found. Paths are string-pulled using an exact Amanatides-Woo cell traversal. Units replan every two seconds and when blocked. They slide along an axis around grazed corners. A unit that stays stuck for about four seconds abandons the move. Formation slots fan group moves out on a square grid. Soft separation pushes overlapping units apart, except units that are harvesting or building. This prevents stacking and deadlock.

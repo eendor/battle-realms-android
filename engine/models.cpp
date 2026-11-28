@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include <map>
 
 namespace br {
 namespace {
@@ -55,9 +56,10 @@ Rig parseRig(View skeleton, View weights, const std::string& id) {
     uint32_t children=r.get<uint32_t>(), clips=r.get<uint32_t>();
     r.take(4+size_t(children)*4);
     rig.local = array<Vec3>(r,bones);
-    r.take(size_t(bones)*(sizeof(Vec3)+sizeof(Quat)));
+    rig.world = array<Vec3>(r,bones);
+    rig.worldRot = array<Quat>(r,bones);
     for (uint32_t i=0; i<bones; ++i) {
-        r.string();
+        rig.names.push_back(canonical(r.string()));
         r.take(4);
         int parent = r.get<int32_t>();
         require(parent >= -1 && parent < int(i), "Unsupported LSK parent order");
@@ -258,6 +260,165 @@ std::optional<std::string> ModelLibrary::find(const std::string& name) const {
     return it->second;
 }
 
+namespace {
+// Bind pose of a skeleton without clips or weights (attachment skeletons such as D_Peasant_Sickle.lsk).
+struct BindPose { std::vector<std::string> names; std::vector<Vec3> pos; std::vector<Quat> rot; };
+BindPose parseBind(View bytes) {
+    Reader r(bytes);
+    require(r.get<uint32_t>()==101,"Unsupported LSK version");
+    uint32_t bones=r.get<uint32_t>(), children=r.get<uint32_t>();
+    r.take(8+size_t(children)*4);
+    require(bones>0 && bones<=4096,"Invalid bone count");
+    BindPose b;
+    r.take(size_t(bones)*sizeof(Vec3));
+    b.pos=array<Vec3>(r,bones);
+    b.rot=array<Quat>(r,bones);
+    for (uint32_t i=0;i<bones;++i) { b.names.push_back(canonical(r.string())); r.take(16); }
+    return b;
+}
+Quat conj(Quat q) { return {q.w,-q.x,-q.y,-q.z}; }
+// Unit attachment record in an LMD: 0x67, a counted UTF-16 descriptor path, then i32 fields.
+// Proven fields: [2] parent bone in the unit LSK, [4] 1 when the attachment has its own skeleton,
+// [5] pivot bone index in that skeleton, [8] initially attached (1) or held in reserve (0).
+struct AttachRecord { std::string path; int parent, ownSkeleton, pivot, visible; };
+std::vector<AttachRecord> attachmentRecords(View b) {
+    std::vector<AttachRecord> out;
+    for (size_t i=0;i+9<b.size();++i) {
+        if (b[i]!=0x67 || b[i+1] || b[i+2] || b[i+3] || b[i+4]) continue;
+        uint32_t n; std::memcpy(&n,b.data()+i+5,4);
+        if (n<5 || n>300 || i+9+size_t(n)*2+11*4>b.size()) continue;
+        std::string path;
+        for (uint32_t k=0;k<n;++k) {
+            char16_t c=char16_t(b[i+9+k*2]|b[i+10+k*2]<<8);
+            if (!c) break;
+            path.push_back(c<0x80 ? char(c) : '?');
+        }
+        path=canonical(path);
+        if (!path.ends_with(".lmd")) continue;
+        int32_t f[11];
+        std::memcpy(f,b.data()+i+9+size_t(n)*2,sizeof f);
+        out.push_back({path,f[2],f[4],f[5],f[8]});
+        i+=8+size_t(n)*2;
+    }
+    return out;
+}
+bool handBone(const std::string& name) { return name.find("hand")!=name.npos || name.find("attached")!=name.npos; }
+}
+
+// Rigid unit attachments (heads, hands, hats, weapons, buckets, rice packs). Each record names a
+// nested descriptor whose mesh is either bone-local (no skeleton) or authored around a pivot bone
+// of its own skeleton. Vertices move into the unit bind space with the parent bone LSK bind pose
+// and are skinned 100% to that bone, so the existing palette animates them.
+void ModelLibrary::attach(Model& m,View lmd,const std::string& descriptor,std::vector<std::string>& warnings) {
+    auto& rig=*m.rig;
+    auto records=attachmentRecords(lmd);
+    if (records.empty()) return;
+    std::map<std::string,Image> sheets;
+    auto sheet=[&](const std::string& name) -> const Image* {
+        auto path=find(name);
+        if (!path) return nullptr;
+        auto [it,fresh]=sheets.try_emplace(*path);
+        if (fresh) { try { it->second=decodeTga(archive_.read(*path)); } catch (const std::exception&) { it->second={}; } }
+        return it->second.w ? &it->second : nullptr;
+    };
+    // Carried items and the hand item they displace (peasants: bucket in the left hand, rice pack in the right).
+    auto carryOf=[](const std::string& path) -> uint8_t {
+        auto s=stem(path);
+        if (s.find("bucket")!=s.npos) return Model::CarryWater;
+        if (s.ends_with("_rice") || s.find("ricepack")!=s.npos) return Model::CarryRice;
+        return 0;
+    };
+    std::map<int,uint8_t> carriedAt;   // parent bone -> carry bit
+    for (auto& r : records) if (r.visible) if (auto c=carryOf(r.path)) carriedAt[r.parent]|=c;
+    struct Pick { const AttachRecord* rec; uint8_t need, forbid; };
+    std::vector<Pick> picks;
+    std::map<std::string,std::vector<const AttachRecord*>> byPath;
+    for (auto& r : records) byPath[r.path].push_back(&r);
+    for (auto& [path,list] : byPath) {
+        auto s=stem(path);
+        if (s.ends_with("_lp") || s.ends_with("_lphp") || s.ends_with("_blood")) continue;
+        std::vector<const AttachRecord*> shown;
+        for (auto* r : list) if (r->visible) shown.push_back(r);
+        if (shown.empty()) continue;
+        // The same item attached twice (a hat on the head or in the hand): keep the body placement.
+        const AttachRecord* main=shown.front();
+        for (auto* r : shown) if (size_t(r->parent)<rig.names.size() && !handBone(rig.names[size_t(r->parent)])) { main=r; break; }
+        uint8_t carry=carryOf(path), forbid=0;
+        if (!carry) if (auto it=carriedAt.find(main->parent); it!=carriedAt.end()) forbid=it->second;
+        picks.push_back({main,carry,forbid});
+        // While the hand is busy its usual item moves to its reserve placement (the sickle to the belt).
+        if (forbid) for (auto* r : list) if (r!=main && r->parent!=main->parent) { picks.push_back({r,forbid,0}); break; }
+    }
+    // The body becomes part 0 so each attachment can bind its own texture sheet.
+    if (m.parts.empty()) m.parts.push_back({0,uint32_t(m.indices.size()),m.texture});
+    for (auto& [rec,need,forbid] : picks) {
+        if (rec->parent<0 || size_t(rec->parent)>=rig.world.size()) { warnings.push_back("attachment_bone model="+descriptor+" item="+rec->path); continue; }
+        auto nested=find(rec->path);
+        if (!nested) { warnings.push_back("attachment_missing model="+descriptor+" item="+rec->path); continue; }
+        auto names=descriptorNames(archive_.read(*nested));
+        // Some items nest one more descriptor that names the mesh (L_BrotherThree_Blades -> _Blades_Attached).
+        if (std::none_of(names.begin(),names.end(),[](auto& n){ return n.ends_with(".lms"); })) {
+            auto inner=names;
+            for (auto& n : inner) if (n.ends_with(".lmd")) if (auto x=find(n)) for (auto& y : descriptorNames(archive_.read(*x))) names.push_back(y);
+        }
+        std::string mesh, lsk, tex;
+        for (auto& n : names) {
+            auto s=stem(n);
+            if (n.ends_with(".lsk") && lsk.empty()) lsk=n;
+            if (n.ends_with(".tga") && tex.empty() && !s.ends_with("_damaged")) tex=n;
+            if (!n.ends_with(".lms") || s.ends_with("_lp") || s.ends_with("_blood")) continue;
+            if (mesh.empty() || (s.ends_with("_hp") && !stem(mesh).ends_with("_hp"))) mesh=n;
+        }
+        auto meshPath=mesh.empty() ? std::nullopt : find(mesh);
+        if (!meshPath) { warnings.push_back("attachment_mesh model="+descriptor+" item="+rec->path); continue; }
+        Model piece; std::string material;
+        try { parseMesh(archive_.read(*meshPath),piece,material); }
+        catch (const std::exception& e) { warnings.push_back("attachment_mesh model="+descriptor+" item="+rec->path+" reason="+e.what()); continue; }
+        if (m.vertices.size()+piece.vertices.size()>65535) { warnings.push_back("attachment_skipped model="+descriptor+" reason=16-bit index limit"); continue; }
+        // Pivot: the attachment skeleton bone the record names; without a skeleton the mesh is bone-local.
+        Vec3 pivotPos{}; Quat pivotRot{};
+        if (rec->ownSkeleton && !lsk.empty()) {
+            if (auto lp=find(lsk)) {
+                try {
+                    auto b=parseBind(archive_.read(*lp));
+                    size_t i=size_t(std::clamp(rec->pivot,0,int(b.pos.size())-1));
+                    pivotPos=b.pos[i]; pivotRot=b.rot[i];
+                } catch (const std::exception& e) { warnings.push_back("attachment_skeleton model="+descriptor+" item="+rec->path+" reason="+e.what()); }
+            }
+        }
+        Quat inv=conj(pivotRot), parentRot=rig.worldRot[size_t(rec->parent)];
+        Vec3 parentPos=rig.world[size_t(rec->parent)];
+        bool bindSpace=false;
+        if (!(rec->ownSkeleton && !lsk.empty()) && !piece.vertices.empty()) {
+            Vec3 c{};
+            for (auto& v : piece.vertices) c=c+v.p;
+            c=c*(1.f/float(piece.vertices.size()));
+            Vec3 d=c-parentPos;
+            bindSpace=dot(d,d)<dot(c,c);
+        }
+        if (bindSpace) { inv={}; parentRot={}; parentPos={}; pivotPos={}; }
+        uint32_t span=uint32_t(rig.spans.size());
+        rig.spans.push_back({uint32_t(rig.weights.size()),1});
+        rig.weights.push_back({uint32_t(rec->parent),1.f});
+        auto base=uint16_t(m.vertices.size());
+        for (auto v : piece.vertices) {
+            Vec3 local=inv.rotate(v.p-pivotPos);
+            v.p=parentRot.rotate(local)+parentPos;
+            v.n=normalized(parentRot.rotate(inv.rotate(v.n)));
+            m.vertices.push_back(v);
+            m.positionIndex.push_back(span);
+            m.height=std::max(m.height,v.p.z);
+        }
+        Model::Part part{uint32_t(m.indices.size()),uint32_t(piece.indices.size()),{},need,forbid};
+        for (auto i : piece.indices) m.indices.push_back(uint16_t(i+base));
+        auto dot=material.rfind('.');
+        const Image* img=sheet((dot==material.npos ? material : material.substr(0,dot))+".tga");
+        if (!img && !tex.empty()) img=sheet(tex);
+        part.texture=img ? *img : m.texture;
+        m.parts.push_back(std::move(part));
+    }
+}
+
 // Wolf buildings (W_Keep.lmd and friends) have no mesh of their own. Their descriptor
 // nests piece descriptors from the same folder (W_Keep_Building01..04.lmd), each naming
 // one mesh and one texture sheet, authored in the building's model space; the GENERIC
@@ -381,9 +542,26 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
             for (auto index : m.positionIndex) require(index<rig.spans.size(),"Skin does not fit mesh");
             m.rig=std::move(rig);
         } catch (const std::runtime_error& error) {
-            warnings.push_back("model_animation model="+descriptor+" fallback=bind_pose reason="+error.what());
+            bool rescued=false;
+            for (auto& w : weights) {
+                if (w==chosenWeight) continue;
+                auto lsk=find(skeleton), lwt=find(w), lms=find(stem(w)+".lms");
+                if (!lsk || !lwt || !lms) continue;
+                try {
+                    Model alt; std::string altMaterial;
+                    parseMesh(archive_.read(*lms),alt,altMaterial);
+                    auto rig=parseRig(archive_.read(*lsk),archive_.read(*lwt),stem(skeleton));
+                    for (auto index : alt.positionIndex) require(index<rig.spans.size(),"Skin does not fit mesh");
+                    alt.label=m.label; alt.texture=m.texture; alt.rig=std::move(rig);
+                    m=std::move(alt);
+                    rescued=true;
+                    break;
+                } catch (const std::runtime_error&) {}
+            }
+            if (!rescued) warnings.push_back("model_animation model="+descriptor+" fallback=bind_pose reason="+error.what());
         }
     }
+    if (m.rig) attach(m,archive_.read(*lmd),descriptor,warnings);
     return m;
 }
 }

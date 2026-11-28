@@ -202,3 +202,33 @@ Next steps:
 * Use `ShadowShape` / `ShadowLength` for prop shadows.
 * Effect emitters (fireflies, butterflies).
 * Wolf construction and ruins attachment states.
+
+## Unit heads and weapons, animation timing, melee against buildings, 2026-11-28
+
+### Fixes
+* **Missing heads, hands and weapons.** Unit bodies leave out the head, forearms, hands and calves, and every hat, weapon and carried item is a rigid attachment. `ModelLibrary::attach` now decodes the descriptor's attachment records: parent bone, own-skeleton flag, pivot bone, initial-attachment flag. It places each piece with the LSK bind pose and skins it to its parent bone; docs/MODELS.md has the details.
+  * Peasants show the bucket only while fetching water and the rice pack only while carrying rice. Their sickle moves to the belt while the rice pack is in hand.
+  * `W_Hurler` falls back to its matching `_LP` mesh/weight pair, so it is skinned with head and weapon.
+  * `check_models`: 0 warnings.
+  * Contact sheets for every unit and Zen Master in all four clans (Dragon 19, Serpent 21, Lotus 21, Wolf 18) are in the ignored `generated/model-audit/`. Each shows its head and its weapons or items.
+* **Animation timing.** Clip durations are real seconds (frames at 30 fps, keys normalised 0–1), so per-clip playback was already right. Three fixes:
+  * The animation clock now advances with the simulation speed. At 6–8× it ran at 1×, so units glided while barely moving their legs.
+  * Walk and run clips are scaled by the terrain speed factor, so feet follow the ground.
+  * Long attack clips are fitted into the sim's 0.9 s swing window instead of being cut halfway: the Spearman's swing is 1.93 s.
+
+  `Battle_Realms_F.exe` has a user `GameSpeed` setting (a 0–10 value, also sent to multiplayer games as `sgamespeed`). Its mapping to the tick rate is not decoded, so no faster default is assumed. The `*TimeScaleMultiplier` strings belong to Battle Gear abilities (Data_Abilities), not to a global rate.
+* **Unit scale.** The workbook has no model scale, so models stay 1:1, the PC proportion (peasant 2.0–2.3 u, Peasant Hut 5.0 u, Dojo 5.5 u). Phones now start the camera closer: about 4.2 u of half-height per inch of screen height, clamped to 9–15 u.
+* **Build tray.** The unit card and portrait grid are hidden while the tray is open, so no building button is covered.
+* **Melee units never hit buildings.** Units stopped short of the approach point while range was measured to the footprint edge, so 0.5 u swords never swung. The new rule is in docs/SIMULATION.md. `check_match <game> melee` passes (a Swordsman destroys a 650 hp hut in 165 s), and the same test fails on the old rule.
+
+### Checks
+Host, all passing:
+* `check_models` and `check_skirmish --verify-multiplayer`;
+* `check_rules` and `check_sound`;
+* `check_match` scenario, melee, `crash 12`, and a full 1v1 (Dragon won at 21.4 min);
+* 18 Python tests.
+
+Phone (`SS7TX4VWVCZ9ZLVW`):
+* The arm64-v8a APK built and installed.
+* The visual audit reached the in-game HUD from the native menus, and the match loaded in 1.9 s at 60 FPS.
+* The USB link then repeatedly dropped (adb `waiting for device`, truncated `screencap` streams), even while idle. The fresh `03-ingame-hud.png`, `04-unit-closeup.png` and `05-build-tray.png` must be recaptured once the connection is stable: `python tools/check_android_game.py -s SS7TX4VWVCZ9ZLVW --audit-only`.

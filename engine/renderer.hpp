@@ -40,6 +40,7 @@ struct DrawModel {
     Color team{0,0,0,0};   // player colour rim light (Data_TeamColors), strength in alpha
     Vec3 scale{1,1,1};     // per-axis scale (placed map props)
     bool shadow{true};     // casts a planar directional shadow
+    uint8_t show{};        // Model::Carry bits: which carried attachments (bucket, rice pack) are out
 };
 
 // Frame order: begin (terrain) -> model/disc calls are queued -> water() flushes

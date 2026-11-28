@@ -106,7 +106,7 @@ std::vector<uint8_t> render(const Model& m,float yaw) {
         }
     };
     if (m.parts.empty()) drawRange(0,uint32_t(m.indices.size()),m.texture);
-    else for (auto& p : m.parts) drawRange(p.first,p.count,p.texture);
+    else for (auto& p : m.parts) if (!p.need) drawRange(p.first,p.count,p.texture);   // idle: no carried items
     // 2x2 box downsample; colour is premultiplied by coverage so silhouettes stay smooth.
     std::vector<uint8_t> out(size_t(tile)*tile*4);
     for (int y=0;y<tile;++y) for (int x=0;x<tile;++x) {

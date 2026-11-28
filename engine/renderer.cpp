@@ -393,7 +393,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         b.batch.upload(m.vertices,m.indices,false);
         if (m.rig && m.rig->parents.size()<=maxBones) { b.batch.uploadSkin(m); b.skinned=b.batch.skin!=0; }
         b.texture=imageTexture(m.texture);
-        for (const auto& part : m.parts) b.parts.emplace_back(Model::Part{part.first,part.count,{}},imageTexture(part.texture));
+        for (const auto& part : m.parts) b.parts.emplace_back(Model::Part{part.first,part.count,{},part.need,part.forbid},imageTexture(part.texture));
         bodies_.emplace(&m,std::move(b));
     }
     std::vector<Vertex> ring, solid;
@@ -495,6 +495,7 @@ void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
         glBindTexture(GL_TEXTURE_2D,body.texture);
         body.batch.draw();
     } else for (const auto& [part,tex] : body.parts) {
+        if ((item.show&part.need)!=part.need || (item.show&part.forbid)) continue;
         glBindTexture(GL_TEXTURE_2D,tex);
         body.batch.drawRange(part.first,part.count);
     }

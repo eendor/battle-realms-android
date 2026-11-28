@@ -66,6 +66,9 @@ struct Weight { uint32_t bone; float weight; };
 enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, Count };
 struct Rig {
     std::vector<Vec3> local, bind;
+    std::vector<Vec3> world;        // LSK bind-pose bone positions (model space)
+    std::vector<Quat> worldRot;     // LSK bind-pose bone orientations, w-first
+    std::vector<std::string> names; // bone names
     std::vector<int32_t> parents;
     std::vector<Span> spans;
     std::vector<Weight> weights;
@@ -87,7 +90,9 @@ struct Model {
     std::optional<Rig> rig;
     Image texture;
     // Multi-piece assemblies (Wolf buildings) draw index ranges with their own texture sheets.
-    struct Part { uint32_t first, count; Image texture; };
+    // need/forbid: Model::Carry bits that must be set / clear in DrawModel::show for the part to draw.
+    struct Part { uint32_t first, count; Image texture; uint8_t need{}, forbid{}; };
+    enum Carry : uint8_t { CarryWater=1, CarryRice=2 };
     std::vector<Part> parts;
     float height{};
     Vec2 lo{}, hi{};  // horizontal mesh bounds
@@ -105,6 +110,7 @@ public:
     Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings);
     std::optional<std::string> find(const std::string& basename) const;
 private:
+    void attach(Model& m,View lmd,const std::string& descriptor,std::vector<std::string>& warnings);
     std::optional<Model> assemble(const std::vector<std::string>& names,const std::string& label,std::vector<std::string>& warnings);
     Archive& archive_;
     std::unordered_map<std::string,std::string> byName_;

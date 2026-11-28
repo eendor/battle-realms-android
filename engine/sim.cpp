@@ -558,11 +558,18 @@ void World::attack(Entity& u,Entity& t) {
     const Weapon& w=weaponFor(u,d);
     if (!w.valid()) { u.order=Order::Idle; return; }
     float reach=std::max(.4f,w.maxRange);
-    if (d>reach+.15f) {
+    // Range to a building is measured to its footprint edge (gap). Blocked navigation cells
+    // round the footprint out to whole 1 u cells, so the closest standing point can be up to
+    // about one cell beyond the edge: melee units get that much slack against buildings.
+    bool building=t.kind==Kind::Building;
+    float slack=building && w.cls!=2 ? Grid::cell*1.25f : 0.f;
+    if (d>reach+slack+.15f) {
         if (u.stance==Stance::StandGround) { u.target=-1; return; }
-        Vec2 at=t.kind==Kind::Building ? edgeTowards(t,u.pos) : t.pos;
-        if (travel(u,at,t.kind==Kind::Building ? reach*.8f+.6f : reach*.8f+radius(u)+radius(t)) &&
-            gap(*this,u,t)>reach+1.f) {
+        Vec2 at=building ? edgeTowards(t,u.pos) : t.pos;
+        // Walk right up to the approach point for buildings; stopping reach*0.8 short of it left
+        // short-reach melee units (0.5 u swords) standing just outside range without swinging.
+        if (travel(u,at,building ? (w.cls==2 ? reach*.8f+.6f : .3f) : reach*.8f+radius(u)+radius(t)) &&
+            gap(*this,u,t)>reach+slack+1.f) {
             u.ignore=t.id; u.ignoreUntil=seconds()+8; u.target=-1;
             if (u.order==Order::Attack) u.order=Order::Idle;
         }

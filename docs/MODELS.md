@@ -47,10 +47,45 @@ Not used yet: the attachment records' bone indices and the construction and ruin
 
 `check_models` now requires every Wolf building to assemble with textured pieces. The Keep has 4 pieces and 754 vertices, the Quarry 5 pieces, and the Town Square 2. The contact sheet `generated/model-audit/wolf-buildings.png` shows the assembled meshes.
 
+### Unit attachments (heads, hands, hats, weapons, carried items)
+
+A unit's skinned body mesh (`D_Peasant_HP.lms`) leaves out the head, forearms, hands and calves. These, the hats and weapons, and the carried bucket and rice pack are rigid attachments listed in the unit descriptor.
+
+**Attachment record.** Each record is a `0x67` tag, a counted UTF-16 path to a nested `.lmd`, then i32 fields. The proven fields are:
+
+| Field | Meaning | Peasant example |
+| --- | --- | --- |
+| [2] | parent bone index in the unit LSK | Head → 6 `Neck`, LArm → 12 `L Forearm`, Bucket → 16 `Bone_Attached_lhand`, Sickle → 0 `Pelvis` or 17 `Bone_Attached_rhand` |
+| [4] | 1 when the attachment has its own skeleton | |
+| [5] | pivot bone index in that skeleton | Sickle: 0 `bone Pelvis`, 1 `Bone_Attached_rhand` |
+| [8] | initially attached (1) or held in reserve (0) | Samurai: sword in hand 1, at the belt 0, bow on the back 1, alternate bow and arrow 0 |
+
+The descriptor's state scripts (`EnableAttachment(n)` / `DisableAttachment(n)`, n = record order) switch records at run time. Their string table is sorted and referenced by index, so the scripts themselves are not decoded yet.
+
+**Placement.** The unit LSK stores each bone's bind-pose world position and orientation (w-first quaternion) after the local offsets. Applying the Neck's orientation (−90° about Y) turns the head mesh's +X onto model +Z.
+* An attachment with no skeleton (`D_Peasant_Head`, `D_Peasant_Rice`) is authored in bone-local space. Its mesh becomes parent rotation × p + parent position.
+* An attachment with a skeleton (`D_Peasant_Sickle.lsk`, `D_Peasant_Hat.lsk`, `D_Samurai_Sword.lsk`) is authored around the pivot bone that field [5] selects. It becomes parent rotation × (pivot rotation⁻¹ × (p − pivot position)) + parent position.
+* A few skeleton-less pieces are already in bind space (`L_MasterWarlock` arms): their centre lies nearer the parent bone than the origin, and they are used as-is.
+
+`ModelLibrary::attach` appends every placed piece to the unit mesh, skinned 100% to its parent bone, as a `Model::Part` with its own texture sheet. The GPU palette therefore animates heads and weapons with the body. It also:
+* prefers `_HP` meshes;
+* skips `_LP`, `_LPHP` and `_Blood` variants;
+* follows one more nested descriptor when the first names no mesh (`L_BrotherThree_Blades` → `_Blades_Attached`).
+
+**Which records draw.** These choices are port decisions until the state scripts are decoded:
+* Records with field [8] = 1 draw.
+* An item attached twice (the peasant hat on the head or in the hand) keeps the body placement.
+* Buckets draw only while a peasant carries water (`DrawModel::show` / `Model::CarryWater`), and the rice pack only while carrying rice. Meanwhile the hand item they displace moves to its reserve placement: the peasant's sickle goes from the hand to the belt.
+
+**Mismatched weights.** `W_Hurler`'s HP weights name 19 bones while its LSK has 18. The loader now retries the descriptor's other mesh/weight pairs, and `W_Hurler_LP` matches. The Hurler is now skinned, with head and weapon.
+
+`generated/model-audit/<clan>-units.png` shows every unit and Zen Master for the four clans (19 + 21 + 21 + 18). `check_models` reports no warnings.
+
+**Scale.** The workbook has no model scale (`HeightAdjustment` is 0 for every unit, and `Data_Models` has no scale column), so models draw 1:1. That is the PC proportion: Dragon Peasant 2.0–2.3 u, Peasant Hut 5.0 u, Dojo 5.5 u. The phone default camera frames about 4.2 world units of half-height per inch of screen height (half-height 9–15 u) instead of shrinking or enlarging models.
+
 ### Map props
 
 World-object descriptors often name a mesh that does not match their stem (`Tree01.lmd` → `Mesh\WorldObjects\Flora\Flora_Tree1.lms`). The loader also tries every mesh a descriptor lists. The map record format and the kind → model chain are in docs/LEVELS.md. All 147 object kinds placed on the 97 multiplayer maps resolve: 97 to meshes, and 50 to effect emitters or creature spawns with no static mesh.
 
 Known gaps:
-* `W_HURLER` has an incompatible LSK.
 * Three workbook button records are absent from Interface.H2O: `Lotus_Button_Cultivated_Rice_Field`, `Wolf_Button_Cultivated_Rice_Field` and `Lotus_Button_Absorption`.

@@ -56,6 +56,46 @@ std::vector<int> owned(World& w,int player,int type) {
     return ids;
 }
 
+// Regression: a melee Swordsman ordered onto an enemy building walks in, swings, and destroys it.
+int melee() {
+    Fixture f("[ZE] Crescent Island.bre",{0,3});
+    MatchSetup setup; setup.players={{3,false},{0,false}}; setup.town=2; setup.army=2; setup.seed=11;
+    World w(f.catalog,f.map,setup);
+    int sword=unitNamed(f.rules,"UNIT_S_SWORDSMAN");
+    const auto& kind=f.catalog.unit(sword);
+    require(kind.melee.valid() && kind.melee.maxRange<=.75f,"Swordsman should be a short-reach melee unit");
+    int hut=typeNamed(f.catalog,"BUILDING_D_PEASANTHUT");
+    // An enemy hut a short walk from the Swordsman, away from both villages.
+    Vec2 site=w.grid().nearestOpen({w.players()[0].start.x*.5f+w.players()[1].start.x*.5f,
+                                    w.players()[0].start.y*.5f+w.players()[1].start.y*.5f},12);
+    int target=w.placeBuilding(1,hut,site,true);
+    require(target>=0,"Could not place the enemy hut");
+    Vec2 from=w.grid().nearestOpen({site.x+9,site.y+3},12);
+    int id=w.spawnUnit(0,sword,from);
+    float hp0=w.get(target)->hp;
+    Command c{Command::Attack,0,{id},site,target};
+    w.issue(c);
+    int swings=0;
+    while (w.get(target) && w.seconds()<600) {
+        w.step();
+        for (auto& ev : w.events) {
+            if (ev.type==Event::Attack && ev.entity==id) ++swings;
+        }
+        w.events.clear();
+        auto* s=w.get(id);
+        require(s!=nullptr,"Swordsman died before finishing the hut");
+        if (w.seconds()>40 && swings==0) {
+            const auto* b=w.get(target);
+            throw std::runtime_error("Swordsman never swung: order "+std::to_string(int(s->order))+" at "+
+                std::to_string(s->pos.x)+","+std::to_string(s->pos.y)+" hut hp "+std::to_string(b ? b->hp : 0));
+        }
+    }
+    require(!w.get(target),"Enemy hut not destroyed within ten minutes");
+    std::cout<<"Swordsman destroyed an enemy Peasant Hut ("<<hp0<<" hp) in "<<w.seconds()<<" s: "<<swings
+             <<" swings\n";
+    return 0;
+}
+
 int scenario() {
     Fixture f("[ZE] Crescent Island.bre",{0,3});
     for (auto& w : f.catalog.warnings) std::cerr<<"warning "<<w<<'\n';
@@ -341,6 +381,7 @@ int main(int argc,char** argv) {
         std::string mode=argv[2];
         if (mode=="scenario") return scenario();
         if (mode=="crash") return crash(argc>3 ? std::stoi(argv[3]) : 12);
+        if (mode=="melee") return melee();
         if (mode=="match") return match(argc>3 ? std::stof(argv[3]) : 7200.f,argc>4 ? argv[4] : "[ZE] Crescent Island.bre",
                                         argc>5 ? std::stoi(argv[5]) : 0,argc>6 ? std::stoi(argv[6]) : 3,argc>7 ? uint32_t(std::stoul(argv[7])) : 7);
         return 2;

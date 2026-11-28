@@ -223,6 +223,7 @@ private:
     int multiFinger_{-1};
     std::string toast_; float toastUntil_{};
     float clock_{}, accumulator_{};
+    float animClock_{};   // animation time: advances with the simulation speed, stops while paused
     std::vector<Vec2> prev_;
     std::vector<Corpse> corpses_;
     std::vector<std::pair<Vec3,float>> birds_;
@@ -250,7 +251,10 @@ private:
         mode_=Mode::Normal; force_=false; paused_=false; corpses_.clear(); prev_.clear(); overLogged_=false;
         auto start=w().players()[me()].start;
         cam_.focus={start.x,start.y,m_.terrain.map.floor(start.x,start.y)};
-        cam_.half=15; cam_.yaw=defaultYaw;
+        // Same 1:1 model scale as the PC game, but a phone screen is ~2.5 inches tall: start closer
+        // (about 4.2 world units of half-height per inch), so a 2 u peasant reads clearly.
+        float inches=float(h_)/std::max(1.f,density_*160.f);
+        cam_.half=std::clamp(4.2f*inches,9.f,15.f); cam_.yaw=defaultYaw;
         if (audio_) audio_->music(m_.args.clan,false);
         renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
     }
@@ -579,7 +583,7 @@ void Game::layout() {
         }
     }
     // --- Bottom-centre: the selected-unit card between the two thumb clusters
-    if (!selection_.empty()) {
+    if (!selection_.empty() && mode_!=Mode::Tray) {
         float lo=left_ ? gridEdge+P : leftEdge+P, hi=left_ ? leftEdge-P : gridEdge-P;
         float cw=std::min(hi-lo,U*7.5f), ch=U*2.3f;
         if (cw>U*3) {
@@ -658,9 +662,25 @@ void Game::drawWorld() {
         }
         const auto& k=cat.unit(e.type);
         float angle=e.facing-kPi/2;
-        float anim=e.anim==Anim::Melee || e.anim==Anim::Missile ? e.animTime : t+float(e.id%7)*.37f;
-        if (auto it=unitModel_.find(e.type); it!=unitModel_.end()) {
-            DrawModel d{it->second,at,angle,anim,e.anim};
+        float anim=animClock_+float(e.id%7)*.37f;
+        const Model* um=nullptr;
+        if (auto it=unitModel_.find(e.type); it!=unitModel_.end()) um=it->second;
+        if (um && um->rig) {
+            const auto& clip=um->rig->clip(e.anim);
+            if (e.anim==Anim::Melee || e.anim==Anim::Missile) {
+                // The sim holds an attack pose for 0.9 s per swing; long swings (Spearman 1.93 s)
+                // are fitted into that window instead of being cut off half way.
+                anim=e.animTime*std::max(1.f,clip.duration/.9f);
+            } else if (e.anim==Anim::Walk || e.anim==Anim::Run) {
+                // Feet follow the ground: the clip's root motion is the base speed, scaled by terrain.
+                anim*=std::clamp(k.ground[size_t(world.ground(e.pos))],.4f,1.2f);
+            }
+        }
+        if (um) {
+            DrawModel d{um,at,angle,anim,e.anim};
+            // Carried items: bucket while fetching water, rice pack while carrying rice.
+            if (e.carryWater>0 || (e.job==Resource::Water && e.order==Order::Deliver)) d.show|=Model::CarryWater;
+            if (e.carryRice>0) d.show|=Model::CarryRice;
             d.team={tc.r,tc.g,tc.b,.55f};
             renderer_->model(d);
         }
@@ -1560,6 +1580,7 @@ void Game::events() {
 void Game::simulate(float dt) {
     if (paused_ || w().over()) return;
     accumulator_+=dt*float(m_.args.speed);
+    animClock_+=dt*float(m_.args.speed);
     int steps=0;
     while (accumulator_>=Dt && steps<8*m_.args.speed) {
         auto& ents=w().entities();
