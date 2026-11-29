@@ -137,6 +137,35 @@ void Audio::clanEffect(int clan,const std::string& column) {
 void Audio::clanSpeech(int clan,const std::string& column) {
     play(load(speech_,bank_.clanSpeech(clan,column)),1,false,true,false);
 }
+void Audio::abilityCue(AbilityCue cue) {
+    const size_t index=size_t(cue);
+    if (!device_ || index>=abilityCues_.size()) return;
+    if (!abilityCues_[index]) {
+        // Original procedural UI/world cues; no recorded sound assets shipped.
+        // Each class has its own frequency contour, length and texture.
+        struct Shape { float low,high,length,noise; };
+        static constexpr std::array<Shape,size_t(AbilityCue::Count)> shapes{{
+            {330,520,.17f,.04f}, {440,880,.24f,0}, {670,1050,.20f,.02f},
+            {1000,300,.18f,.18f}, {250,500,.30f,.01f}, {920,420,.24f,.06f},
+            {140,45,.36f,.65f}, {90,440,.32f,.15f}, {160,75,.42f,.55f}, {550,105,.28f,.02f}
+        }};
+        const auto& shape=shapes[index];
+        size_t count=size_t(rate*shape.length);
+        auto pcm=std::make_shared<std::vector<int16_t>>(2*count);
+        uint32_t seed=0x7a19u+uint32_t(index); float phase=0;
+        for (size_t i=0;i<count;++i) {
+            float f=float(i)/float(count), hz=shape.low+(shape.high-shape.low)*f;
+            phase+=6.2831853f*hz/rate;
+            seed=1664525u*seed+1013904223u;
+            float noise=(float(seed>>16)/32767.5f-1.f)*shape.noise;
+            float attack=std::min(1.f,f*25.f), envelope=attack*(1-f)*(1-f);
+            float sample=(std::sin(phase)*.65f+std::sin(phase*1.5f)*.2f+noise)*envelope*10000.f;
+            (*pcm)[2*i]=(*pcm)[2*i+1]=int16_t(std::clamp(sample,-32768.f,32767.f));
+        }
+        abilityCues_[index]=std::move(pcm);
+    }
+    play(abilityCues_[index],.55f,false,false,false);
+}
 void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const std::string& wavHint) {
     if (!device_ || archivePath.empty()) return;
     try {

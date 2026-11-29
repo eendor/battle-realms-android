@@ -165,7 +165,7 @@ struct Finger {
 };
 // Ground feedback for an order: expanding rings plus a dropping arrow, as on the PC console.
 struct Marker { Vec3 at; float time; bool attack; int target{-1}; };
-struct WorldFx { Vec3 at; float time; float life; float radius; Color color; bool shockwave{}; };
+struct WorldFx { Vec3 at; float time; float life; float radius; Color color; bool shockwave{}; Renderer::AbilityVisual style{Renderer::AbilityVisual::Aura}; };
 struct BloodBurst { Vec3 at; Vec2 direction; float damage,time; uint32_t seed; };
 struct BuildingHit { int entity; Vec3 at; Vec2 direction; float damage,time,radius; uint32_t seed; };
 
@@ -265,6 +265,7 @@ private:
     std::unique_ptr<Renderer> renderer_;
     std::unique_ptr<Audio> audio_;
     size_t audioWarningsLogged_{};
+    std::array<float,size_t(Audio::AbilityCue::Count)> lastAbilityCue_{};
     void logAudioWarnings(const Event* ev=nullptr) {
         if (!audio_) return;
         const auto& warnings=audio_->warnings();
@@ -673,7 +674,14 @@ void Game::layout() {
                 bool on=std::any_of(units.begin(),units.end(),[&](int i){ auto* x=w().get(i); return x->ability==abId && x->abilityOn; });
                 Sprite icon;
                 for (auto& [gid,g] : cat.gear) if (g.ability==abId && (icon=sprite(g.name))) break;
-                put(Act::Ability,abId,col,row,icon,a.usage==2 ? "Aim" : "Gear",on);
+                const char* label=a.consumeCorpse ? "Raise" : a.shareDamage>0 ? "Link" :
+                    a.stealRice>0 || a.stealWater>0 || a.removeEnemyUpgrade ? "Steal" :
+                    a.killSelf ? "Burst" : a.disableAttack ? "Blind" : a.healthPercent>0 || a.cleanse ? "Heal" :
+                    a.createUnit>=0 ? "Summon" : a.usage==2 ? "Aim" : "Gear";
+                bool ready=on || std::any_of(units.begin(),units.end(),[&](int i){return w().canCastAbility(*w().get(i),abId);});
+                auto& button=put(Act::Ability,abId,col,row,icon,label,on,ready);
+                if (a.yinyangCost>0) button.sub=std::to_string(int(a.yinyangCost))+" YY";
+                else if (a.staminaCost>0) button.sub=std::to_string(int(a.staminaCost))+" SP";
                 advance();
             }
         }
@@ -718,6 +726,16 @@ void Game::layout() {
             auto& tp=put(Act::TowerPower,-1,col,row,art_.attack,"Power",ready,ready);
             tp.sub=ready ? "Ready" : std::to_string(int(building->towerCharge*100))+"%";
             next();
+        }
+        if (k.dockCount>0 && k.dockUnit>=0) {
+            if (!building->garrison.empty() && row<=2) { put(Act::Ungarrison,-1,col,row,art_.exitTower,"Exit"); next(); }
+            if (k.dockSpawn<0 && cat.abilities.contains(k.dockAbility) && row<=2) {
+                const auto& a=cat.abilities.at(k.dockAbility);
+                bool ready=w().dockReady(*building);
+                auto& sw=put(Act::Ability,k.dockAbility,col,row,art_.attack,"Sweep",ready,ready);
+                sw.sub=std::to_string(int(std::max(0.f,a.yinyangCost)))+" YY";
+                next();
+            }
         }
         if (k.upgradeTo>=0 && cat.buildings.contains(k.upgradeTo)) {
             const auto& uk=cat.building(k.upgradeTo);
@@ -1017,7 +1035,15 @@ void Game::drawWorld() {
                 : effect.stunned || effect.disarmed ? Color{1.f,.75f,.18f,.85f}
                 : effect.healPerSecond>0 ? Color{.25f,1.f,.45f,.85f} : Color{.35f,.7f,1.f,.65f};
             renderer_->abilityAura(at,k.radius*1.8f,c,.5f+.5f*std::sin(t*4.f+effect.ability));
+            if (effect.linkTarget>=0 && effect.shareDamage>0 && e.id<effect.linkTarget) {
+                const auto* linked=world.get(effect.linkTarget);
+                if (linked && !linked->hidden && world.visible(me(),linked->pos) &&
+                    std::hypot(e.pos.x-linked->pos.x,e.pos.y-linked->pos.y)<=effect.linkRange)
+                    renderer_->abilityLink(at,{linked->pos.x,linked->pos.y,linked->z},t);
+            }
         }
+        if (e.raised) renderer_->abilityPulse(at,k.radius*1.4f,{.65f,.4f,1.f,.65f},
+            .5f+.5f*std::sin(t*2.f),Renderer::AbilityVisual::Raise);
         if (sel.contains(e.id)) renderer_->disc(at,k.radius*1.7f,{1,.9f,.3f,.95f},false);
         else if (e.owner>=0) renderer_->disc(at,k.radius*1.35f,{team.r,team.g,team.b,.55f},false);
         if (sel.contains(e.id) && mine(e)) {
@@ -1026,15 +1052,21 @@ void Game::drawWorld() {
             else if (e.stance==Stance::Guard) anchor(e.guardPost,{.25f,1.f,.5f,.85f});
         }
     }
-    for (const auto& d : world.entities()) {
-        if (d.corpseLeft<=0 || !world.visible(me(),d.pos)) continue;
+    for (const auto& d : world.corpses()) {
+        if (d.left<=0 || !world.visible(me(),d.pos)) continue;
         Vec3 pos{d.pos.x,d.pos.y,d.z};
         if (cat.unit(d.type).organic)
             renderer_->bloodPool(d.pos,std::max(.65f,cat.unit(d.type).radius*1.8f),d.facing,
-                                 .9f*std::sqrt(d.corpseLeft/CorpseLifetime));
+                                 .9f*std::sqrt(d.left/CorpseLifetime));
         if (auto it=unitModel_.find(d.type); it!=unitModel_.end())
-            renderer_->corpse({it->second,pos,d.facing-kPi/2,0.f,Anim::Death},CorpseLifetime-d.corpseLeft,d.corpseLeft);
+            renderer_->corpse({it->second,pos,d.facing-kPi/2,0.f,Anim::Death},CorpseLifetime-d.left,d.left);
         else renderer_->disc(pos,.45f,{.35f,.29f,.24f,.8f},true);
+    }
+    for (const auto& sweep:world.sweeps()) {
+        if (!world.visible(me(),sweep.pos)) continue;
+        Vec3 at{sweep.pos.x,sweep.pos.y,m_.terrain.map.floor(sweep.pos.x,sweep.pos.y)+.12f};
+        renderer_->abilitySweep(at,{sweep.destination.x-sweep.pos.x,sweep.destination.y-sweep.pos.y},
+                                sweep.radius,t);
     }
     // Persistent magic zones (Burning Tar, Caltrops, Mines, Zen Arrow vision, Poison Gas, Watchtower powers)
     for (const auto& z : world.zones()) {
@@ -1093,7 +1125,7 @@ void Game::drawWorld() {
         float f=std::clamp((clock_-fx.time)/std::max(.05f,fx.life),0.f,1.f);
         if (f>=1.f) continue;
         if (fx.shockwave) { renderer_->shockwave(fx.at,fx.radius,f); continue; }
-        renderer_->abilityAura(fx.at,fx.radius,fx.color,f);
+        renderer_->abilityPulse(fx.at,fx.radius,fx.color,f,fx.style);
     }
     for (const auto& burst : bloodBursts_) {
         float phase=(clock_-burst.time)/.65f;
@@ -1412,6 +1444,11 @@ void Game::drawCard(const Button& b) {
         // Real blue stamina meter (exhausted turns amber-red), using Console_Meter_Large!
         drawBar(tx,by,tw,bh,e->stamina/std::max(1.f,k.stamina),e->exhausted ? Rgba{.85f,.32f,.22f,1} : Rgba{.28f,.72f,1.f,1},false);
         by+=bh*1.18f;
+        if (e->raised) {
+            cardText(tx,by,"Summon "+std::to_string(int(std::ceil(e->summonLeft)))+"s / "+
+                     std::to_string(e->summonRiceUpkeep)+" R/s",F*.54f,{.76f,.57f,1,1});
+            return;
+        }
         // Show all Battle Gear icons on this unit.
         float gx=tx, gs=std::min(b.y+b.h-by-b.h*.05f,bh*2.2f);
         for (int abId : e->gearAbilities) {
@@ -1477,6 +1514,16 @@ void Game::drawCard(const Button& b) {
                 drawBar(tx,by,tw,bh,1.f-e->techLeft/std::max(1.f,tk.seconds),{.9f,.75f,.4f,1},true);
                 cardText(tx+bh*.35f,by+(bh-F*.54f*1.15f)*.5f,"Researching "+tk.name,F*.54f,{1,1,1,.98f});
                 by+=bh*1.16f;
+            } else if (k.dockCount>0 && k.dockUnit>=0) {
+                cardText(tx,by,"Docked "+std::to_string(e->garrison.size())+"/"+std::to_string(k.dockCount)+
+                         (w().dockReady(*e) ? "  Ready" : "  Charging"),F*.58f,{1,.92f,.7f,1});
+                by+=F*.78f;
+                if (int(e->garrison.size())>=k.dockCount && k.dockTime>0) {
+                    drawBar(tx,by,tw,bh,1.f-e->dockLeft/std::max(.01f,k.dockTime),{.9f,.65f,.25f,1},true);
+                    by+=bh*1.18f;
+                }
+                float ps=std::min(b.y+b.h-by-b.h*.04f,bh*1.8f);
+                if (ps>8*density_) if (Sprite portrait=unitPortrait(k.dockUnit)) cv.image(portrait.tex,tx,by,ps,ps,portrait.uv);
             } else if (k.watchtower) {
                 cardText(tx,by,"On Tower: "+std::to_string(e->garrison.size())+"/2   Power: "+std::to_string(int(e->towerCharge*100))+"%",F*.58f,{1,.92f,.7f,1});
                 by+=F*.78f;
@@ -1615,7 +1662,7 @@ void Game::drawHud() {
     float L=safeL(), T=safeT();
     drawResources(L,T);
     if (mode_==Mode::AttackMove || mode_==Mode::Reticle || mode_==Mode::Place || mode_==Mode::Tray || mode_==Mode::WaterRice || mode_==Mode::Patrol) {
-        std::string tip=mode_==Mode::AttackMove ? "Tap ground or minimap to attack-move" : mode_==Mode::Reticle ? "Tap a target for the battle gear" :
+        std::string tip=mode_==Mode::AttackMove ? "Tap ground or minimap to attack-move" : mode_==Mode::Reticle ? (selectedBuilding() ? "Tap a sweep destination" : "Tap a target for the ability") :
                         mode_==Mode::WaterRice ? "Tap rice crops or fire to water (tap Auto for nearest)" :
                         mode_==Mode::Patrol ? "Tap ground or minimap for the patrol waypoint" :
                         mode_==Mode::Tray ? "Choose a building" : "Drag to place, then confirm";
@@ -1781,7 +1828,9 @@ void Game::tapWorld(Vec2 p,bool doubleTap) {
     int target=pick(p);
     auto* t=w().get(target);
     if (mode_==Mode::Reticle) {
-        Command c{Command::UseAbility,0,selectedUnits(),{g.x,g.y},target};
+        auto* bd=selectedBuilding();
+        Command c{Command::UseAbility,0,selectedUnits(),{g.x,g.y},bd ? bd->id : target};
+        if (bd) c.value=m_.catalog.building(bd->type).dockAbility;
         issue(c); mode_=Mode::Normal; return;
     }
     if (mode_==Mode::WaterRice) {
@@ -1895,6 +1944,7 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
         }
         else if (b.act==Act::Summon) toast("Needs Yin-Yang points, rice and water");
         else if (b.act==Act::Gear) toast("Not enough rice or water");
+        else if (b.act==Act::Ability) toast(selectedBuilding() ? "Needs docked units, charge and resources" : "Needs stamina, charge or resources");
         else if (b.act==Act::Technique) toast("Needs more Yin-Yang points");
         else if (b.act==Act::Upgrade) toast("Needs 150 Rice and 150 Water");
         else if (b.act==Act::CallPeasant && m_.catalog.units.contains(b.value)) {
@@ -2019,8 +2069,10 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     case Act::CancelMode: mode_=Mode::Normal; break;
     case Act::Ability: {
         const auto& a=m_.catalog.abilities.at(b.value);
+        if (auto* bd=selectedBuilding(); bd && w().dockReady(*bd)) { mode_=Mode::Reticle; break; }
         std::vector<int> users;
-        for (int id : units) if (w().abilityReady(*w().get(id),b.value)) users.push_back(id);
+        for (int id : units) if (w().canCastAbility(*w().get(id),b.value) ||
+            (w().get(id)->ability==b.value && w().get(id)->abilityOn)) users.push_back(id);
         issue({Command::SelectAbility,0,users,{},-1,b.value});
         if (a.usage==2) { selection_=users; mode_=Mode::Reticle; }
         else issue({Command::ToggleAbility,0,users});
@@ -2121,7 +2173,11 @@ void Game::finger(const SDL_Event& e) {
         if (b.act==Act::Minimap) {
             if (done.moved) { focusMinimap(b,p,true); return; }
             Vec2 at; minimapPoint(b,p,at);
-            if (mode_==Mode::Patrol && !selectedUnits().empty()) {
+            if (mode_==Mode::Reticle && selectedBuilding()) {
+                const auto* bd=selectedBuilding();
+                issue({Command::UseAbility,0,{},at,bd->id,m_.catalog.building(bd->type).dockAbility});
+                mode_=Mode::Normal;
+            } else if (mode_==Mode::Patrol && !selectedUnits().empty()) {
                 issue({Command::Patrol,0,selectedUnits(),at}); mode_=Mode::Normal; voice(SoundBank::Voice::Walk);
             } else if (!done.moved && held>=.5f && !selectedUnits().empty()) {
                 Command c{mode_==Mode::AttackMove ? Command::AttackMove : Command::Move,0,selectedUnits(),at};
@@ -2264,6 +2320,16 @@ void Game::events() {
         };
         const auto feedback=inspectEventFeedback(world,m_.terrain.map,ev,viewer);
         if (feedback.issue) { report(feedback.issue); continue; }
+        auto cue=[&](Audio::AbilityCue kind) {
+            auto& next=lastAbilityCue_[size_t(kind)];
+            if (audio_ && (feedback.visible || ev.player==viewer) && clock_>=next) {
+                audio_->abilityCue(kind); next=clock_+.18f;
+            }
+        };
+        auto abilityFx=[&](Renderer::AbilityVisual style,Color color,float radius,float life) {
+            if (feedback.visible && fx_.size()<48)
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,life,radius,color,false,style});
+        };
         // Feedback is non-authoritative; protect the match from a malformed
         // notification while retaining an exact diagnostic if a lookup regresses.
         try {
@@ -2318,18 +2384,44 @@ void Game::events() {
             }
             break;
         case Event::Magic:
-            if (feedback.visible && fx_.size()<48) {
-                Color mc=ev.value==0 ? Color{.35f,1.f,.55f,.9f} : Color{.72f,.45f,1.f,.9f};
-                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+0.9f},clock_,0.85f,1.8f,mc});
-            }
+            if (auto it=m_.catalog.abilities.find(ev.value); it!=m_.catalog.abilities.end() && it->second.dot)
+                abilityFx(Renderer::AbilityVisual::Expire,{.42f,.95f,.22f,.9f},2.f,1.f);
+            else abilityFx(Renderer::AbilityVisual::Aura,{.72f,.45f,1.f,.9f},1.8f,.85f);
+            cue(Audio::AbilityCue::Cast);
             break;
-        case Event::Heal: case Event::Cleanse: case Event::Raise:
-            if (feedback.visible && fx_.size()<48) {
-                Color c=ev.type==Event::Heal ? Color{.25f,1.f,.45f,.95f}
-                        : ev.type==Event::Cleanse ? Color{.25f,.9f,1.f,.95f}
-                        : Color{.75f,.35f,1.f,.95f};
-                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,1.f,1.6f,c});
-            }
+        case Event::Heal:
+            abilityFx(Renderer::AbilityVisual::Cleanse,{.25f,1.f,.45f,.95f},1.6f,1.f); cue(Audio::AbilityCue::Heal);
+            break;
+        case Event::Cleanse:
+            abilityFx(Renderer::AbilityVisual::Cleanse,{.25f,.9f,1.f,.95f},2.f,1.f); cue(Audio::AbilityCue::Cleanse);
+            break;
+        case Event::Raise:
+            abilityFx(Renderer::AbilityVisual::Raise,{.75f,.35f,1.f,.95f},2.f,1.2f); cue(Audio::AbilityCue::Raise);
+            if (ev.player==viewer) toast("Corpse raised");
+            break;
+        case Event::Link:
+            abilityFx(Renderer::AbilityVisual::Link,{.25f,.95f,1.f,.95f},1.7f,.8f); cue(Audio::AbilityCue::Link);
+            if (ev.player==viewer && ev.damage==0) toast("Damage link active");
+            break;
+        case Event::Steal:
+            abilityFx(Renderer::AbilityVisual::Theft,{1.f,.85f,.28f,.95f},2.f,1.1f); cue(Audio::AbilityCue::Steal);
+            if (ev.player==viewer) toast("Resources recovered");
+            break;
+        case Event::Sacrifice:
+            abilityFx(Renderer::AbilityVisual::Sacrifice,{1.f,.2f,.1f,.95f},3.5f,1.1f); cue(Audio::AbilityCue::Sacrifice);
+            combatUntil_=clock_+12;
+            break;
+        case Event::Disarm:
+            abilityFx(Renderer::AbilityVisual::Blind,{1.f,.93f,.5f,.95f},1.9f,.6f); cue(Audio::AbilityCue::Disarm);
+            break;
+        case Event::SweepStarted: case Event::SweepHit:
+            abilityFx(Renderer::AbilityVisual::Sweep,{1.f,.42f,.1f,.95f},2.5f,.8f); cue(Audio::AbilityCue::Sweep);
+            if (ev.type==Event::SweepStarted && ev.player==viewer) toast("Sweep unleashed");
+            combatUntil_=clock_+12;
+            break;
+        case Event::SummonExpired:
+            abilityFx(Renderer::AbilityVisual::Expire,{.58f,.47f,.7f,.9f},1.5f,.8f); cue(Audio::AbilityCue::Expire);
+            if (ev.player==viewer) toast("Summon faded");
             break;
         case Event::Attack:
             if (feedback.visible) {

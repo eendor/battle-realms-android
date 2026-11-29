@@ -39,6 +39,9 @@ struct Ability {
     int createUnit{-1}, maxCreated{0}, riceCost{0}, waterCost{0};
     // Optional generic ability extensions for authored rulesets.
     bool cleanse{}, consumeCorpse{};
+    float targetRange{}, summonLifetime{}, summonRiceUpkeep{}, shareDamage{}, knockback{}, fire{};
+    float stealRice{}, stealWater{}, upgradeRefund{};
+    bool removeEnemyUpgrade{};
 };
 struct TechniqueKind {
     int type{-1}, clan{-1}, building{-1}, rice{}, water{}, yinyang{};
@@ -120,6 +123,24 @@ struct StatusEffect {
     float dotDps{0};
     float healPerSecond{0};
     int sourcePlayer{-1};
+    int linkTarget{-1};
+    float shareDamage{}, linkRange{};
+};
+
+struct Corpse {
+    int entity{-1}, owner{-1}, type{-1};
+    Vec2 pos{};
+    float z{}, facing{}, left{};
+};
+
+// A transient summoned effect with deterministic travel and one hit per target.
+struct Sweep {
+    int owner{-1}, source{-1}, ability{-1};
+    Vec2 pos{}, destination{};
+    float radius{}, speed{}, damage{}, knockback{}, fire{}, left{};
+    int damageClass{3};
+    bool affectUnits{true}, affectBuildings{true};
+    std::set<int> hit;
 };
 
 struct MagicZone {
@@ -150,6 +171,8 @@ struct Entity {
     float horseHp{0};
     int garrisonedIn{-1};     // Watchtower entity id when garrisoned
     int masterUnit{-1};       // owner unit id for summoned wolves
+    bool raised{};
+    float summonLeft{}, summonRiceUpkeep{};
     float stamina{}, cooldown{}, work{}, lastHit{-100}, animTime{};
     Anim anim{Anim::Idle};
     int carryRice{}, carryWater{};  // milli-units, compared against 1000 * clan capacity
@@ -167,6 +190,9 @@ struct Entity {
     bool complete{true};
     BuildingStage buildingStage{BuildingStage::Idle};
     float stageLeft{};
+    float dockLeft{};
+    bool dockAimed{};
+    Vec2 dockTarget{};
     std::deque<int> queue;     // units waiting inside
     std::vector<int> garrison; // units garrisoned in Watchtower or docked in Monument/Tower/Throne
     int storedHorses{0};       // horses stabled in a Stables
@@ -192,7 +218,7 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
@@ -240,6 +266,8 @@ public:
     const std::vector<RiceNode>& rice() const { return rice_; }
     const std::vector<Projectile>& projectiles() const { return shots_; }
     const std::vector<MagicZone>& zones() const { return zones_; }
+    const std::vector<Corpse>& corpses() const { return corpses_; }
+    const std::vector<Sweep>& sweeps() const { return sweeps_; }
     std::vector<Event> events;  // cleared by the caller
     uint64_t tick() const { return tick_; }
     float seconds() const { return tick_*Dt; }
@@ -276,6 +304,8 @@ public:
     int placeBuilding(int player,int type,Vec2 at,bool complete);
     bool gearReady(const Entity& u) const;
     bool abilityReady(const Entity& u,int abilityId) const;
+    bool canCastAbility(const Entity& u,int abilityId) const;
+    bool dockReady(const Entity& b) const;
     int trainingCandidate(const Entity& building,int output) const;
     int fogWidth() const { return fogW_; }
     int fogHeight() const { return fogH_; }
@@ -294,6 +324,8 @@ private:
     std::vector<RiceNode> rice_;
     std::vector<Projectile> shots_;
     std::vector<MagicZone> zones_;
+    std::vector<Corpse> corpses_;
+    std::vector<Sweep> sweeps_;
     std::vector<Ground> ground_;
     std::vector<std::vector<uint8_t>> fog_;
     int fogW_{}, fogH_{};
@@ -309,6 +341,8 @@ private:
     void think(Entity& u);
     void thinkWildlife(Entity& u);
     void updateZones();
+    void updateSweeps();
+    void updateCorpsesAndSummons();
     void updateEffects(Entity& u);
     void moveUnit(Entity& u,float speed);
     bool travel(Entity& u,Vec2 to,float reach);
@@ -317,7 +351,7 @@ private:
     void impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool splash);
     void knockback(Entity& target,Vec2 at,Vec2 fallback,float strength);
     void updateBuildingStages();
-    void damage(Entity& t,float amount,int damageClass,int sourcePlayer,int sourceEntity);
+    void damage(Entity& t,float amount,int damageClass,int sourcePlayer,int sourceEntity,bool allowLink=true);
     const Weapon& weaponFor(const Entity& u,float distance) const;
     int nearestEnemy(const Entity& u,float range) const;
     int nearestDropOff(const Entity& u) const;
@@ -336,6 +370,7 @@ private:
     float speedOf(const Entity& u) const;
     void applyAbility(Entity& u,const Ability& a,Vec2 at,int target);
     void applyEffectTo(Entity& target,const Ability& effectAbility,int sourcePlayer);
+    void castDock(Entity& b,const BuildingKind& k);
     void initUnitAbilities(Entity& u);
     Weapon swapped_;
 };

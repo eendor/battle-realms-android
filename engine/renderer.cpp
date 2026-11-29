@@ -555,6 +555,52 @@ void Renderer::abilityAura(Vec3 at,float radius,Color color,float phase) {
     at.z+=.25f+.65f*phase;
     disc(at,radius*.6f*(1.f-phase),{color.r,color.g,color.b,alpha*.45f},true);
 }
+void Renderer::abilityPulse(Vec3 at,float radius,Color color,float phase,AbilityVisual kind) {
+    phase=std::clamp(phase,0.f,1.f);
+    if (kind==AbilityVisual::Aura) { abilityAura(at,radius,color,phase); return; }
+    if (kind==AbilityVisual::Sacrifice || kind==AbilityVisual::Sweep) shockwave(at,radius,phase);
+    const int count=kind==AbilityVisual::Blind ? 8 : 12;
+    float alpha=color.a*(1.f-phase);
+    for (int i=0;i<count;++i) {
+        float angle=float(i)*6.2831853f/count;
+        float r=radius*(.2f+.8f*phase), z=.4f+phase;
+        switch (kind) {
+        case AbilityVisual::Cleanse: r=radius*(.9f-.6f*phase); z=.4f+2.f*phase; break;
+        case AbilityVisual::Blind: r=radius*(.1f+.9f*phase); z=1.5f; break;
+        case AbilityVisual::Link: angle+=phase*6.f; r=radius*.7f; z=.7f; break;
+        case AbilityVisual::Theft: r=radius*(1.f-phase); z=.4f+1.6f*phase; break;
+        case AbilityVisual::Sacrifice: z=.3f+2.f*std::sin(phase*3.14159265f); break;
+        case AbilityVisual::Raise: angle+=phase*8.f; r=radius*(1.f-.5f*phase); z=.2f+2.4f*phase; break;
+        case AbilityVisual::Sweep: z=.3f+phase*1.5f; break;
+        case AbilityVisual::Expire: r=radius*phase; z=.4f+1.2f*phase; break;
+        default: break;
+        }
+        Vec3 p{at.x+std::cos(angle)*r,at.y+std::sin(angle)*r,at.z+z};
+        fragment(p,.12f+.14f*(1.f-phase),kind==AbilityVisual::Blind ? 2.f : 1.f,angle,
+                 {color.r,color.g,color.b,alpha});
+    }
+    disc(at,radius*(.35f+.65f*phase),{color.r,color.g,color.b,alpha*.8f},false);
+}
+void Renderer::abilityLink(Vec3 a,Vec3 b,float phase) {
+    a.z+=.9f; b.z+=.9f;
+    for (int i=0;i<=12;++i) {
+        float t=float(i)/12.f;
+        Vec3 p=a+(b-a)*t;
+        float pulse=.5f+.5f*std::sin(phase*8.f-t*12.f);
+        disc(p,.09f+.08f*pulse,{.25f,.95f,1.f,.35f+.5f*pulse},true);
+    }
+}
+void Renderer::abilitySweep(Vec3 head,Vec2 direction,float radius,float phase) {
+    disc(head,radius,{1,.35f,.05f,.8f},false);
+    float length=std::hypot(direction.x,direction.y);
+    if (length>.001f) { direction.x/=length; direction.y/=length; }
+    for (int i=0;i<12;++i) {
+        float f=float(i)/12.f, wave=std::sin(phase*10.f+f*8.f);
+        Vec3 p{head.x-direction.x*f*radius*2.f-direction.y*wave*radius*.35f,
+               head.y-direction.y*f*radius*2.f+direction.x*wave*radius*.35f,head.z+1.2f+wave*.4f};
+        fragment(p,.25f+radius*.12f*(1.f-f),1.8f,phase+f*6.f,{1.f,.25f+.55f*(1.f-f),.08f,.9f*(1.f-f)});
+    }
+}
 void Renderer::setBloodDecal(const Image& img) {
     if (!validImage(img) || bloodDecal_) return;
     bloodDecal_=imageTexture(img);

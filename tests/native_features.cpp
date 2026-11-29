@@ -469,8 +469,11 @@ int main(int argc, char** argv) {
         check(abilities.get(victim)->hp==100 && !abilities.get(victim)->effects.empty(),
               "Timed damaging spell struck immediately or failed to affect target");
         check(abilities.get(casterId)->effects.empty(),"Enemy-only spell applied its status to its caster");
+        abilities.get(victim)->pos={60.8f,60};
+        abilities.issue({Command::Attack,1,{victim},{},casterId});
         advance(abilities,10);
         check(abilities.get(victim)->hp<100 && abilities.get(victim)->hp>90,"Periodic spell did not deal damage over time");
+        check(abilities.get(casterId)->hp==100,"Disarmed unit could still execute an explicit attack order");
         float riceBefore=abilities.players()[0].rice;
         cast(spellId);
         check(abilities.players()[0].rice==riceBefore,"Reselecting an exhausted ability restored its charge");
@@ -520,6 +523,149 @@ int main(int argc, char** argv) {
         check(support.entities()[victim].corpseLeft==0 &&
               std::any_of(support.entities().begin(),support.entities().end(),
                 [&](const auto& e){ return e.alive && e.masterUnit==casterId; }),"Corpse was not consumed to create a living unit");
+
+        // Pack 2: independent authored rules, not named commercial-game units.
+        constexpr int linkId=10020, theftId=10021, sacrificeId=10022, sweepId=10023, inertType=10024, dockType=10025;
+        testCatalog.units[inertType]=fighter; testCatalog.units[inertType].type=inertType; testCatalog.units[inertType].organic=false;
+        testCatalog.abilities[raiseId].summonLifetime=3;
+        testCatalog.abilities[raiseId].summonRiceUpkeep=2;
+        World burial(testCatalog,arena,ms);
+        int raiser=spawn(burial,0,casterType,{60,60},true);
+        int organic=spawn(burial,1,fighterType,{64,60},true);
+        int inorganic=spawn(burial,1,inertType,{65,60},true);
+        burial.destroy(organic); burial.destroy(inorganic);
+        check(burial.corpses().size()==1 && burial.corpses().front().entity==organic &&
+              burial.entities()[inorganic].corpseLeft==0,"Only organic deaths should create ground corpses");
+        burial.players()[0].rice=100;
+        burial.issue({Command::SelectAbility,0,{raiser},{},-1,raiseId});
+        burial.issue({Command::UseAbility,0,{raiser},{64,60},organic});
+        int raised=-1;
+        for (const auto& e:burial.entities()) if (e.alive && e.masterUnit==raiser) raised=e.id;
+        check(raised>=0 && burial.corpses().empty(),"Raise must consume the explicit ground corpse");
+        if (raised>=0) {
+            burial.issue({Command::SetStance,0,{raised},{},-1,int(Stance::Passive)});
+            burial.issue({Command::Move,0,{raised},{70,60},-1,-1,true});
+            float at=burial.get(raised)->pos.x;
+            advance(burial,20);
+            check(burial.get(raised) && burial.get(raised)->pos.x>at+.5f &&
+                  burial.players()[0].rice<99.f,"Raised unit must obey orders and pay its owner's upkeep");
+            advance(burial,45);
+            check(!burial.get(raised) && burial.corpses().empty(),"Expired summon survived or created a recyclable corpse");
+        }
+        int expired=spawn(burial,1,fighterType,{70,65},true); burial.destroy(expired);
+        advance(burial,int((CorpseLifetime+.5f)*TickHz));
+        check(burial.corpses().empty() && burial.entities()[expired].corpseLeft==0,"Ground corpse did not expire");
+
+        Ability link; link.type=linkId; link.usage=2; link.affectAllies=true; link.affectUnits=true;
+        link.range=5; link.targetRange=8; link.duration=3; link.shareDamage=.5f;
+        testCatalog.abilities[linkId]=link;
+        Ability theft; theft.type=theftId; theft.usage=2; theft.affectEnemies=true; theft.affectUnits=true;
+        theft.range=3; theft.dot=true; theft.damage=20; theft.duration=2; theft.stealRice=12; theft.stealWater=6;
+        theft.removeEnemyUpgrade=true; theft.upgradeRefund=.5f;
+        constexpr int stolenTech=10027;
+        TechniqueKind technology; technology.type=stolenTech; technology.yinyang=4; technology.damageBonus=.2f;
+        testCatalog.techniques[stolenTech]=technology;
+        testCatalog.abilities[theftId]=theft;
+        Ability sacrifice; sacrifice.type=sacrificeId; sacrifice.affectEnemies=true; sacrifice.affectUnits=true;
+        sacrifice.range=4; sacrifice.killSelf=true; sacrifice.damage=25; sacrifice.knockback=.8f; sacrifice.damageClassIndex=3;
+        testCatalog.abilities[sacrificeId]=sacrifice;
+        for (int id:{linkId,theftId,sacrificeId}) {
+            GearKind g; g.type=id; g.ability=id; g.innate=true; testCatalog.gear[id]=g;
+            testCatalog.units[casterType].gear.push_back(id);
+        }
+        World bond(testCatalog,arena,ms);
+        int source=spawn(bond,0,casterType,{60,60},true);
+        int partner=spawn(bond,0,fighterType,{63,60},true);
+        int striker=spawn(bond,1,fighterType,{59,60});
+        bond.get(source)->facing=3.14159265f;
+        bond.issue({Command::SelectAbility,0,{source},{},-1,linkId});
+        bond.issue({Command::UseAbility,0,{source},{63,60},partner});
+        bond.issue({Command::Attack,1,{striker},{},source}); bond.step();
+        check(std::abs(bond.get(source)->hp-95)<.05f && std::abs(bond.get(partner)->hp-95)<.05f,
+              "Damage link did not split actual incoming damage without recursion");
+        check(std::any_of(bond.events.begin(),bond.events.end(),[](auto& ev){return ev.type==Event::Link;}),
+              "Link missing feedback event");
+        bond.issue({Command::Stop,1,{striker}}); bond.issue({Command::SetStance,1,{striker},{},-1,int(Stance::Passive)});
+        advance(bond,65);
+        check(bond.get(source)->effects.empty(),"Damage link failed to expire");
+
+        World drain(testCatalog,arena,ms);
+        source=spawn(drain,0,casterType,{60,60},true);
+        int enemy=spawn(drain,1,fighterType,{63,60},true);
+        int enemy2=spawn(drain,1,fighterType,{64,60},true);
+        drain.players()[0].rice=50; drain.players()[0].water=50;
+        drain.players()[0].points=0;
+        drain.players()[1].rice=80; drain.players()[1].water=80;
+        drain.players()[1].techniques.insert(stolenTech); drain.players()[1].damageBonus=.2f;
+        drain.issue({Command::SelectAbility,0,{source},{},-1,theftId});
+        drain.issue({Command::UseAbility,0,{source},{63,60},enemy});
+        check(drain.players()[0].rice==62 && drain.players()[1].rice==68 &&
+              drain.players()[0].water==56 && drain.players()[1].water==74,
+              "Resource theft must transfer once per hostile owner and conserve totals");
+        check(!drain.players()[1].techniques.contains(stolenTech) &&
+              drain.players()[1].damageBonus==0 && drain.players()[0].points==2,
+              "Removed upgrade did not revert its bonus and return the configured point fraction");
+        advance(drain,20);
+        check(drain.get(enemy)->hp<100 && drain.get(enemy2)->hp<100,"Poison did not tick on both valid targets");
+
+        World burst(testCatalog,arena,ms);
+        source=spawn(burst,0,casterType,{60,60},true);
+        enemy=spawn(burst,1,fighterType,{62,60},true);
+        partner=spawn(burst,0,fighterType,{60,62},true);
+        int distant=spawn(burst,1,fighterType,{66,60},true);
+        burst.issue({Command::SelectAbility,0,{source},{},-1,sacrificeId});
+        burst.issue({Command::ToggleAbility,0,{source}});
+        check(!burst.get(source) && burst.get(enemy)->hp<100 && burst.get(enemy)->pos.x>62.4f &&
+              burst.get(partner)->hp==100 && burst.get(distant)->hp==100,
+              "Sacrifice did not consume caster, damage and knock back only nearby enemies");
+        check(std::any_of(burst.events.begin(),burst.events.end(),[](auto& ev){return ev.type==Event::Sacrifice;}),
+              "Sacrifice missing class-specific feedback");
+
+        Ability sweep; sweep.type=sweepId; sweep.usage=2; sweep.range=2.5f; sweep.targetRange=20;
+        sweep.damage=20; sweep.fire=0.3f; sweep.knockback=.8f; sweep.damageClassIndex=3;
+        sweep.affectEnemies=sweep.affectUnits=sweep.affectBuildings=true; sweep.yinyangCost=2;
+        testCatalog.abilities[sweepId]=sweep;
+        BuildingKind dock=structure; dock.type=dockType; dock.dockUnit=fighterType; dock.dockCount=2; dock.dockAbility=sweepId; dock.dockTime=.2f;
+        testCatalog.buildings[dockType]=dock;
+        World monument(testCatalog,arena,ms);
+        int dockId=monument.placeBuilding(0,dockType,{60,60},true);
+        int d1=spawn(monument,0,fighterType,{57,60},true), d2=spawn(monument,0,fighterType,{57,61},true);
+        enemy=spawn(monument,1,fighterType,{65,60},true);
+        enemy2=spawn(monument,1,fighterType,{70,60},true);
+        distant=spawn(monument,1,fighterType,{67,66},true);
+        int flammable=monument.placeBuilding(1,structureType,{70,62},true);
+        monument.players()[0].points=1;
+        monument.issue({Command::Enter,0,{d1,d2},{},dockId}); advance(monument,50);
+        check(monument.get(dockId)->garrison.size()==2 && monument.sweeps().empty(),
+              "Docking failed to retain the required two units until a valid cast");
+        monument.issue({Command::UseAbility,0,{}, {74,60},dockId,sweepId}); monument.step();
+        check(monument.sweeps().empty() && monument.players()[0].points==1,"Unaffordable dock cast fired");
+        monument.players()[0].points=2;
+        monument.issue({Command::UseAbility,0,{}, {74,60},dockId,sweepId}); monument.step();
+        check(monument.sweeps().size()==1 && monument.players()[0].points==0 &&
+              !monument.get(d1)->hidden && !monument.get(d2)->hidden,"Dock cast did not create a sweep and release docked units");
+        advance(monument,60);
+        check(monument.get(enemy) && monument.get(enemy2) && monument.get(distant) && monument.get(flammable) &&
+              monument.get(enemy)->hp<100 && monument.get(enemy2)->hp<100 &&
+              monument.get(enemy)->hp>=79.99f && monument.get(distant)->hp==100 &&
+              monument.get(flammable)->fire>0,"Sweep did not travel, hit once, spare off-path enemies and ignite structures");
+        check(monument.sweeps().empty(),"Sweep did not expire");
+
+        constexpr int healerType=10026;
+        auto healer=caster; healer.type=healerType; healer.healer=true; testCatalog.units[healerType]=healer;
+        World medic(testCatalog,arena,ms);
+        int medicId=spawn(medic,0,healerType,{60,60},true);
+        partner=spawn(medic,0,fighterType,{63,60},true);
+        medic.get(partner)->hp=70;
+        medic.get(partner)->effects={poison,blessing};
+        advance(medic,12);
+        check(medic.get(partner)->hp>80 && std::none_of(medic.get(partner)->effects.begin(),medic.get(partner)->effects.end(),
+              [](auto& ef){return ef.dotDps>0;}) &&
+              std::any_of(medic.get(partner)->effects.begin(),medic.get(partner)->effects.end(),
+              [](auto& ef){return ef.ability==999;}) && medic.get(medicId)->stamina<healer.stamina,
+              "Passive healer did not cleanse harmful effects while retaining buffs");
+
+        std::cout<<"generic_pack2_behavior_checked\n";
 
         // Recipe-specific call-in must select the nearest idle, eligible input.
         rules.training[structureType]={{fighterType,explosiveType,1,3},{casterType,fighterType,1,3}};

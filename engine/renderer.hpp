@@ -36,6 +36,7 @@ struct DrawModel {
 // shadows, opaque models and blended discs, then draws the animated water.
 class Renderer {
 public:
+    enum class AbilityVisual : uint8_t { Aura, Cleanse, Blind, Link, Theft, Sacrifice, Raise, Sweep, Expire };
     Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models);
     ~Renderer();
     Renderer(const Renderer&)=delete;
@@ -51,6 +52,9 @@ public:
     void shockwave(Vec3 at,float radius,float phase);
     void corpse(DrawModel item,float age,float remaining);
     void abilityAura(Vec3 at,float radius,Color color,float phase);
+    void abilityPulse(Vec3 at,float radius,Color color,float phase,AbilityVisual kind);
+    void abilityLink(Vec3 a,Vec3 b,float phase);
+    void abilitySweep(Vec3 head,Vec2 direction,float radius,float phase);
     void setBloodDecal(const Image& image);
     void bloodPool(Vec2 at,float radius,float angle,float opacity);
     void bloodSplatter(Vec3 at,Vec2 direction,float damage,float phase,uint32_t seed);

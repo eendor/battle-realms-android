@@ -58,7 +58,7 @@ Catalog Catalog::build(const Rules& rules) {
         a.createMagic=whole(r,"CreateMagicAtTarget",-1); a.magicObject=whole(r,"MagicObject",-1);
         a.range=float(num(r,"Range")); a.staminaMin=float(num(r,"MinStaminaRequired")); a.staminaCost=float(num(r,"StaminaCost"));
         a.staminaDrain=float(num(r,"StaminaDrainRate"));
-        a.duration=float(num(r,"DurationOfEffect",0));
+        a.duration=std::max(0.f,float(num(r,"DurationOfEffect",0))*.001f);
         a.moveMult=float(num(r,"MoveTimeScaleMultiplier",1));
         if (a.moveMult<=0) a.moveMult=1;
         a.attackMult=float(num(r,"AttackTimeScaleMultiplier",1));
@@ -81,6 +81,16 @@ Catalog Catalog::build(const Rules& rules) {
         // Optional extension columns in an independently authored rules workbook.
         a.cleanse=whole(r,"CleanseHarmfulEffects",0)!=0;
         a.consumeCorpse=whole(r,"ConsumeCorpse",0)!=0;
+        a.targetRange=std::max(0.f,float(num(r,"TargetRange",0)));
+        a.summonLifetime=std::max(0.f,float(num(r,"SummonLifetime",0)));
+        a.summonRiceUpkeep=std::max(0.f,float(num(r,"SummonRiceUpkeep",0)));
+        a.shareDamage=std::clamp(float(num(r,"DamageSharePercent",
+            whole(r,"RedirectDamageFromSourceToTarget",0) ? 100 : 0))/100.f,0.f,1.f);
+        a.knockback=std::max(0.f,float(num(r,"KnockbackStrength",0)));
+        a.stealRice=std::max(0.f,float(num(r,"StealRice",0)));
+        a.stealWater=std::max(0.f,float(num(r,"StealWater",0)));
+        a.removeEnemyUpgrade=whole(r,"RemoveEnemyUpgrade",0)!=0;
+        a.upgradeRefund=std::clamp(float(num(r,"GainPercentageCostOfEnemyUpgrade",0))/100.f,0.f,1.f);
         if (whole(r,"CreateUnit",0)) { a.createUnit=whole(r,"CreatedUnitType",-1); a.maxCreated=std::max(1,whole(r,"MaxCreatedUnits",1)); }
         if (whole(r,"AddStamina",0)) a.staminaAdd=float(num(r,"StaminaPercentageToAdd",0));
         a.yinyangCost=float(num(r,"YinCost",0)+num(r,"YangCost",0));
@@ -89,7 +99,13 @@ Catalog Catalog::build(const Rules& rules) {
         static constexpr std::pair<const char*,const char*> direct[]={
             {"ApplyBluntDamage","BluntDamage"},{"ApplyCuttingDamage","CuttingDamage"},{"ApplyExplosiveDamage","ExplosiveDamage"},
             {"ApplyFireDamage","FireDamage"},{"ApplyMagicalDamage","MagicalDamage"},{"ApplyPiercingDamage","PiercingDamage"}};
-        for (int k=0;k<6;++k) if (whole(r,direct[k].first,0)) { a.damage=float(num(r,direct[k].second)); a.damageClassIndex=float(k); }
+        float strongest=0;
+        for (int k=0;k<6;++k) if (whole(r,direct[k].first,0)) {
+            float damage=std::max(0.f,float(num(r,direct[k].second)));
+            a.damage+=damage;
+            if (damage>strongest) { strongest=damage; a.damageClassIndex=float(k); }
+            if (k==3) a.fire=std::clamp(damage/100.f,0.f,1.f);
+        }
         c.abilities[id]=a;
     }
     std::map<std::string,int> buildingBySquash;

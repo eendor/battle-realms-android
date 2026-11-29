@@ -15,6 +15,10 @@ inline const char* eventName(Event::Type type) {
     case Event::Upgrade: return "Upgrade"; case Event::Explosion: return "Explosion";
     case Event::Ignite: return "Ignite"; case Event::Heal: return "Heal";
     case Event::Cleanse: return "Cleanse"; case Event::Raise: return "Raise";
+    case Event::Link: return "Link"; case Event::Steal: return "Steal";
+    case Event::Sacrifice: return "Sacrifice"; case Event::Disarm: return "Disarm";
+    case Event::SweepStarted: return "SweepStarted"; case Event::SweepHit: return "SweepHit";
+    case Event::SummonExpired: return "SummonExpired";
     }
     return "Unknown";
 }
@@ -87,6 +91,8 @@ inline EventFeedback inspectEventFeedback(const World& world,const Map& terrain,
         if (ev.value<0) return fail("negative explosion radius");
         fog=floor=true; break;
     case Event::Magic: case Event::Heal: case Event::Cleanse: case Event::Raise: case Event::Birds:
+    case Event::Link: case Event::Steal: case Event::Sacrifice: case Event::Disarm:
+    case Event::SweepStarted: case Event::SweepHit: case Event::SummonExpired:
         fog=floor=true; break;
     case Event::Attack: fog=true; break;
     case Event::Ignite: case Event::Spawn: case Event::Defeat: case Event::Mount:
