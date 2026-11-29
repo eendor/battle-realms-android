@@ -81,7 +81,14 @@ public final class MapActivity extends SDLActivity {
         if (Build.VERSION.SDK_INT >= 23) {
             WindowInsets insets = decor.getRootWindowInsets();
             if (insets != null) {
-                if (Build.VERSION.SDK_INT >= 28) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets cut = insets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.displayCutout() | WindowInsets.Type.statusBars());
+                    out[0] = Math.max(out[0], cut.left);
+                    out[1] = Math.max(out[1], cut.top);
+                    out[2] = Math.max(out[2], cut.right);
+                    out[3] = Math.max(out[3], cut.bottom);
+                } else if (Build.VERSION.SDK_INT >= 28) {
                     DisplayCutout cut = insets.getDisplayCutout();
                     if (cut != null) {
                         out[0] = cut.getSafeInsetLeft(); out[1] = cut.getSafeInsetTop();
@@ -90,8 +97,8 @@ public final class MapActivity extends SDLActivity {
                 }
                 if (Build.VERSION.SDK_INT >= 29) {
                     android.graphics.Insets g = insets.getSystemGestureInsets();
-                    out[0] = Math.max(out[0], g.left); out[2] = Math.max(out[2], g.right);
-                    out[3] = Math.max(out[3], g.bottom);
+                    out[0] = Math.max(out[0], g.left); out[1] = Math.max(out[1], g.top);
+                    out[2] = Math.max(out[2], g.right); out[3] = Math.max(out[3], g.bottom);
                 }
             }
         }

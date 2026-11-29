@@ -13,7 +13,7 @@ namespace br {
 struct MenuChoice {
     enum class Mode : uint8_t { Skirmish, Campaign, Lan } mode{Mode::Skirmish};
     std::string map{"[ZE] Crescent Island.bre"}, profile{"shinja"};
-    int clan{0}, enemy{3}, hud{100}, town{1}, army{2}, speed{1};
+    int clan{0}, enemy{3}, hud{100}, town{1}, army{2}, speed{1}, difficulty{1};
     bool left{}, twist{}, fogOfWar{true};
     // Full 2-8 player skirmish / LAN configuration
     std::vector<sim::PlayerSlot> slots;
@@ -63,7 +63,7 @@ private:
     std::string directIp_{"192.168.1."};
     std::string lanStatus_;
 
-    float u() const { return 48.f*density_; }
+    float u() const { return std::max(24.f*density_,std::min(42.f*density_,float(h_)*0.085f)); }
     Sprite preview(const std::string& map,bool singlePlayer=false);
     void ensureSlots(const MenuChoice& c);
     void drawTitle();

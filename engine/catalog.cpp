@@ -234,7 +234,13 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
         }
     };
     std::set<int> summonable;
-    for (auto& [id,b] : buildings) if (b.keep && clans.contains(b.clan)) for (auto& s : b.slots) if (s.input<0) summonable.insert(s.output);
+    for (auto& [id,b] : buildings) {
+        if (!clans.contains(b.clan)) continue;
+        if (b.keep) for (auto& s : b.slots) if (s.input<0) summonable.insert(s.output);
+        if (b.dockSpawn>=0) summonable.insert(b.dockSpawn);
+    }
+    // Always load summoned creatures/units (Pack Master wolves, Soban Golem, Spirit Warriors, Monks, Horses)
+    for (auto& [aid,ab] : abilities) if (ab.createUnit>=0) summonable.insert(ab.createUnit);
     if (horseWildType>=0) summonable.insert(horseWildType);
     if (horseTrainedType>=0) summonable.insert(horseTrainedType);
     if (wolfType>=0) summonable.insert(wolfType);

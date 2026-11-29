@@ -34,8 +34,9 @@ float dist(Vec2 a,Vec2 b) { return std::hypot(a.x-b.x,a.y-b.y); }
 
 void Brain::update(World& w) {
     if (!w.players()[player_].alive || w.tick()<next_) return;
-    // Attention span sets how often the planner re-evaluates: 1 to 3 seconds.
-    next_=w.tick()+uint64_t(TickHz*(3.f-2.f*p_.attention/100.f));
+    // Attention span sets how often the planner re-evaluates, scaled by AI Difficulty.
+    float pace=difficulty_==Difficulty::Easy ? 2.5f : difficulty_==Difficulty::Normal ? 1.4f : 1.0f;
+    next_=w.tick()+uint64_t(TickHz*(3.f-2.f*p_.attention/100.f)*pace);
     economy(w);
     construct(w);
     train(w);
@@ -210,7 +211,8 @@ void Brain::train(World& w) {
 void Brain::gear(World& w) {
     const auto& cat=w.catalog();
     auto& me=w.players()[player_];
-    if (int(w.random()%100)>=p_.gearUsage) return;
+    int rate=difficulty_==Difficulty::Easy ? p_.gearUsage/3 : difficulty_==Difficulty::Normal ? (p_.gearUsage*2)/3 : p_.gearUsage;
+    if (int(w.random()%100)>=rate) return;
     std::set<int> wanted;
     for (auto& u : w.entities()) if (u.alive && u.owner==player_ && u.kind==Kind::Unit) for (int g : cat.unit(u.type).gear) wanted.insert(g);
     for (int g : wanted) {
@@ -264,8 +266,12 @@ void Brain::army(World& w) {
         }
         return;
     }
-    // Attack waves grow; aggressive profiles launch earlier.
-    int size=std::max(3,10-p_.aggressiveness/12+waves_*2);
+    // Early-game raid grace period based on AI Difficulty (Easy: 6 min, Normal: 3.5 min, Hard: immediate).
+    float graceSeconds=difficulty_==Difficulty::Easy ? 360.f : difficulty_==Difficulty::Normal ? 210.f : 0.f;
+    if (!attacking_ && w.seconds()<graceSeconds) return;
+    // Attack waves grow; aggressive profiles launch earlier, moderated by Difficulty.
+    int extraSize=difficulty_==Difficulty::Easy ? 4 : difficulty_==Difficulty::Normal ? 2 : 0;
+    int size=std::max(3,10-p_.aggressiveness/12+waves_*2+extraSize);
     if (attacking_) {
         if (force.size()<size_t(std::max(2,size/3))) { attacking_=false; return; }
         std::vector<int> idle;

@@ -10,15 +10,20 @@ struct Profile {
 };
 Profile parseProfile(std::string_view ini);
 
+enum class Difficulty : uint8_t { Easy = 0, Normal = 1, Hard = 2 };
+
 class Brain {
 public:
-    Brain(int player,Profile profile) : player_(player), p_(std::move(profile)) {}
+    Brain(int player,Profile profile,Difficulty difficulty=Difficulty::Normal)
+        : player_(player), p_(std::move(profile)), difficulty_(difficulty) {}
     void update(World& w);
     const Profile& profile() const { return p_; }
+    Difficulty difficulty() const { return difficulty_; }
     int waves() const { return waves_; }
 private:
     int player_;
     Profile p_;
+    Difficulty difficulty_{Difficulty::Normal};
     uint64_t next_{};
     int waves_{};
     bool attacking_{};

@@ -103,7 +103,7 @@ struct Catalog {
 };
 
 enum class Kind : uint8_t { Unit, Building };
-enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal };
+enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice };
 enum class Resource : uint8_t { None, Rice, Water };
 enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
 
@@ -164,7 +164,7 @@ struct Entity {
     int techResearch{-1}; float techLeft{};
     Vec2 rally{};
 };
-struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; };  // bit per player
+struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; float wateredUntil{0}; };  // bit per player
 struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; float mult; };
 
 struct Player {
@@ -186,7 +186,7 @@ struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
                 ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish,
                 TameHorse, MountHorse, Dismount, Garrison, Ungarrison, TowerPower,
-                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility } type{Move};
+                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility, WaterRice } type{Move};
     int player{};
     std::vector<int> units;
     Vec2 point{};

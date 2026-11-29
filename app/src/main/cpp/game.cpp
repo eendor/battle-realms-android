@@ -30,7 +30,7 @@ constexpr float kMarkerSeconds=1.4f;   // lifetime of an order's ground ripple a
 struct Args {
     MenuChoice::Mode mode{MenuChoice::Mode::Skirmish};
     std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"}, missionId;
-    int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0};
+    int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0}, difficulty{1};
     bool autoplay{}, left{}, twist{}, audio{true}, menu{}, fogOfWar{true};
     std::vector<sim::PlayerSlot> slots;
     std::shared_ptr<net::LanSession> lan;
@@ -116,7 +116,10 @@ struct Match {
         world=std::make_unique<World>(catalog,terrain.map,setup);
         brains.clear();
         for (size_t i=0;i<world->players().size();++i) {
-            if (world->players()[i].ai) brains.emplace_back(int(i), i==0 ? ownProfile : enemyProfile);
+            if (world->players()[i].ai) {
+                auto diff=Difficulty(std::clamp(args.difficulty,0,2));
+                brains.emplace_back(int(i), i==0 ? ownProfile : enemyProfile, diff);
+            }
         }
         campaign.reset();
         if (args.mode==MenuChoice::Mode::Campaign) {
@@ -127,8 +130,8 @@ struct Match {
 
 enum class Act {
     None, Pause, Resume, Restart, Exit, HudUp, HudDown, LeftHand, Twist, North,
-    Group, Zen, Idle, Army, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
-    Stances, Multi, Build, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
+    Group, Zen, Idle, Army, BoxSelect, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
+    Stances, Multi, Build, WaterRice, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
     Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue
 };
 enum class Look : uint8_t { Plain, Round, Tile, Pill, Chip };
@@ -147,13 +150,13 @@ struct Button {
 struct Art {
     std::array<Sprite,4> slot;           // rice, water, yin-yang, population readouts from <Clan>_Backing_Left
     Sprite yinyang, crest, panelRight, panelMiddle, roofMiddle, roofLeft;
-    Sprite stop, guard, stand, passive, attack, force, run, build, cancel, tick, look, menu, idle, army, call, stances, multi, highlight;
+    Sprite stop, guard, stand, passive, attack, force, run, build, water, cancel, tick, look, menu, idle, army, call, stances, multi, highlight;
     Sprite menuButton, portraitFrame, portraitEnemy, portraitHighlight;
     Sprite meterLarge, meterSmall, meterFull, barFull, barCover;
     Sprite arrow, arrowNext, compass, dismount, callHorse, exitTower, demolish, alertFire;
     std::array<Sprite,5> group;
 };
-enum class Mode { Normal, AttackMove, Reticle, Tray, Place };
+enum class Mode { Normal, AttackMove, Reticle, Tray, Place, WaterRice };
 struct Finger {
     SDL_FingerID id; Vec2 start, pos, last; Clock::time_point down; Uint32 downTick{};
     int button{-1}; bool moved{}, world{}; enum { Tap, Pan, Box, Ghost, MinimapDrag } kind{Tap};
@@ -161,6 +164,7 @@ struct Finger {
 struct Corpse { int type; Vec3 pos; float angle; float time; int owner; };
 // Ground feedback for an order: expanding rings plus a dropping arrow, as on the PC console.
 struct Marker { Vec3 at; float time; bool attack; int target{-1}; };
+struct WorldFx { Vec3 at; float time; float life; float radius; Color color; };
 
 class Game {
 public:
@@ -192,6 +196,7 @@ public:
         for (auto& [type,key] : m_.catalog.modelOf) if (auto it=m_.models.find(key); it!=m_.models.end() && !it->second.vertices.empty()) unitModel_[type]=&it->second;
         if (auto it=m_.models.find("@rice"); it!=m_.models.end() && !it->second.vertices.empty()) riceModel_=&it->second;
         if (m_.catalog.horseWildType>=0 && unitModel_.count(m_.catalog.horseWildType)) horseModel_=unitModel_[m_.catalog.horseWildType];
+        else if (m_.catalog.horseTrainedType>=0 && unitModel_.count(m_.catalog.horseTrainedType)) horseModel_=unitModel_[m_.catalog.horseTrainedType];
         for (auto& p : m_.terrain.map.props) {
             auto it=m_.models.find("@prop:"+m_.terrain.map.objectNames[p.kind]);
             if (it==m_.models.end()) continue;
@@ -235,6 +240,7 @@ private:
     std::array<Color,8> teamColor_{};
     Color team(const Entity& e) const { return e.owner>=0 && e.owner<8 ? teamColor_[size_t(e.owner)] : Color{.86f,.82f,.72f,1}; }
     std::vector<Marker> markers_;
+    std::vector<WorldFx> fx_;
     std::optional<DialogueCue> dialogue_;
     float dialogueUntil_{0};
     uint32_t lanTurn_{0};
@@ -251,7 +257,7 @@ private:
     std::map<SDL_FingerID,Finger> fingers_;
     Mode mode_{Mode::Normal};
     int ghostType_{-1}; Vec2 ghost_{};
-    bool force_{}, paused_{}, multiHeld_{};
+    bool force_{}, paused_{}, multiHeld_{}, boxMode_{};
     int multiFinger_{-1};
     std::string toast_; float toastUntil_{};
     float clock_{}, accumulator_{};
@@ -274,14 +280,22 @@ private:
 
     World& w() { return *m_.world; }
     const World& w() const { return *m_.world; }
-    float u() const { return 48.f*density_*hudScale_; }   // minimum 48 dp touch target
-    float pad() const { return 8.f*density_*hudScale_; }
-    float font() const { return 15.f*density_*hudScale_; }
+    // Cap HUD unit size relative to viewport height so smaller/high-DPI phones never get an oversized HUD.
+    float u() const {
+        float base=std::min(42.f*density_,float(h_)*0.090f);
+        return std::max(26.f*density_,base)*hudScale_;
+    }
+    float pad() const { return std::max(4.f*density_,u()*0.16f); }
+    float font() const { return u()*0.32f; }
+    float safeL() const { return std::max(float(insets_[0]),10.f*density_)+pad(); }
+    float safeT() const { return std::max(float(insets_[1]),14.f*density_)+pad(); }
+    float safeR() const { return float(w_)-std::max(float(insets_[2]),10.f*density_)-pad(); }
+    float safeB() const { return float(h_)-std::max(float(insets_[3]),8.f*density_)-pad(); }
     int me() const { return std::clamp(m_.args.localPlayer,0,std::max(0,int(w().players().size())-1)); }
 
     void reset() {
         selection_.clear(); boxPeasants_.clear(); for (auto& g : groups_) g.clear();
-        mode_=Mode::Normal; force_=false; paused_=false; corpses_.clear(); prev_.clear(); overLogged_=false;
+        mode_=Mode::Normal; force_=false; paused_=false; boxMode_=false; corpses_.clear(); prev_.clear(); fx_.clear(); overLogged_=false;
         dialogue_.reset(); lanTurn_=0; lanWaiting_=false;
         auto start=w().players()[me()].start;
         cam_.focus={start.x,start.y,m_.terrain.map.floor(start.x,start.y)};
@@ -424,6 +438,8 @@ void Game::loadArt() {
     if (!art_.run) art_.run=k.get("Grant_Stamina");
     art_.build=k.get(silver ? "Console_Repair_Silver" : "Console_Repair");
     if (!art_.build) art_.build=k.get("Console_Repair");
+    art_.water=k.clan("Button_Well");
+    if (!art_.water) art_.water=k.get("Dragon_Button_Well");
     art_.cancel=k.clan("Button_Cancel");
     if (!art_.cancel) art_.cancel=k.get("Dragon_Button_Cancel");
     art_.tick=k.get("Console_Tick"); art_.look=k.get("Console_Look_Here"); art_.menu=k.get("Console_Menu");
@@ -473,7 +489,7 @@ Sprite Game::unitPortrait(int type) {
 void Game::layout() {
     buttons_.clear();
     const float U=u(), P=pad();
-    float L=float(insets_[0])+P, T=float(insets_[1])+P, R=float(w_-insets_[2])-P, B=float(h_-insets_[3])-P;
+    float L=safeL(), T=safeT(), R=safeR(), B=safeB();
     auto add=[&](Act a,int v,float x,float y,float bw,float bh,std::string label,bool on=false,bool enabled=true) -> Button& {
         Button b; b.act=a; b.value=v; b.x=x; b.y=y; b.w=bw; b.h=bh; b.label=std::move(label); b.on=on; b.enabled=enabled;
         buttons_.push_back(std::move(b));
@@ -528,21 +544,24 @@ void Game::layout() {
         b.on=std::find(selection_.begin(),selection_.end(),e.id)!=selection_.end();
         zy+=U*1.15f+G;
     }
-    // --- Bottom-left: framed minimap with finder badges
-    float mm=3.3f*U;
+    // --- Bottom-left: framed minimap with finder & Box-Select toggle badges
+    float mm=2.75f*U;
     float mx=left_ ? R-mm : L, my=B-mm;
     add(Act::Minimap,-1,mx,my,mm,mm,"");
-    float fx=left_ ? mx-U-G : mx+mm+G;
+    float fx=left_ ? mx-U*.92f-G : mx+mm+G;
+    float fsz=U*.88f;
     int idle=0;
     for (auto& e : w().entities()) if (e.alive && !e.hidden && e.owner==me() && e.kind==Kind::Unit && m_.catalog.unit(e.type).peasant && e.order==Order::Idle) ++idle;
-    auto& ib=iconButton(Act::Idle,-1,fx,B-2*U-G,U,art_.idle,"Idle");
+    auto& bx=add(Act::BoxSelect,-1,fx,B-3*fsz-2*G,fsz,fsz,"Box",boxMode_);
+    bx.look=Look::Plain;
+    auto& ib=iconButton(Act::Idle,-1,fx,B-2*fsz-G,fsz,art_.idle,"Idle");
     if (idle) ib.badge=std::to_string(idle);
-    iconButton(Act::Army,-1,fx,B-U,U,art_.army,"Army");
-    float leftEdge=left_ ? fx : fx+U;   // inner edge of the minimap cluster
+    iconButton(Act::Army,-1,fx,B-fsz,fsz,art_.army,"Army");
+    float leftEdge=left_ ? fx : fx+fsz;   // inner edge of the minimap cluster
 
     // --- Bottom-right: contextual 3-column icon grid, outer column at the screen edge
     const int cols=3;
-    float cs=U*1.08f, cx0=left_ ? L : R-cols*cs-(cols-1)*G;
+    float cs=U*0.96f, cx0=left_ ? L : R-cols*cs-(cols-1)*G;
     auto cell=[&](int col,int row) {
         float x=left_ ? cx0+float(cols-1-col)*(cs+G) : cx0+float(col)*(cs+G);
         return std::pair{x,B-float(row+1)*cs-float(row)*G};
@@ -560,7 +579,8 @@ void Game::layout() {
         bool ok=w().canPlace(me(),ghostType_,ghost_);
         put(Act::Confirm,-1,2,0,art_.tick,"OK",ok,ok).look=art_.tick ? Look::Tile : Look::Plain;
         put(Act::CancelMode,-1,0,0,art_.cancel,"X");
-    } else if (mode_==Mode::Reticle || mode_==Mode::AttackMove) {
+    } else if (mode_==Mode::Reticle || mode_==Mode::AttackMove || mode_==Mode::WaterRice) {
+        if (mode_==Mode::WaterRice) put(Act::WaterRice,-1,1,0,art_.water,"Auto",true);
         put(Act::CancelMode,-1,0,0,art_.cancel,"Cancel");
     } else if (mode_==Mode::Tray) {
         // Build tray: clan's buildings with crisp names & costs, cleanly above the Close button.
@@ -590,7 +610,10 @@ void Game::layout() {
         put(Act::Stances,-1,1,1,art_.stances,"Orders",stancesOpen_ || stance).look=art_.stances ? Look::Tile : Look::Plain;
         int col=2, row=1;
         auto advance=[&]{ if (col==2 && row==1) { col=0; row=2; } else if (++col>=cols) { col=0; ++row; } };
-        if (!selectedPeasants().empty()) { put(Act::Build,-1,col,row,art_.build,"Build"); advance(); }
+        if (!selectedPeasants().empty()) {
+            put(Act::Build,-1,col,row,art_.build,"Build"); advance();
+            put(Act::WaterRice,-1,col,row,art_.water,"Water",mode_==Mode::WaterRice); advance();
+        }
         bool anyMounted=std::any_of(units.begin(),units.end(),[&](int id){ return w().get(id)->mounted; });
         if (anyMounted) { put(Act::Dismount,-1,col,row,art_.dismount,"Dismount"); advance(); }
         std::set<int> shownAb;
@@ -691,8 +714,8 @@ void Game::layout() {
     // --- Bottom-centre: the selected-unit card between the two thumb clusters
     if (!selection_.empty() && mode_!=Mode::Tray) {
         float lo=left_ ? gridEdge+P : leftEdge+P, hi=left_ ? leftEdge-P : gridEdge-P;
-        float cw=std::min(hi-lo,U*7.5f), ch=U*2.3f;
-        if (cw>U*3) {
+        float cw=std::min(hi-lo,U*6.8f), ch=U*2.05f;
+        if (cw>U*2.8f) {
             float x=lo+(hi-lo-cw)*.5f;
             add(Act::Selection,-1,x,B-ch,cw,ch,"").look=Look::Tile;
             // Several units: one tappable portrait each (tap focuses that unit, double-tap keeps its type).
@@ -741,6 +764,10 @@ void Game::drawWorld() {
         const auto& r=world.rice()[i];
         if (!world.explored(me(),r.pos)) continue;
         Vec3 at{r.pos.x,r.pos.y,m_.terrain.map.floor(r.pos.x,r.pos.y)};
+        if (r.wateredUntil>world.seconds()) {
+            float pulse=0.7f+0.3f*std::sin(t*4.f+float(i));
+            renderer_->disc({at.x,at.y,at.z+0.08f},0.72f,{.22f,.72f,1.f,.32f*pulse},true);
+        }
         if (riceModel_) renderer_->model({riceModel_,at,float(i*2654435761u%628)*.01f,0,Anim::Idle});
         else renderer_->disc(at,.55f,{.62f,.78f,.22f,.85f},true);
     }
@@ -776,6 +803,45 @@ void Game::drawWorld() {
                     }
                 }
                 renderer_->model(d);
+                // Render garrisoned units visibly standing ON TOP of the Watchtower lookout platform!
+                if (k.watchtower && e.complete && !e.garrison.empty()) {
+                    float deckZ=at.z+std::max(3.4f,it->second->height*0.66f);
+                    for (size_t gi=0;gi<e.garrison.size();++gi) {
+                        const auto* gu=world.get(e.garrison[gi]);
+                        if (!gu || !gu->alive) continue;
+                        auto uit=unitModel_.find(gu->type);
+                        if (uit==unitModel_.end()) continue;
+                        float spread=e.garrison.size()>1 ? (gi==0 ? -0.55f : 0.55f) : 0.f;
+                        Vec3 upos{at.x+spread,at.y,deckZ};
+                        float gangle=gu->facing-kPi/2;
+                        float ganim=animClock_+float(gu->id%7)*.37f;
+                        if (uit->second->rig && (gu->anim==Anim::Melee || gu->anim==Anim::Missile)) {
+                            const auto& clip=uit->second->rig->clip(gu->anim);
+                            ganim=gu->animTime*std::max(1.f,clip.duration/.9f);
+                        }
+                        DrawModel gd{uit->second,upos,gangle,ganim,gu->anim};
+                        gd.team={tc.r,tc.g,tc.b,1.f};
+                        gd.shadow=false;
+                        renderer_->model(gd);
+                    }
+                }
+                // Show stabled warhorses standing visibly inside the Stables paddock!
+                if (k.stables && e.complete && e.storedHorses>0 && horseModel_) {
+                    int showH=std::min(e.storedHorses,2);
+                    for (int hi=0;hi<showH;++hi) {
+                        Vec3 hpos{at.x+(hi==0 ? 1.15f : -1.15f),at.y+0.35f,at.z};
+                        DrawModel hd{horseModel_,hpos,hi==0 ? 0.6f : -2.2f,animClock_+float(hi),Anim::Idle};
+                        hd.team={tc.r,tc.g,tc.b,.2f};
+                        renderer_->model(hd);
+                    }
+                }
+                // Selected training/production building: show rally beacon on ground.
+                if (sel.contains(e.id) && mine(e) && e.complete && (!k.slots.empty() || k.stables || k.keep)) {
+                    Vec3 rp{e.rally.x,e.rally.y,m_.terrain.map.floor(e.rally.x,e.rally.y)+0.08f};
+                    float pulse=0.75f+0.25f*std::sin(t*4.5f);
+                    renderer_->disc(rp,0.65f*pulse,{1.f,.88f,.25f,.85f},false);
+                    renderer_->disc(rp,0.22f,{1.f,.92f,.45f,.9f},true);
+                }
             } else if (k.riceField) {
                 renderer_->disc(at,r*.85f,{.33f,.25f,.14f,e.complete ? .55f : .3f},true);   // tilled paddy under the crop sprites
             } else renderer_->disc(at,r*.8f,{.45f,.35f,.22f,.9f},true);  // placeholder for a missing mesh
@@ -863,6 +929,14 @@ void Game::drawWorld() {
             renderer_->disc(at,.35f+g*1.4f,{c.r,c.g,c.b,(1-g)*.95f},false);
         }
         renderer_->disc(at,.3f*(1-f),{c.r,c.g,c.b,.6f*(1-f)},true);
+    }
+    // Transient world FX: water splashes (dilig/extinguish), heal sparkles, magic bursts, hit flashes.
+    for (const auto& fx : fx_) {
+        float f=std::clamp((clock_-fx.time)/std::max(.05f,fx.life),0.f,1.f);
+        if (f>=1.f) continue;
+        Vec3 fp{fx.at.x,fx.at.y,fx.at.z+f*0.9f};
+        renderer_->disc(fp,fx.radius*(0.35f+0.85f*f),{fx.color.r,fx.color.g,fx.color.b,fx.color.a*(1.f-f)},false);
+        renderer_->disc(fp,fx.radius*0.35f*(1.f-f),{fx.color.r,fx.color.g,fx.color.b,fx.color.a*0.65f*(1.f-f)},true);
     }
     renderer_->water();
 }
@@ -1093,12 +1167,13 @@ void Game::drawCard(const Button& b) {
     float tx=px0+pw+F*.55f, tw=b.x+b.w-tx-F*.55f;
     std::string name=shortName(unit ? cat.unit(e->type).name : cat.building(e->type).name);
     if (unit && e->mounted) name+=" (Mounted)";
-    float fs=F*.95f;
-    while (fs>F*.58f && cv.measure(name,fs)>tw) fs*=.92f;
-    float ny=b.y+b.h*.17f;
+    float fs=F*.92f;
+    while (fs>F*.55f && cv.measure(name,fs)>tw) fs*=.92f;
+    // Start cleanly below the clan Yin/Yang medallion baked into the top-center of panelMiddle.
+    float ny=b.y+b.h*.28f;
     cv.text(tx+1,ny+1,name,fs,{0,0,0,.85f});
     cv.text(tx,ny,name,fs,{1,.93f,.7f,1});
-    float bh=std::max(9.f*density_,b.h*.125f), by=ny+fs*1.15f;
+    float bh=std::max(8.f*density_,b.h*.115f), by=ny+fs*1.12f;
     float hpF=e->hp/std::max(1.f,e->maxHp);
     drawBar(tx,by,tw,bh,hpF,hpF>.66f ? Rgba{.3f,.88f,.32f,1} : hpF>.33f ? Rgba{.95f,.8f,.2f,1} : Rgba{.92f,.22f,.18f,1},false);
     char line[48];
@@ -1145,8 +1220,15 @@ void Game::drawCard(const Button& b) {
                 cv.text(tx+bh*.35f,by+(bh-F*.54f*1.15f)*.5f,"Researching "+tk.name,F*.54f,{1,1,1,.98f});
                 by+=bh*1.16f;
             } else if (k.watchtower) {
-                cv.text(tx,by,"Garrison: "+std::to_string(e->garrison.size())+"/2   Power: "+std::to_string(int(e->towerCharge*100))+"%",F*.6f,{1,.92f,.7f,1});
-                by+=F*.85f;
+                cv.text(tx,by,"On Tower: "+std::to_string(e->garrison.size())+"/2   Power: "+std::to_string(int(e->towerCharge*100))+"%",F*.58f,{1,.92f,.7f,1});
+                by+=F*.78f;
+                float gp=std::min(b.y+b.h-by-b.h*.04f,bh*2.0f);
+                float gx=tx;
+                for (int gid : e->garrison) {
+                    if (const auto* gu=w().get(gid); gu && gp>=10.f*density_) {
+                        if (Sprite p=unitPortrait(gu->type)) { cv.image(p.tex,gx,by,gp,gp,p.uv); gx+=gp+F*.25f; }
+                    }
+                }
             } else if (k.stables) {
                 cv.text(tx,by,"Stabled Horses: "+std::to_string(e->storedHorses)+"/4",F*.6f,{1,.92f,.7f,1});
                 by+=F*.85f;
@@ -1258,10 +1340,11 @@ void Game::drawHud() {
         float x=std::min(a.x,b.x), y=std::min(a.y,b.y), bw=std::abs(a.x-b.x), bh=std::abs(a.y-b.y);
         cv.rect(x,y,bw,bh,{.95f,.85f,.45f,.14f}); cv.frame(x,y,bw,bh,2*density_,{1,.88f,.5f,.95f});
     }
-    float L=float(insets_[0])+P, T=float(insets_[1])+P;
+    float L=safeL(), T=safeT();
     drawResources(L,T);
-    if (mode_==Mode::AttackMove || mode_==Mode::Reticle || mode_==Mode::Place || mode_==Mode::Tray) {
+    if (mode_==Mode::AttackMove || mode_==Mode::Reticle || mode_==Mode::Place || mode_==Mode::Tray || mode_==Mode::WaterRice) {
         std::string tip=mode_==Mode::AttackMove ? "Tap ground or minimap to attack-move" : mode_==Mode::Reticle ? "Tap a target for the battle gear" :
+                        mode_==Mode::WaterRice ? "Tap rice crops or fire to water (tap Auto for nearest)" :
                         mode_==Mode::Tray ? "Choose a building" : "Drag to place, then confirm";
         float tw=cv.measure(tip,F)+2*P;
         float ty=T+U*1.75f;
@@ -1286,7 +1369,7 @@ void Game::drawHud() {
         float x0=1e9f, y0=1e9f, x1=-1e9f, y1=-1e9f;
         for (auto& b : buttons_) {
             if (b.act==Act::Stop || b.act==Act::AttackMove || b.act==Act::Run || b.act==Act::Center ||
-                b.act==Act::Stances || b.act==Act::Build || b.act==Act::Ability || b.act==Act::Dismount ||
+                b.act==Act::Stances || b.act==Act::Build || b.act==Act::WaterRice || b.act==Act::Ability || b.act==Act::Dismount ||
                 b.act==Act::CallPeasant || b.act==Act::Summon || b.act==Act::Gear || b.act==Act::Technique ||
                 b.act==Act::Upgrade || b.act==Act::Ungarrison || b.act==Act::TowerPower || b.act==Act::Demolish ||
                 b.act==Act::Guard || b.act==Act::Stand || b.act==Act::Passive || b.act==Act::ForceMove || b.act==Act::Multi) {
@@ -1396,7 +1479,11 @@ void Game::command(Vec2 p,int target,bool forced) {
     }
     if (!peasants.empty() && peasants.size()==units.size()) {
         const auto& rice=w().rice();
-        for (size_t i=0;i<rice.size();++i) if (std::hypot(rice[i].pos.x-at.x,rice[i].pos.y-at.y)<2.f) {
+        bool carryingWater=std::any_of(peasants.begin(),peasants.end(),[&](int id){ auto* e=w().get(id); return e && e->carryWater>0; });
+        for (size_t i=0;i<rice.size();++i) if (std::hypot(rice[i].pos.x-at.x,rice[i].pos.y-at.y)<2.2f) {
+            if (carryingWater) {
+                issue({Command::WaterRice,0,peasants,rice[i].pos,int(i)}); mark(p,false,-1); voice(SoundBank::Voice::Walk); return;
+            }
             Command c{Command::Gather,0,peasants,at,int(i)}; c.value=int(Resource::Rice); issue(c); mark(p,false,-1); voice(SoundBank::Voice::Walk); return;
         }
         int cx=int(at.x), cy=int(at.y);
@@ -1419,6 +1506,26 @@ void Game::tapWorld(Vec2 p,bool doubleTap) {
     if (mode_==Mode::Reticle) {
         Command c{Command::UseAbility,0,selectedUnits(),{g.x,g.y},target};
         issue(c); mode_=Mode::Normal; return;
+    }
+    if (mode_==Mode::WaterRice) {
+        auto peasants=selectedPeasants();
+        if (!peasants.empty()) {
+            if (t && t->kind==Kind::Building && mine(*t) && t->fire>.01f) {
+                issue({Command::Extinguish,0,peasants,t->pos,t->id});
+                toast("Extinguishing fire");
+            } else {
+                int node=-1; float best=4.f;
+                const auto& rice=w().rice();
+                for (size_t i=0;i<rice.size();++i) {
+                    float d=std::hypot(rice[i].pos.x-g.x,rice[i].pos.y-g.y);
+                    if (d<best) { best=d; node=int(i); }
+                }
+                issue({Command::WaterRice,0,peasants,{g.x,g.y},node});
+                toast("Watering rice crops (+50% yield)");
+            }
+            mark(p,false,target); voice(SoundBank::Voice::Walk);
+        }
+        mode_=Mode::Normal; return;
     }
     if (mode_==Mode::AttackMove) { command(p,-1,false); mode_=Mode::Normal; return; }
     bool haveUnits=!selectedUnits().empty();
@@ -1529,6 +1636,31 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
         for (auto& e : w().entities()) if (e.alive && !e.hidden && mine(e) && e.kind==Kind::Unit && !m_.catalog.unit(e.type).peasant) army.push_back(e.id);
         if (army.empty()) toast("No combat units yet");
         select(army,!army.empty());
+        break;
+    }
+    case Act::BoxSelect:
+        boxMode_=!boxMode_;
+        toast(boxMode_ ? "Box-select ON: drag to select units" : "Pan mode ON: 1-finger drag pans camera");
+        break;
+    case Act::WaterRice: {
+        auto peasants=selectedPeasants();
+        if (peasants.empty()) break;
+        if (mode_==Mode::WaterRice) {
+            // Second tap (or Auto): extinguish nearest burning building if any, else auto-water nearest rice!
+            int fireBld=-1;
+            for (auto& e : w().entities()) if (e.alive && e.kind==Kind::Building && mine(e) && e.fire>.02f) { fireBld=e.id; break; }
+            if (fireBld>=0) {
+                issue({Command::Extinguish,0,peasants,w().get(fireBld)->pos,fireBld});
+                toast("Extinguishing fire");
+            } else {
+                issue({Command::WaterRice,0,peasants,{0,0},-1});
+                toast("Watering rice crops (+50% yield)");
+            }
+            voice(SoundBank::Voice::Walk);
+            mode_=Mode::Normal;
+        } else {
+            mode_=Mode::WaterRice;
+        }
         break;
     }
     case Act::AttackMove: mode_=mode_==Mode::AttackMove ? Mode::Normal : Mode::AttackMove; break;
@@ -1658,8 +1790,11 @@ void Game::finger(const SDL_Event& e) {
             return;
         }
         if (f.kind==Finger::Ghost) { auto g=ground(p); ghost_={g.x,g.y}; return; }
-        // One finger dragging the world always draws a marquee; two fingers pan, pinch and twist.
-        if (f.kind==Finger::Tap && f.moved) f.kind=Finger::Box;
+        // Natural mobile RTS: 1-finger drag pans camera smoothly; Box button OR 220ms hold-drag draws selection box!
+        if (f.kind==Finger::Tap && f.moved) {
+            float heldBeforeMove=float(t.timestamp-f.downTick)/1000.f;
+            f.kind=(boxMode_ || heldBeforeMove>=0.22f) ? Finger::Box : Finger::Pan;
+        }
         if (f.kind==Finger::Pan) { cam_.aspect=float(w_)/float(h_); cam_.pan(norm(before),norm(p),m_.terrain.map); }
         if (f.kind==Finger::Box) marquee_=std::pair{f.start,p};
         return;
@@ -1691,7 +1826,7 @@ void Game::finger(const SDL_Event& e) {
         return;
     }
     if (!done.world) return;
-    if (done.kind==Finger::Box) { boxSelect(done.start,done.pos,multiHeld_); marquee_.reset(); return; }
+    if (done.kind==Finger::Box) { boxSelect(done.start,done.pos,multiHeld_); marquee_.reset(); boxMode_=false; return; }
     if (done.kind!=Finger::Tap || done.moved) { marquee_.reset(); return; }
     if (!fingers_.empty() && std::any_of(fingers_.begin(),fingers_.end(),[](auto& x){ return x.second.world; })) return;
     bool dbl=lastTap_.act==Act::None && std::hypot(lastTap_.at.x-p.x,lastTap_.at.y-p.y)<30*density_ &&
@@ -1817,12 +1952,24 @@ void Game::events() {
         case Event::Hit:
             if (world.visible(me(),ev.pos)) {
                 combatUntil_=clock_+12;
+                if (fx_.size()<48) fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+1.1f},clock_,0.32f,0.65f,{1.f,.82f,.35f,.85f}});
                 if (audio_) {
                     auto* t=world.get(ev.entity);
                     Vec2 s=norm(project({ev.pos.x,ev.pos.y,0}));
                     float vol=(s.x>-.2f && s.x<1.2f && s.y>-.2f && s.y<1.2f) ? 1.f : .35f;
                     audio_->impact(ev.value,t && t->kind==Kind::Building,vol);
                 }
+            }
+            break;
+        case Event::Harvest:
+            if (ev.value==3 && world.visible(me(),ev.pos) && fx_.size()<48) {
+                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+0.25f},clock_,0.75f,1.5f,{.28f,.78f,1.f,.9f}});
+            }
+            break;
+        case Event::Magic:
+            if (world.visible(me(),ev.pos) && fx_.size()<48) {
+                Color mc=ev.value==0 ? Color{.35f,1.f,.55f,.9f} : Color{.72f,.45f,1.f,.9f};
+                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+0.9f},clock_,0.85f,1.8f,mc});
             }
             break;
         case Event::Attack:
@@ -1842,6 +1989,7 @@ void Game::events() {
     world.events.clear();
     std::erase_if(corpses_,[&](auto& c){ return clock_-c.time>4; });
     std::erase_if(birds_,[&](auto& b){ return clock_-b.second>2.5f; });
+    std::erase_if(fx_,[&](auto& x){ return clock_-x.time>x.life; });
 }
 
 void Game::simulate(float dt) {
@@ -2016,7 +2164,7 @@ extern "C" int SDL_main(int argc,char** argv) {
         MenuChoice choice;
         choice.map=args.map; choice.profile=args.profile; choice.clan=args.clan; choice.enemy=args.enemy;
         choice.hud=args.hud; choice.left=args.left; choice.twist=args.twist;
-        choice.speed=args.speed; choice.fogOfWar=args.fogOfWar;
+        choice.speed=args.speed; choice.fogOfWar=args.fogOfWar; choice.difficulty=args.difficulty;
         bool showMenu=args.menu, atSetup=false;
         while (true) {
             if (showMenu) {
@@ -2027,7 +2175,7 @@ extern "C" int SDL_main(int argc,char** argv) {
                 args.town=choice.town; args.army=choice.army; args.speed=choice.speed;
                 args.fogOfWar=choice.fogOfWar; args.slots=choice.slots;
                 args.localPlayer=choice.localPlayer; args.missionId=choice.missionId;
-                args.lan=choice.lan;
+                args.lan=choice.lan; args.difficulty=choice.difficulty;
                 platform.saveSettings(args.hud,args.left,args.twist);
             }
             menu->loading(args.map,"Reading terrain, models, audio and the workbook",0.45f);

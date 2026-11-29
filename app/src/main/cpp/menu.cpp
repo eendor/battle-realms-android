@@ -11,6 +11,18 @@ constexpr Rgba gold{.98f,.86f,.52f,1}, parchment{.96f,.92f,.8f,1}, dim{.78f,.72f
 int clanIndex(int code) { for (int i=0;i<4;++i) if (clanCodes[i]==code) return i; return 0; }
 std::string lower(std::string s) { for (auto& c : s) c=char(std::tolower(unsigned(c))); return s; }
 const char* townLabel(int t) { return t==0 ? "Large" : t==1 ? "Medium" : "Small"; }
+const char* diffLabel(int d) { return d==0 ? "Easy" : d==2 ? "Hard" : "Normal"; }
+// Draws text scaled cleanly to fit within maxW (and vertically centered inside boxH when boxH > 0), preventing any overlap.
+void fitText(Canvas& cv,float x,float y,float maxW,float boxH,const std::string& s,float maxFs,Rgba col,bool center=false) {
+    if (s.empty() || maxW<4.f) return;
+    float fs=boxH>0 ? std::min(maxFs,boxH*0.64f) : maxFs;
+    float minFs=std::max(8.f,maxFs*0.42f);
+    while (fs>minFs && cv.measure(s,fs)>maxW) fs*=0.92f;
+    float tw=cv.measure(s,fs);
+    float tx=center ? x+(maxW-tw)*0.5f : x;
+    float ty=boxH>0 ? y+(boxH-fs*1.15f)*0.5f : y;
+    cv.text(tx,ty,s,fs,col);
+}
 }
 
 std::string mapTitle(std::string file) {
@@ -94,19 +106,24 @@ void Menu::drawTitle() {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    chrome_.logo(cv,W*.18f,H*.04f,W*.64f,H*.30f);
+    float topSafe=std::max(float(insets_[1]),10.f*density_), botSafe=std::max(float(insets_[3]),10.f*density_);
+    float logoH=std::min(H*0.26f,U*3.1f);
+    chrome_.logo(cv,W*.16f,topSafe+H*.02f,W*.68f,logoH);
     const char* items[]={"Campaign","Skirmish","LAN Multiplayer","Options","Quit"};
     const char* ids[]={"title.campaign","title.skirmish","title.lan","title.options","title.quit"};
-    float bw=std::min(W*.34f,U*7.4f), bh=std::min(U*1.02f,(H*.54f)/5.6f), gap=bh*.22f;
-    float x=(W-bw)/2, y=H*.38f;
+    float startY=topSafe+logoH+H*.05f;
+    float footFs=std::min(U*.25f,H*.028f);
+    float availH=std::max(U*3.f,H-botSafe-footFs*2.2f-startY);
+    float bw=std::min(W*.38f,U*7.4f), bh=std::min(U*.96f,availH/5.85f), gap=bh*.18f;
+    float totalH=5*bh+4*gap;
+    float x=(W-bw)/2, y=startY+(availH-totalH)*0.4f;
     for (int i=0;i<5;++i) {
         hits_.push_back({ids[i],x,y,bw,bh});
-        chrome_.plate(cv,x,y,bw,bh,items[i],U*.46f,pressed_==ids[i],true,i==0 || i==1);
+        chrome_.plate(cv,x,y,bw,bh,items[i],std::min(U*.44f,bh*.46f),pressed_==ids[i],true,i==0 || i==1);
         y+=bh+gap;
     }
-    std::string foot="Battle Realms: Zen Edition  -  Native ARM64 Complete Edition";
-    float fs=U*.26f;
-    cv.text((W-cv.measure(foot,fs))/2,H-float(insets_[3])-fs*1.9f,foot,fs,{.88f,.8f,.64f,.85f});
+    std::string foot="Battle Realms: Zen Edition  -  Native ARM64 Port";
+    fitText(cv,W*.08f,H-botSafe-footFs*1.6f,W*.84f,footFs*1.4f,foot,footFs,{.88f,.8f,.64f,.85f},true);
 }
 
 void Menu::drawSetup(const MenuChoice& c) {
@@ -114,19 +131,21 @@ void Menu::drawSetup(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=float(insets_[0])+U*.3f, R=W-float(insets_[2])-U*.3f, T=float(insets_[1])+U*.22f, B=H-float(insets_[3])-U*.22f;
-    chrome_.logo(cv,L,T,U*4.0f,U*.95f);
-    float hs=U*.52f;
-    cv.text(L+U*4.3f+2,T+U*.16f+2,"Skirmish (2-8 Players)",hs,{0,0,0,.8f});
-    cv.text(L+U*4.3f,T+U*.16f,"Skirmish (2-8 Players)",hs,gold);
-    float top=T+U*1.18f, barH=U*1.05f, bottom=B-barH-U*.22f;
-    float gap=U*.26f, colW=(R-L-2*gap);
-    float listW=colW*.29f, prevW=colW*.26f, optW=colW-listW-prevW;
+    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
+    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
+    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
+    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float headH=U*.86f;
+    chrome_.logo(cv,L,T,U*3.6f,headH);
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Skirmish (2-8 Players)",U*.48f,gold);
+    float top=T+headH+U*.18f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.18f;
+    float gap=U*.22f, colW=(R-L-2*gap);
+    float listW=colW*.28f, prevW=colW*.26f, optW=colW-listW-prevW;
     float x0=L, x1=x0+listW+gap, x2=x1+prevW+gap, ph=bottom-top;
     // --- Map list
     chrome_.panel(cv,x0,top,listW,ph,density_);
-    float pad=U*.28f, rowH=U*.76f, lx=x0+pad, ly=top+pad+U*.48f, lw=listW-2*pad, lh=ph-2*pad-U*.48f;
-    cv.text(lx,top+pad*.55f,"Map",U*.38f,gold);
+    float pad=U*.24f, hdrH=U*.42f, rowH=U*.72f, lx=x0+pad, ly=top+pad+hdrH, lw=listW-2*pad, lh=ph-2*pad-hdrH;
+    fitText(cv,lx,top+pad*.4f,lw,hdrH,"Map",U*.36f,gold);
     float content=rowH*float(maps_.size());
     scroll_=std::clamp(scroll_,0.f,std::max(0.f,content-lh));
     hits_.push_back({"list",lx,ly,lw,lh});
@@ -138,155 +157,159 @@ void Menu::drawSetup(const MenuChoice& c) {
         if (sel) cv.rect(lx,vis0,lw,vis1-vis0,{.62f,.42f,.12f,.55f});
         else if (i%2) cv.rect(lx,vis0,lw,vis1-vis0,{0,0,0,.16f});
         if (ry+rowH*.5f>=ly && ry+rowH*.5f<=ly+lh) {
-            std::string t=mapTitle(maps_[i]);
-            float fs=U*.34f;
-            while (fs>U*.22f && cv.measure(t,fs)>lw-U*.25f) fs*=.92f;
-            cv.text(lx+U*.12f,ry+(rowH-fs*1.2f)/2,t,fs,sel ? gold : parchment);
+            fitText(cv,lx+U*.1f,ry,lw-U*.2f,rowH,mapTitle(maps_[i]),U*.32f,sel ? gold : parchment);
         }
     }
     if (content>lh) {
         float th=std::max(U*.6f,lh*lh/content), ty=ly+(lh-th)*scroll_/std::max(1.f,content-lh);
-        cv.rect(x0+listW-pad*.5f,ty,U*.08f,th,{.95f,.8f,.45f,.75f});
+        cv.rect(x0+listW-pad*.45f,ty,U*.08f,th,{.95f,.8f,.45f,.75f});
     }
-    // --- Preview + match rules
+    // --- Preview + match rules (cleanly budgeted so preview & 3 selectors NEVER collide!)
     chrome_.panel(cv,x1,top,prevW,ph,density_);
-    float ps=std::min(prevW-2*pad,ph*.46f), px=x1+(prevW-ps)/2, py=top+pad+U*.48f;
-    cv.text(x1+pad,top+pad*.55f,"Battlefield",U*.38f,gold);
+    float mx=x1+pad, mw=prevW-2*pad;
+    fitText(cv,mx,top+pad*.4f,mw,hdrH,"Battlefield",U*.36f,gold);
+    float innerTop=top+pad+hdrH, innerH=ph-2*pad-hdrH;
+    float ps=std::min(mw*.88f,innerH*.42f), px=x1+(prevW-ps)/2, py=innerTop;
     if (auto s=preview(c.map)) cv.image(s.tex,px,py,ps,ps,s.uv);
     else cv.rect(px,py,ps,ps,{0,0,0,.6f});
     cv.frame(px-2,py-2,ps+4,ps+4,2*density_,{.85f,.68f,.34f,1});
-    std::string name=mapTitle(c.map);
-    float ns=U*.38f;
-    while (ns>U*.24f && cv.measure(name,ns)>prevW-2*pad) ns*=.92f;
-    cv.text(x1+(prevW-cv.measure(name,ns))/2,py+ps+U*.12f,name,ns,parchment);
+    float nameY=py+ps+U*.08f, nameH=std::min(U*.4f,innerH*.10f);
+    fitText(cv,mx,nameY,mw,nameH,mapTitle(c.map),U*.32f,parchment,true);
     int maxP=players_.count(c.map) ? std::clamp(players_[c.map],2,8) : 2;
-    std::string sub=std::to_string(maxP)+" start positions";
-    cv.text(x1+(prevW-cv.measure(sub,U*.28f))/2,py+ps+U*.56f,sub,U*.28f,dim);
-    // Compact match settings under preview
-    float my=py+ps+U*1.0f, mx=x1+pad, mw=prevW-2*pad, mh=std::min(U*.66f,(top+ph-pad-my)/3.3f);
+    float subY=nameY+nameH, subH=std::min(U*.32f,innerH*.08f);
+    fitText(cv,mx,subY,mw,subH,std::to_string(maxP)+" start positions",U*.24f,dim,true);
+    float my=subY+subH+U*.08f;
+    float remH=std::max(U*1.2f,(top+ph-pad)-my);
+    float mh=std::min(U*.60f,(remH-2*U*.06f)/3.f);
     auto miniSel=[&](const std::string& cap,const std::string& val,const std::string& id) {
-        float as=mh;
-        cv.text(mx,my+(mh-U*.28f*1.2f)/2,cap,U*.28f,parchment);
-        float ax=mx+mw*.42f, vw=mw*.58f-2*as;
+        float as=std::min(mh,mw*.18f);
+        float capW=mw*.38f;
+        fitText(cv,mx,my,capW-4,mh,cap,U*.26f,parchment);
+        float ax=mx+capW, vw=std::max(10.f,mw-capW-2*as);
         hits_.push_back({id+".prev",ax,my,as,mh}); chrome_.arrow(cv,ax,my,as,false);
-        cv.rect(ax+as,my+mh*.1f,vw,mh*.8f,{0,0,0,.45f});
-        float vs=U*.28f;
-        cv.text(ax+as+(vw-cv.measure(val,vs))/2,my+(mh-vs*1.2f)/2,val,vs,gold);
+        cv.rect(ax+as,my+mh*.08f,vw,mh*.84f,{0,0,0,.45f});
+        fitText(cv,ax+as+2,my,vw-4,mh,val,U*.26f,gold,true);
         hits_.push_back({id+".next",ax+as+vw,my,as,mh}); chrome_.arrow(cv,ax+as+vw,my,as,true);
-        my+=mh+U*.1f;
+        my+=mh+U*.06f;
     };
     miniSel("Players",std::to_string(playerCount_)+"/"+std::to_string(maxP),"pcount");
     miniSel("Town",townLabel(c.town),"town");
     miniSel("Fog",c.fogOfWar ? "On" : "Off","fog");
 
-    // --- Players & Clans (2-8 players with Clan + Team selector)
+    // --- Players & Clans + AI Difficulty (cleanly budgeted inside optW x ph)
     chrome_.panel(cv,x2,top,optW,ph,density_);
     float ox=x2+pad, ow=optW-2*pad, oy=top+pad*.55f;
-    float unit=std::min(U,(ph-pad*1.2f)/7.6f);
-    auto label=[&](const std::string& t) { cv.text(ox,oy,t,unit*.38f,gold); oy+=unit*.5f; };
+    float availRight=ph-pad*1.1f;
+    float rowUnit=availRight/8.6f;
+    auto label=[&](const std::string& t) {
+        float lh2=rowUnit*0.52f;
+        fitText(cv,ox,oy,ow,lh2,t,U*.32f,gold);
+        oy+=lh2+rowUnit*0.06f;
+    };
     auto cards=[&](const std::string& prefix,int chosen) {
-        float cw=(ow-3*unit*.14f)/4, ch=unit*1.22f;
+        float cw=(ow-3*U*.12f)/4, ch=rowUnit*1.45f;
         for (int i=0;i<4;++i) {
-            float cx=ox+float(i)*(cw+unit*.14f);
+            float cx=ox+float(i)*(cw+U*.12f);
             bool sel=clanIndex(chosen)==i;
             std::string id=prefix+std::to_string(i);
             hits_.push_back({id,cx,oy,cw,ch});
             cv.rect(cx,oy,cw,ch,sel ? Rgba{.42f,.24f,.07f,.92f} : Rgba{.05f,.045f,.04f,.78f});
             cv.frame(cx,oy,cw,ch,(sel ? 2.5f : 1.2f)*density_,sel ? Rgba{1,.84f,.4f,1} : Rgba{.7f,.56f,.3f,.8f});
-            float cs=ch*.58f;
+            float cs=std::min(ch*.55f,cw*.72f);
             if (crests_[size_t(i)]) cv.image(crests_[size_t(i)].tex,cx+(cw-cs)/2,oy+ch*.07f,cs,cs,crests_[size_t(i)].uv,sel ? Rgba{1,1,1,1} : Rgba{.75f,.75f,.75f,.9f});
-            float fs=unit*.28f, tw=cv.measure(clanNames[i],fs);
-            cv.text(cx+(cw-tw)/2,oy+ch*.7f,clanNames[i],fs,sel ? gold : parchment);
+            fitText(cv,cx+2,oy+ch*.64f,cw-4,ch*.34f,clanNames[i],U*.26f,sel ? gold : parchment,true);
         }
-        oy+=ch+unit*.2f;
+        oy+=ch+rowUnit*.18f;
     };
     if (playerCount_==2) {
         label("Your clan (Team 1)"); cards("clan.",c.clan);
         label("Opponent clan (Team 2)"); cards("enemy.",c.enemy);
     } else {
-        label("Players (tap Clan or Team to cycle)");
-        float rh=std::min(unit*.68f,(top+ph-oy-unit*2.4f)/float(playerCount_));
+        label("Players (tap Clan or Team)");
+        float listH=rowUnit*3.65f;
+        float rh=std::min(U*.62f,listH/float(playerCount_));
         for (int i=0;i<playerCount_;++i) {
             const auto& sl=skirmishSlots_[size_t(i)];
             cv.rect(ox,oy,ow,rh-2,i==0 ? Rgba{.28f,.18f,.06f,.72f} : Rgba{0,0,0,.35f});
             std::string nm=i==0 ? "P1 (You)" : ("P"+std::to_string(i+1)+" (AI)");
-            cv.text(ox+unit*.15f,oy+(rh-unit*.3f*1.2f)/2,nm,unit*.3f,i==0 ? gold : parchment);
+            fitText(cv,ox+U*.1f,oy,ow*.34f,rh-2,nm,U*.28f,i==0 ? gold : parchment);
             float clx=ox+ow*.36f, clw=ow*.34f;
-            std::string cid="slotclan."+std::to_string(i);
-            hits_.push_back({cid,clx,oy,clw,rh-2});
+            hits_.push_back({"slotclan."+std::to_string(i),clx,oy,clw,rh-2});
             cv.frame(clx,oy+1,clw,rh-4,1.2f*density_,{.75f,.6f,.32f,.85f});
-            const char* cn=clanNames[clanIndex(sl.clan)];
-            cv.text(clx+(clw-cv.measure(cn,unit*.28f))/2,oy+(rh-unit*.28f*1.2f)/2,cn,unit*.28f,gold);
+            fitText(cv,clx+2,oy,clw-4,rh-2,clanNames[clanIndex(sl.clan)],U*.26f,gold,true);
             float tx=ox+ow*.73f, tw2=ow*.27f;
-            std::string tid="slotteam."+std::to_string(i);
-            hits_.push_back({tid,tx,oy,tw2,rh-2});
+            hits_.push_back({"slotteam."+std::to_string(i),tx,oy,tw2,rh-2});
             cv.frame(tx,oy+1,tw2,rh-4,1.2f*density_,{.55f,.75f,.9f,.8f});
-            std::string tstr="Team "+std::to_string(sl.team+1);
-            cv.text(tx+(tw2-cv.measure(tstr,unit*.28f))/2,oy+(rh-unit*.28f*1.2f)/2,tstr,unit*.28f,parchment);
+            fitText(cv,tx+2,oy,tw2-4,rh-2,"Team "+std::to_string(sl.team+1),U*.26f,parchment,true);
             oy+=rh;
         }
-        oy+=unit*.15f;
+        oy+=rowUnit*.14f;
     }
     auto selector=[&](const std::string& caption,const std::string& value,const std::string& id) {
-        float rh=unit*.74f, cap=ow*.38f, as=rh;
-        cv.text(ox,oy+(rh-unit*.34f*1.2f)/2,caption,unit*.34f,parchment);
-        float ax=ox+cap, vw=ow-cap-2*as;
+        float rh=rowUnit*.88f, cap=ow*.36f, as=std::min(rh,ow*.12f);
+        fitText(cv,ox,oy,cap-4,rh,caption,U*.30f,parchment);
+        float ax=ox+cap, vw=std::max(10.f,ow-cap-2*as);
         hits_.push_back({id+".prev",ax,oy,as,rh}); chrome_.arrow(cv,ax,oy,as,false);
-        cv.rect(ax+as,oy+rh*.12f,vw,rh*.76f,{0,0,0,.45f});
-        float vs=unit*.34f, tw=cv.measure(value,vs);
-        cv.text(ax+as+(vw-tw)/2,oy+(rh-vs*1.2f)/2,value,vs,gold);
+        cv.rect(ax+as,oy+rh*.1f,vw,rh*.8f,{0,0,0,.45f});
+        fitText(cv,ax+as+3,oy,vw-6,rh,value,U*.30f,gold,true);
         hits_.push_back({id+".next",ax+as+vw,oy,as,rh}); chrome_.arrow(cv,ax+as+vw,oy,as,true);
-        oy+=rh+unit*.14f;
+        oy+=rh+rowUnit*.12f;
     };
+    selector("AI Difficulty",diffLabel(c.difficulty),"diff");
     std::string prof=c.profile;
     if (!prof.empty()) prof[0]=char(std::toupper(unsigned(prof[0])));
     selector("AI Profile",prof,"profile");
-    selector("HUD scale",std::to_string(c.hud)+"%","hud");
-    float cs=unit*.68f;
+    selector("HUD Scale",std::to_string(c.hud)+"%","hud");
+    float cs=std::min(rowUnit*.78f,U*.62f);
     auto check=[&](const std::string& t,bool on,const std::string& id,float cx,float cwidth) {
         hits_.push_back({id,cx,oy,cwidth,cs});
         chrome_.check(cv,cx,oy,cs,on);
-        cv.text(cx+cs+unit*.12f,oy+(cs-unit*.31f*1.2f)/2,t,unit*.31f,parchment);
+        fitText(cv,cx+cs+U*.1f,oy,cwidth-cs-U*.14f,cs,t,U*.28f,parchment);
     };
     check("Left-handed",c.left,"left",ox,ow*.48f);
     check("Twist rotates",c.twist,"twist",ox+ow*.5f,ow*.5f);
-    // --- Bottom bar
-    float bw=std::min(U*5.2f,W*.24f);
+    // --- Bottom bar (clamped summary text between Back and Begin Battle!)
+    float bw=std::min(U*4.8f,W*.22f), startW=bw*1.18f;
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
-    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.46f,pressed_=="setup.back");
-    hits_.push_back({"setup.start",R-bw*1.15f,B-barH,bw*1.15f,barH});
-    chrome_.plate(cv,R-bw*1.15f,B-barH,bw*1.15f,barH,"Begin Battle",U*.48f,pressed_=="setup.start",true,true);
-    std::string vs=playerCount_==2 ? (std::string(clanNames[clanIndex(c.clan)])+"  vs  "+clanNames[clanIndex(c.enemy)])
-                                   : (std::to_string(playerCount_)+"-Player Battle on "+mapTitle(c.map));
-    float vsz=U*.4f;
-    cv.text((W-cv.measure(vs,vsz))/2,B-barH+(barH-vsz*1.2f)/2,vs,vsz,parchment);
+    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.42f,pressed_=="setup.back");
+    hits_.push_back({"setup.start",R-startW,B-barH,startW,barH});
+    chrome_.plate(cv,R-startW,B-barH,startW,barH,"Begin Battle",U*.44f,pressed_=="setup.start",true,true);
+    std::string vs=playerCount_==2
+        ? (std::string(clanNames[clanIndex(c.clan)])+" vs "+clanNames[clanIndex(c.enemy)]+"  ("+diffLabel(c.difficulty)+")")
+        : (std::to_string(playerCount_)+"P Battle  -  "+mapTitle(c.map)+" ("+diffLabel(c.difficulty)+")");
+    float midL=L+bw+U*.2f, midW=std::max(10.f,(R-startW-U*.2f)-midL);
+    fitText(cv,midL,B-barH,midW,barH,vs,U*.34f,parchment,true);
 }
 
 void Menu::drawCampaign(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=float(insets_[0])+U*.3f, R=W-float(insets_[2])-U*.3f, T=float(insets_[1])+U*.22f, B=H-float(insets_[3])-U*.22f;
-    chrome_.logo(cv,L,T,U*4.0f,U*.95f);
-    cv.text(L+U*4.3f,T+U*.16f,"Story Campaigns",U*.52f,gold);
+    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
+    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
+    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
+    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float headH=U*.86f;
+    chrome_.logo(cv,L,T,U*3.6f,headH);
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Story Campaigns",U*.48f,gold);
     // Campaign tabs across top
-    float tabY=T+U*1.1f, tabH=U*.82f, tabGap=U*.18f;
+    float tabY=T+headH+U*.12f, tabH=U*.76f, tabGap=U*.14f;
     const char* tabs[]={"Kenji (Dragon)","Kenji (Serpent)","Winter of the Wolf","Tutorials"};
     const char* tids[]={"camp.tab.0","camp.tab.1","camp.tab.2","camp.tab.3"};
     float tabW=(R-L-3*tabGap)/4;
     for (int i=0;i<4;++i) {
         float tx=L+float(i)*(tabW+tabGap);
         hits_.push_back({tids[i],tx,tabY,tabW,tabH});
-        chrome_.plate(cv,tx,tabY,tabW,tabH,tabs[i],U*.34f,pressed_==tids[i],true,int(c.campaign)==i);
+        chrome_.plate(cv,tx,tabY,tabW,tabH,tabs[i],U*.30f,pressed_==tids[i],true,int(c.campaign)==i);
     }
-    float top=tabY+tabH+U*.22f, barH=U*1.05f, bottom=B-barH-U*.22f, ph=bottom-top;
-    float listW=(R-L)*.42f, gap=U*.28f, detX=L+listW+gap, detW=R-detX;
+    float top=tabY+tabH+U*.16f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.16f, ph=bottom-top;
+    float listW=(R-L)*.40f, gap=U*.22f, detX=L+listW+gap, detW=R-detX;
     const auto& missions=campaignMissions(c.campaign);
     const MissionDef* chosen=findMission(c.missionId);
     if (!chosen || chosen->campaign!=c.campaign) chosen=&missions.front();
     // Chapter list
     chrome_.panel(cv,L,top,listW,ph,density_);
-    float pad=U*.28f, rowH=U*.76f, lx=L+pad, ly=top+pad, lw=listW-2*pad, lh=ph-2*pad;
+    float pad=U*.24f, rowH=U*.72f, lx=L+pad, ly=top+pad, lw=listW-2*pad, lh=ph-2*pad;
     float content=rowH*float(missions.size());
     scroll_=std::clamp(scroll_,0.f,std::max(0.f,content-lh));
     hits_.push_back({"camp.list",lx,ly,lw,lh});
@@ -298,27 +321,23 @@ void Menu::drawCampaign(const MenuChoice& c) {
         if (sel) cv.rect(lx,vis0,lw,vis1-vis0,{.62f,.42f,.12f,.55f});
         else if (i%2) cv.rect(lx,vis0,lw,vis1-vis0,{0,0,0,.16f});
         if (ry+rowH*.5f>=ly && ry+rowH*.5f<=ly+lh) {
-            float fs=U*.32f;
-            std::string t=missions[i].title;
-            while (fs>U*.22f && cv.measure(t,fs)>lw-U*.2f) fs*=.92f;
-            cv.text(lx+U*.12f,ry+(rowH-fs*1.2f)/2,t,fs,sel ? gold : parchment);
+            fitText(cv,lx+U*.1f,ry,lw-U*.2f,rowH,missions[i].title,U*.30f,sel ? gold : parchment);
         }
     }
     // Mission preview + story briefing
     chrome_.panel(cv,detX,top,detW,ph,density_);
     float px=detX+pad, py=top+pad, pw=detW-2*pad;
-    float ps=std::min(pw*.42f,ph*.52f);
+    float ps=std::min(pw*.38f,ph*.46f);
     if (auto s=preview(chosen->mapFile,true)) cv.image(s.tex,px,py,ps,ps,s.uv);
     else cv.rect(px,py,ps,ps,{0,0,0,.6f});
     cv.frame(px-2,py-2,ps+4,ps+4,2*density_,{.85f,.68f,.34f,1});
-    float tx=px+ps+U*.3f, tw=detX+detW-pad-tx;
-    cv.text(tx,py,chosen->title,U*.4f,gold);
-    std::string meta=std::string("Clan: ")+clanNames[clanIndex(chosen->playerClan)]+"   vs   "+clanNames[clanIndex(chosen->enemyClan)];
-    cv.text(tx,py+U*.55f,meta,U*.3f,parchment);
-    // Word-wrap briefing
-    auto drawWrapped=[&](const std::string& text,float x,float y,float maxW,float fs,Rgba col) -> float {
+    float tx=px+ps+U*.24f, tw=detX+detW-pad-tx;
+    fitText(cv,tx,py,tw,U*.45f,chosen->title,U*.36f,gold);
+    std::string meta=std::string("Clan: ")+clanNames[clanIndex(chosen->playerClan)]+" vs "+clanNames[clanIndex(chosen->enemyClan)];
+    fitText(cv,tx,py+U*.46f,tw,U*.36f,meta,U*.26f,parchment);
+    auto drawWrapped=[&](const std::string& text,float x,float y,float maxW,float maxY,float fs,Rgba col) -> float {
         std::string line, word;
-        auto flush=[&]{ if (!line.empty()) { cv.text(x,y,line,fs,col); y+=fs*1.32f; line.clear(); } };
+        auto flush=[&]{ if (!line.empty() && y+fs<=maxY) { cv.text(x,y,line,fs,col); y+=fs*1.28f; line.clear(); } else line.clear(); };
         for (size_t i=0;i<=text.size();++i) {
             char ch=i<text.size() ? text[i] : ' ';
             if (ch==' ') {
@@ -333,93 +352,106 @@ void Menu::drawCampaign(const MenuChoice& c) {
         flush();
         return y;
     };
-    float by=drawWrapped(chosen->briefing,tx,py+U*1.05f,tw,U*.29f,parchment);
-    cv.text(px,std::max(py+ps+U*.22f,by+U*.15f),"Objective:",U*.34f,gold);
-    drawWrapped(chosen->objective,px,std::max(py+ps+U*.65f,by+U*.55f),pw,U*.3f,{.88f,1,.78f,1});
+    float objTop=top+ph-pad-U*1.15f;
+    drawWrapped(chosen->briefing,tx,py+U*.90f,tw,objTop-U*.08f,U*.26f,parchment);
+    float oy=std::max(py+ps+U*.15f,objTop);
+    fitText(cv,px,oy,pw,U*.34f,"Objective:",U*.30f,gold);
+    drawWrapped(chosen->objective,px,oy+U*.36f,pw,top+ph-pad*.6f,U*.26f,{.88f,1,.78f,1});
     // Bottom bar
-    float bw=std::min(U*5.2f,W*.24f);
+    float bw=std::min(U*4.8f,W*.22f);
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
-    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.46f,pressed_=="setup.back");
+    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.42f,pressed_=="setup.back");
     hits_.push_back({"camp.start",R-bw*1.25f,B-barH,bw*1.25f,barH});
-    chrome_.plate(cv,R-bw*1.25f,B-barH,bw*1.25f,barH,"Begin Chapter",U*.46f,pressed_=="camp.start",true,true);
+    chrome_.plate(cv,R-bw*1.25f,B-barH,bw*1.25f,barH,"Begin Chapter",U*.42f,pressed_=="camp.start",true,true);
 }
 
 void Menu::drawLan(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=float(insets_[0])+U*.3f, R=W-float(insets_[2])-U*.3f, T=float(insets_[1])+U*.22f, B=H-float(insets_[3])-U*.22f;
-    chrome_.logo(cv,L,T,U*4.0f,U*.95f);
-    cv.text(L+U*4.3f,T+U*.16f,"LAN Multiplayer (Wi-Fi / Hotspot)",U*.48f,gold);
-    float top=T+U*1.2f, barH=U*1.05f, bottom=B-barH-U*.22f, ph=bottom-top;
-    float leftW=(R-L)*.52f, gap=U*.3f, rightX=L+leftW+gap, rightW=R-rightX;
+    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
+    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
+    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
+    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float headH=U*.86f;
+    chrome_.logo(cv,L,T,U*3.6f,headH);
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"LAN Multiplayer (Wi-Fi / Hotspot)",U*.44f,gold);
+    float top=T+headH+U*.18f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.18f, ph=bottom-top;
+    float leftW=(R-L)*.52f, gap=U*.24f, rightX=L+leftW+gap, rightW=R-rightX;
     // Left panel: Auto-discovered LAN games on local Wi-Fi
     chrome_.panel(cv,L,top,leftW,ph,density_);
-    float pad=U*.3f;
-    cv.text(L+pad,top+pad*.6f,"Local Games Found (UDP Auto-Discovery)",U*.36f,gold);
-    cv.text(L+pad,top+pad*.6f+U*.48f,"Your IP: "+net::LanSession::localIpAddress(),U*.28f,dim);
+    float pad=U*.26f, lw=leftW-2*pad;
+    fitText(cv,L+pad,top+pad*.5f,lw,U*.42f,"Local Games Found (UDP Discovery)",U*.32f,gold);
+    fitText(cv,L+pad,top+pad*.5f+U*.44f,lw,U*.34f,"Your IP: "+net::LanSession::localIpAddress(),U*.26f,dim);
     const auto& games=discovery_.games();
-    float gy=top+pad+U*.95f;
+    float gy=top+pad+U*.86f;
     if (games.empty()) {
-        cv.text(L+pad,gy+U*.3f,"Listening for Battle Realms LAN hosts on Wi-Fi...",U*.32f,parchment);
-        cv.text(L+pad,gy+U*.85f,"Tap 'Host LAN Game' on one phone, then tap it here.",U*.28f,dim);
+        fitText(cv,L+pad,gy+U*.2f,lw,U*.42f,"Listening for LAN hosts on Wi-Fi...",U*.29f,parchment);
+        fitText(cv,L+pad,gy+U*.68f,lw,U*.38f,"Tap 'Host LAN Game' on one phone, then join here.",U*.25f,dim);
     } else {
+        float rh=std::min(U*.86f,(top+ph-pad-gy)/float(std::min<size_t>(6,games.size()))-U*.1f);
         for (size_t i=0;i<games.size() && i<6;++i) {
             const auto& g=games[i];
-            float rh=U*.95f;
             std::string id="lan.join."+std::to_string(i);
-            hits_.push_back({id,L+pad,gy,leftW-2*pad,rh});
-            chrome_.plate(cv,L+pad,gy,leftW-2*pad,rh,
+            hits_.push_back({id,L+pad,gy,lw,rh});
+            chrome_.plate(cv,L+pad,gy,lw,rh,
                           g.hostName+" - "+mapTitle(g.mapFile)+" ("+std::to_string(g.players)+"/"+std::to_string(g.maxPlayers)+")",
-                          U*.32f,pressed_==id,true,true);
-            gy+=rh+U*.15f;
+                          U*.28f,pressed_==id,true,true);
+            gy+=rh+U*.1f;
         }
     }
-    // Right panel: Host button + Direct IP keypad
+    // Right panel: Host button + Direct IP keypad (budgeted cleanly inside ph)
     chrome_.panel(cv,rightX,top,rightW,ph,density_);
-    float rx=rightX+pad, rw=rightW-2*pad, ry=top+pad*.7f;
-    hits_.push_back({"lan.host",rx,ry,rw,U*1.0f});
-    chrome_.plate(cv,rx,ry,rw,U*1.0f,"Host LAN Game",U*.44f,pressed_=="lan.host",true,true);
-    ry+=U*1.25f;
-    cv.text(rx,ry,"Or Join by Direct IP:",U*.34f,gold);
-    ry+=U*.45f;
-    cv.rect(rx,ry,rw,U*.72f,{0,0,0,.6f}); cv.frame(rx,ry,rw,U*.72f,1.5f*density_,gold);
-    cv.text(rx+U*.2f,ry+U*.16f,directIp_,U*.38f,parchment);
-    ry+=U*.85f;
-    // Compact touch numeric keypad (0-9, ., <-, Connect)
+    float rx=rightX+pad, rw=rightW-2*pad, ry=top+pad*.6f;
+    float hostH=std::min(U*.88f,ph*.16f);
+    hits_.push_back({"lan.host",rx,ry,rw,hostH});
+    chrome_.plate(cv,rx,ry,rw,hostH,"Host LAN Game",U*.38f,pressed_=="lan.host",true,true);
+    ry+=hostH+U*.16f;
+    fitText(cv,rx,ry,rw,U*.34f,"Or Join by Direct IP:",U*.28f,gold);
+    ry+=U*.36f;
+    float ipH=std::min(U*.62f,ph*.11f);
+    cv.rect(rx,ry,rw,ipH,{0,0,0,.6f}); cv.frame(rx,ry,rw,ipH,1.5f*density_,gold);
+    fitText(cv,rx+U*.15f,ry,rw-U*.3f,ipH,directIp_,U*.34f,parchment);
+    ry+=ipH+U*.12f;
+    float joinH=std::min(U*.76f,ph*.14f);
+    float keysAvail=std::max(U*1.4f,(top+ph-pad*.7f)-joinH-U*.12f-ry);
     const char* keys[]={"1","2","3","4","5","6","7","8","9",".","0","<"};
-    float kw=(rw-3*U*.1f)/4, kh=std::min(U*.72f,(top+ph-ry-U*1.15f)/3.3f);
+    float kw=(rw-3*U*.08f)/4, kh=std::min(U*.66f,(keysAvail-2*U*.06f)/3.f);
     for (int i=0;i<12;++i) {
-        float kx=rx+float(i%4)*(kw+U*.1f), ky=ry+float(i/4)*(kh+U*.08f);
+        float kx=rx+float(i%4)*(kw+U*.08f), ky=ry+float(i/4)*(kh+U*.06f);
         std::string kid=std::string("lan.key.")+keys[i];
         hits_.push_back({kid,kx,ky,kw,kh});
-        chrome_.plate(cv,kx,ky,kw,kh,keys[i],U*.34f,pressed_==kid);
+        chrome_.plate(cv,kx,ky,kw,kh,keys[i],std::min(U*.32f,kh*.55f),pressed_==kid);
     }
-    float jy=ry+3*(kh+U*.08f)+U*.12f;
-    hits_.push_back({"lan.direct",rx,jy,rw,U*.85f});
-    chrome_.plate(cv,rx,jy,rw,U*.85f,"Join IP",U*.4f,pressed_=="lan.direct");
-    if (!lanStatus_.empty()) cv.text(L+U*5.5f,B-barH+U*.25f,lanStatus_,U*.32f,{1,.75f,.5f,1});
-    float bw=std::min(U*5.2f,W*.24f);
+    float jy=ry+3*kh+2*U*.06f+U*.12f;
+    hits_.push_back({"lan.direct",rx,jy,rw,joinH});
+    chrome_.plate(cv,rx,jy,rw,joinH,"Join IP",U*.36f,pressed_=="lan.direct");
+    float bw=std::min(U*4.8f,W*.22f);
+    if (!lanStatus_.empty()) fitText(cv,L+bw+U*.25f,B-barH,R-(L+bw+U*.25f),barH,lanStatus_,U*.28f,{1,.75f,.5f,1});
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
-    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.46f,pressed_=="setup.back");
+    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.42f,pressed_=="setup.back");
 }
 
 void Menu::drawLanLobby(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=float(insets_[0])+U*.3f, R=W-float(insets_[2])-U*.3f, T=float(insets_[1])+U*.22f, B=H-float(insets_[3])-U*.22f;
-    chrome_.logo(cv,L,T,U*4.0f,U*.95f);
+    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
+    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
+    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
+    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float headH=U*.86f;
+    chrome_.logo(cv,L,T,U*3.6f,headH);
     bool isHost=lan_ && lan_->role()==net::LanSession::Role::Host;
-    cv.text(L+U*4.3f,T+U*.16f,isHost ? "LAN Lobby (Host)" : "LAN Lobby (Joined)",U*.5f,gold);
-    float top=T+U*1.18f, barH=U*1.05f, bottom=B-barH-U*.22f, ph=bottom-top;
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,isHost ? "LAN Lobby (Host)" : "LAN Lobby (Joined)",U*.46f,gold);
+    float top=T+headH+U*.18f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.18f, ph=bottom-top;
     chrome_.panel(cv,L,top,R-L,ph,density_);
-    float pad=U*.32f, ox=L+pad, oy=top+pad*.6f, ow=R-L-2*pad;
+    float pad=U*.28f, ox=L+pad, oy=top+pad*.55f, ow=R-L-2*pad;
     if (lan_) {
         const auto& lob=lan_->lobby();
-        cv.text(ox,oy,lan_->status()+"   |   Map: "+mapTitle(lob.mapFile),U*.34f,parchment);
-        oy+=U*.6f;
-        float rh=std::min(U*.78f,(ph-U*1.4f)/float(std::max<size_t>(2,lob.slots.size())));
+        fitText(cv,ox,oy,ow,U*.42f,lan_->status()+"  |  Map: "+mapTitle(lob.mapFile),U*.30f,parchment);
+        oy+=U*.52f;
+        float rh=std::min(U*.72f,(top+ph-pad-oy)/float(std::max<size_t>(2,lob.slots.size())));
         for (size_t i=0;i<lob.slots.size();++i) {
             const auto& sl=lob.slots[i];
             cv.rect(ox,oy,ow,rh-3,int(i)==lan_->localSlot() ? Rgba{.32f,.22f,.08f,.8f} : Rgba{0,0,0,.38f});
@@ -428,31 +460,26 @@ void Menu::drawLanLobby(const MenuChoice& c) {
             else if (sl.kind==net::LobbySlot::Kind::AI) who+="AI ("+sl.profile+")";
             else if (sl.kind==net::LobbySlot::Kind::Open) who+="Open (Waiting...)";
             else who+="Closed";
-            if (isHost && i>0) {
-                std::string kid="lobby.kind."+std::to_string(i);
-                hits_.push_back({kid,ox,oy,ow*.42f,rh-3});
-            }
-            cv.text(ox+U*.15f,oy+(rh-U*.32f*1.2f)/2,who,U*.32f,sl.kind==net::LobbySlot::Kind::Human ? gold : parchment);
+            if (isHost && i>0) hits_.push_back({"lobby.kind."+std::to_string(i),ox,oy,ow*.42f,rh-3});
+            fitText(cv,ox+U*.12f,oy,ow*.40f,rh-3,who,U*.28f,sl.kind==net::LobbySlot::Kind::Human ? gold : parchment);
             bool canEdit=isHost || int(i)==lan_->localSlot();
             float clx=ox+ow*.45f, clw=ow*.26f;
             if (canEdit && sl.kind!=net::LobbySlot::Kind::Closed) hits_.push_back({"lobby.clan."+std::to_string(i),clx,oy,clw,rh-3});
             cv.frame(clx,oy+2,clw,rh-7,1.2f*density_,{.78f,.62f,.32f,.85f});
-            const char* cn=clanNames[clanIndex(sl.clan)];
-            cv.text(clx+(clw-cv.measure(cn,U*.3f))/2,oy+(rh-U*.3f*1.2f)/2,cn,U*.3f,gold);
+            fitText(cv,clx+2,oy,clw-4,rh-3,clanNames[clanIndex(sl.clan)],U*.28f,gold,true);
             float tx=ox+ow*.74f, tw2=ow*.24f;
             if (canEdit && sl.kind!=net::LobbySlot::Kind::Closed) hits_.push_back({"lobby.team."+std::to_string(i),tx,oy,tw2,rh-3});
             cv.frame(tx,oy+2,tw2,rh-7,1.2f*density_,{.55f,.78f,.95f,.85f});
-            std::string ts="Team "+std::to_string(sl.team+1);
-            cv.text(tx+(tw2-cv.measure(ts,U*.3f))/2,oy+(rh-U*.3f*1.2f)/2,ts,U*.3f,parchment);
+            fitText(cv,tx+2,oy,tw2-4,rh-3,"Team "+std::to_string(sl.team+1),U*.28f,parchment,true);
             oy+=rh;
         }
     }
-    float bw=std::min(U*5.2f,W*.24f);
+    float bw=std::min(U*4.8f,W*.22f);
     hits_.push_back({"lobby.leave",L,B-barH,bw,barH});
-    chrome_.plate(cv,L,B-barH,bw,barH,"Leave Lobby",U*.44f,pressed_=="lobby.leave");
+    chrome_.plate(cv,L,B-barH,bw,barH,"Leave Lobby",U*.40f,pressed_=="lobby.leave");
     if (isHost) {
         hits_.push_back({"lobby.start",R-bw*1.2f,B-barH,bw*1.2f,barH});
-        chrome_.plate(cv,R-bw*1.2f,B-barH,bw*1.2f,barH,"Begin Battle",U*.46f,pressed_=="lobby.start",true,true);
+        chrome_.plate(cv,R-bw*1.2f,B-barH,bw*1.2f,barH,"Begin Battle",U*.42f,pressed_=="lobby.start",true,true);
     }
 }
 
@@ -460,37 +487,44 @@ void Menu::drawOptions(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=float(insets_[0])+U*.3f, R=W-float(insets_[2])-U*.3f, T=float(insets_[1])+U*.22f, B=H-float(insets_[3])-U*.22f;
-    chrome_.logo(cv,L,T,U*4.0f,U*.95f);
-    cv.text(L+U*4.3f,T+U*.16f,"Options",U*.52f,gold);
-    float pw=std::min(R-L,U*13.f), ph=std::min(B-T-U*2.5f,U*7.5f), px=(W-pw)/2, py=T+U*1.3f;
+    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
+    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
+    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
+    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float headH=U*.86f, barH=std::min(U*.96f,(B-T)*.13f);
+    chrome_.logo(cv,L,T,U*3.6f,headH);
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Options",U*.48f,gold);
+    float py=T+headH+U*.22f;
+    float pw=std::min(R-L,U*13.f), ph=std::min(B-barH-U*.22f-py,U*7.8f), px=(W-pw)/2;
     chrome_.panel(cv,px,py,pw,ph,density_);
-    float pad=U*.4f, ox=px+pad, ow=pw-2*pad, oy=py+pad;
+    float pad=U*.34f, ox=px+pad, ow=pw-2*pad, oy=py+pad;
+    float rowH=std::min(U*.78f,(ph-2*pad)/6.6f), gap=rowH*0.18f;
     auto selector=[&](const std::string& cap,const std::string& val,const std::string& id) {
-        float rh=U*.85f, as=rh;
-        cv.text(ox,oy+(rh-U*.38f*1.2f)/2,cap,U*.38f,parchment);
-        float ax=ox+ow*.45f, vw=ow*.55f-2*as;
-        hits_.push_back({id+".prev",ax,oy,as,rh}); chrome_.arrow(cv,ax,oy,as,false);
-        cv.rect(ax+as,oy+rh*.12f,vw,rh*.76f,{0,0,0,.45f});
-        cv.text(ax+as+(vw-cv.measure(val,U*.38f))/2,oy+(rh-U*.38f*1.2f)/2,val,U*.38f,gold);
-        hits_.push_back({id+".next",ax+as+vw,oy,as,rh}); chrome_.arrow(cv,ax+as+vw,oy,as,true);
-        oy+=rh+U*.24f;
+        float as=std::min(rowH,ow*.10f);
+        fitText(cv,ox,oy,ow*.42f,rowH,cap,U*.34f,parchment);
+        float ax=ox+ow*.44f, vw=std::max(10.f,ow*.56f-2*as);
+        hits_.push_back({id+".prev",ax,oy,as,rowH}); chrome_.arrow(cv,ax,oy,as,false);
+        cv.rect(ax+as,oy+rowH*.1f,vw,rowH*.8f,{0,0,0,.45f});
+        fitText(cv,ax+as+3,oy,vw-6,rowH,val,U*.34f,gold,true);
+        hits_.push_back({id+".next",ax+as+vw,oy,as,rowH}); chrome_.arrow(cv,ax+as+vw,oy,as,true);
+        oy+=rowH+gap;
     };
+    selector("AI Difficulty",diffLabel(c.difficulty),"diff");
     selector("HUD Scale",std::to_string(c.hud)+"%","hud");
     selector("Game Speed",std::to_string(c.speed)+"x","speed");
-    float cs=U*.76f;
+    float cs=rowH*.88f;
     auto check=[&](const std::string& t,bool on,const std::string& id) {
         hits_.push_back({id,ox,oy,ow,cs});
         chrome_.check(cv,ox,oy,cs,on);
-        cv.text(ox+cs+U*.2f,oy+(cs-U*.36f*1.2f)/2,t,U*.36f,parchment);
-        oy+=cs+U*.24f;
+        fitText(cv,ox+cs+U*.18f,oy,ow-cs-U*.22f,cs,t,U*.32f,parchment);
+        oy+=cs+gap;
     };
     check("Left-handed HUD layout (minimap right, commands left)",c.left,"left");
     check("Two-finger twist rotates camera",c.twist,"twist");
     check("Fog of War enabled",c.fogOfWar,"fog.next");
-    float bw=std::min(U*5.2f,W*.24f), barH=U*1.05f;
+    float bw=std::min(U*4.8f,W*.22f);
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
-    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.46f,pressed_=="setup.back");
+    chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.42f,pressed_=="setup.back");
 }
 
 bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
@@ -616,6 +650,8 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
     if (id=="fog.prev" || id=="fog.next") { c.fogOfWar=!c.fogOfWar; return true; }
     if (id=="speed.prev") { c.speed=std::max(1,c.speed-1); return true; }
     if (id=="speed.next") { c.speed=std::min(3,c.speed+1); return true; }
+    if (id=="diff.prev") { c.difficulty=(c.difficulty+2)%3; return true; }
+    if (id=="diff.next") { c.difficulty=(c.difficulty+1)%3; return true; }
     if (id.starts_with("slotclan.")) {
         size_t i=size_t(std::stoi(id.substr(9)));
         if (i<skirmishSlots_.size()) {

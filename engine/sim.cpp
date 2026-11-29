@@ -379,11 +379,35 @@ void World::issue(const Command& c) {
         auto* b=get(c.target);
         if (!b || b->kind!=Kind::Building || isEnemy(c.player,b->owner)) break;
         for (auto* u : group) if (cat_.unit(u->type).peasant) {
-            reset(*u); u->target=b->id; u->job=Resource::None;
+            reset(*u); u->target=b->id; u->job=Resource::None; u->node=-1;
             u->order=c.type==Command::Repair ? (b->complete ? Order::Repair : Order::Build) : Order::Extinguish;
         }
         break;
     }
+    case Command::WaterRice:
+        for (auto* u : group) {
+            if (!cat_.unit(u->type).peasant) continue;
+            for (auto& r : rice_) if (r.user==u->id) r.user=-1;
+            reset(*u);
+            u->order=Order::WaterRice;
+            u->job=Resource::Water;
+            int targetNode=-1;
+            if (c.target>=0 && size_t(c.target)<rice_.size()) {
+                targetNode=c.target;
+            } else {
+                Vec2 ref=(c.point.x>0.1f || c.point.y>0.1f) ? c.point : u->pos;
+                float best=1e30f;
+                for (size_t i=0;i<rice_.size();++i) {
+                    if (rice_[i].owner>=0 && rice_[i].owner!=c.player) continue;
+                    float penalty=(rice_[i].wateredUntil>seconds()+10.f) ? 35.f : 0.f;
+                    float d=dist(ref,rice_[i].pos)+penalty;
+                    if (d<best) { best=d; targetNode=int(i); }
+                }
+            }
+            u->node=targetNode;
+            if (targetNode>=0) u->goal=rice_[size_t(targetNode)].pos;
+        }
+        break;
     case Command::Enter: {
         auto* b=get(c.target);
         if (!b || b->kind!=Kind::Building || b->owner!=c.player) break;
@@ -985,6 +1009,7 @@ void World::updateFog() {
         for (const auto& e : ents_) {
             if (!e.alive || e.hidden || isEnemy(int(p),e.owner) || e.owner<0) continue;
             float los=e.kind==Kind::Unit ? cat_.unit(e.type).los : cat_.building(e.type).los*(e.complete ? 1.f : .5f);
+            if (e.kind==Kind::Building && cat_.building(e.type).watchtower && !e.garrison.empty()) los+=6.f;
             for (const auto& ef : e.effects) los*=ef.losMult;
             // Higher viewers see a little further, capped at half again their LOS.
             int r=int(los/Map::tileSize)+1;
@@ -1179,14 +1204,17 @@ void World::updateBuilding(Entity& b) {
         else if (b.fire>k.consume) b.fire=std::min(1.f,b.fire+.01f*Dt);
     }
     if (!b.complete) return;
-    // Watchtower: recharge tower power and let garrisoned units shoot enemies with +5 range & +5 height.
+    // Watchtower: recharge tower power and let garrisoned units stand on top & shoot with +5 range & +5 height.
     if (k.watchtower) {
         b.towerCharge=std::min(1.f,b.towerCharge+0.02f*Dt);
-        for (int uid : b.garrison) {
-            auto* u=get(uid);
+        for (size_t gi=0;gi<b.garrison.size();++gi) {
+            auto* u=get(b.garrison[gi]);
             if (!u) continue;
-            u->pos=b.pos; u->z=b.z+5.f;
+            float spread=b.garrison.size()>1 ? (gi==0 ? -0.55f : 0.55f) : 0.f;
+            u->pos={b.pos.x+spread,b.pos.y}; u->z=b.z+4.5f;
             u->cooldown=std::max(0.f,u->cooldown-Dt);
+            u->animTime+=Dt;
+            if ((u->anim==Anim::Missile || u->anim==Anim::Melee) && u->animTime>0.9f) u->anim=Anim::Idle;
             const auto& uk=cat_.unit(u->type);
             const Weapon& w=uk.missile.valid() ? uk.missile : uk.melee;
             if (!w.valid() || u->cooldown>0) continue;
@@ -1195,12 +1223,15 @@ void World::updateBuilding(Entity& b) {
             if (tid<0) continue;
             auto* t=get(tid);
             if (!t) continue;
+            u->facing=std::atan2(t->pos.y-u->pos.y,t->pos.x-u->pos.x);
+            u->anim=uk.missile.valid() ? Anim::Missile : Anim::Melee;
+            u->animTime=0;
             u->cooldown=w.recovery;
             float m=multiplier(*u,*t,w);
-            Vec3 from{b.pos.x,b.pos.y,b.z+5.5f}, to{t->pos.x,t->pos.y,t->z+1.f};
-            float flight=std::max(.05f,dist(b.pos,t->pos)/w.projectileSpeed);
+            Vec3 from{u->pos.x,u->pos.y,b.z+5.2f}, to{t->pos.x,t->pos.y,t->z+1.f};
+            float flight=std::max(.05f,dist(u->pos,t->pos)/w.projectileSpeed);
             shots_.push_back({u->owner,u->id,t->id,w,from,to,0,flight,m});
-            events.push_back({Event::Attack,u->owner,u->id,b.pos,w.type});
+            events.push_back({Event::Attack,u->owner,u->id,u->pos,w.type});
         }
     }
     // Building docking (Dragon Monument, Lotus Warlock Tower -> Master Warlock, Serpent Necromancer Throne -> Necromancer).
@@ -1395,8 +1426,12 @@ void World::think(Entity& u) {
             }
             u.anim=Anim::Harvest;
             float swing=std::max(.3f,fallbackSwing);
-            if ((u.work+=Dt)>=swing) { u.work=0; u.carryRice=std::min(capRice,u.carryRice+milliPerSwing);
-                events.push_back({Event::Harvest,u.owner,u.id,u.pos,1}); }
+            if ((u.work+=Dt)>=swing) {
+                u.work=0;
+                int yield=rice_[u.node].wateredUntil>seconds() ? (milliPerSwing*3/2) : milliPerSwing;
+                u.carryRice=std::min(capRice,u.carryRice+yield);
+                events.push_back({Event::Harvest,u.owner,u.id,u.pos,1});
+            }
         } else {
             if (u.node!=-2) { u.goal=waterPoint(u); u.node=-2; }
             if (!travel(u,u.goal,1.4f)) { moving=true; break; }
@@ -1440,13 +1475,67 @@ void World::think(Entity& u) {
     }
     case Order::Extinguish: {
         auto* b=get(u.target);
-        if (!b || b->fire<=0) { u.order=Order::Idle; break; }
-        if (u.carryWater<=0) { u.job=Resource::Water; u.order=Order::Gather; break; }
+        if (!b || b->fire<=0) { u.order=Order::Idle; u.node=-1; break; }
+        const auto& clan=cat_.rules->clans.at(players_[u.owner].clan);
+        int capWater=1000*clan.integer("PeasantMaxWaterCapacity");
+        if (u.carryWater<=0) {
+            if (u.node!=-2) { u.goal=waterPoint(u); u.node=-2; u.path.clear(); }
+            if (!travel(u,u.goal,1.4f)) { moving=true; break; }
+            u.anim=Anim::Harvest;
+            if ((u.work+=Dt)>=fallbackSwing) {
+                u.work=0; u.carryWater=std::min(capWater,u.carryWater+milliPerSwing*2);
+                events.push_back({Event::Harvest,u.owner,u.id,u.pos,2});
+                if (u.carryWater>=std::min(capWater,milliPerSwing*2)) { u.node=-1; u.path.clear(); }
+            }
+            break;
+        }
         if (!travel(u,edgeTowards(*b,u.pos),1.2f)) { moving=true; break; }
+        u.anim=Anim::Harvest;
         // MilliwaterPerFireUnit milliwater douses one hundredth of the fire.
-        int per=cat_.rules->world.integer("MilliwaterPerFireUnit");
-        int pour=std::min(u.carryWater,per);
-        u.carryWater-=pour; b->fire=std::max(0.f,b->fire-.01f*float(pour)/float(std::max(1,per)));
+        int per=std::max(1,cat_.rules->world.integer("MilliwaterPerFireUnit"));
+        int pour=std::min(u.carryWater,per*4);
+        u.carryWater-=pour; b->fire=std::max(0.f,b->fire-.01f*float(pour)/float(per));
+        events.push_back({Event::Harvest,u.owner,u.id,b->pos,3});
+        break;
+    }
+    case Order::WaterRice: {
+        if (u.node<0 || size_t(u.node)>=rice_.size()) { u.order=Order::Idle; break; }
+        const auto& clan=cat_.rules->clans.at(players_[u.owner].clan);
+        int capWater=std::max(milliPerSwing,1000*clan.integer("PeasantMaxWaterCapacity"));
+        if (u.carryWater<milliPerSwing) {
+            // Fetch a full bucket of water from nearest Well or water shoreline first, keeping target rice node.
+            Vec2 wp=waterPoint(u);
+            if (dist(u.goal,wp)>2.5f || u.path.empty()) u.goal=wp;
+            if (!travel(u,u.goal,1.5f)) { moving=true; break; }
+            u.anim=Anim::Harvest;
+            if ((u.work+=Dt)>=fallbackSwing) {
+                u.work=0; u.carryWater=std::min(capWater,u.carryWater+milliPerSwing*2);
+                events.push_back({Event::Harvest,u.owner,u.id,u.pos,2});
+                if (u.carryWater>=capWater) u.path.clear();
+            }
+            break;
+        }
+        Vec2 rpos=rice_[size_t(u.node)].pos;
+        if (!travel(u,rpos,1.5f)) { moving=true; break; }
+        u.anim=Anim::Harvest;
+        if ((u.work+=Dt)>=0.8f) {
+            u.work=0;
+            u.carryWater=std::max(0,u.carryWater-milliPerSwing);
+            // Irrigate this rice plant and nearby crops within 4.0 units for 45 seconds (+50% harvest yield).
+            for (auto& r : rice_) {
+                if (dist(r.pos,rpos)<=4.0f) r.wateredUntil=seconds()+45.f;
+            }
+            events.push_back({Event::Harvest,u.owner,u.id,rpos,3});
+            // Find next nearest dry rice plant within 14 units; otherwise cycle back to water again.
+            int nextNode=-1; float best=14.f;
+            for (size_t i=0;i<rice_.size();++i) {
+                if (rice_[i].owner>=0 && rice_[i].owner!=u.owner) continue;
+                if (rice_[i].wateredUntil>seconds()+15.f) continue;
+                float d=dist(rpos,rice_[i].pos);
+                if (d<best) { best=d; nextNode=int(i); }
+            }
+            if (nextNode>=0) { u.node=nextNode; u.path.clear(); }
+        }
         break;
     }
     case Order::Enter: {

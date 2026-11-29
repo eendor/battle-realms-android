@@ -69,14 +69,18 @@ Rig parseRig(View skeleton, View weights, const std::string& id) {
     for (uint32_t c=0; c<clips; ++c) {
         auto name = canonical(r.string());
         float duration = r.get<float>();
-        Clip* clip = name == id+"_idle_00" ? &rig.idle : name == id+"_walk_00" ? &rig.walk : nullptr;
+        Clip* clip = (name == id+"_idle_00" || (rig.idle.tracks.empty() && name.ends_with("_idle_00"))) ? &rig.idle
+                   : (name == id+"_walk_00" || (rig.walk.tracks.empty() && name.ends_with("_walk_00"))) ? &rig.walk : nullptr;
         static constexpr std::pair<const char*,Anim> named[]={
             {"_run_00",Anim::Run},{"_attmel_00",Anim::Melee},{"_attmis_00",Anim::Missile},
             {"_death_00",Anim::Death},{"_riceharv_00",Anim::Harvest},{"_build_00",Anim::Build},
             {"_mntidle_00",Anim::MntIdle},{"_mntwalk_00",Anim::MntWalk},{"_mntrun_00",Anim::MntRun},
             {"_mntattmel_00",Anim::MntMelee},{"_mntattmis_00",Anim::MntMissile},
             {"_special1",Anim::Special},{"_special_00",Anim::Special},{"_cast_00",Anim::Special}};
-        for (auto [suffix,anim] : named) if (name==id+suffix) clip=&rig.extra[size_t(anim)];
+        for (auto [suffix,anim] : named) {
+            if (name==id+suffix || (rig.extra[size_t(anim)].tracks.empty() && name.ends_with(suffix)))
+                clip=&rig.extra[size_t(anim)];
+        }
         if (clip) {
             require(duration > 0 && std::isfinite(duration), "Invalid animation duration");
             clip->duration = duration;
