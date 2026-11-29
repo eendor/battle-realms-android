@@ -26,6 +26,35 @@ BUNDLE_ITEMS = [
 ]
 RELEASE = "SDL2-2.32.10"
 SHA256 = "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+LOCAL_ICON_RES = PORT / "app" / "build" / "generated-res"
+
+
+def stage_local_icon(source: Path, resources: Path = LOCAL_ICON_RES):
+    """Stage original or authorized local artwork only for an opt-in APK."""
+    if source.suffix.lower() not in {".png", ".ico"}:
+        raise ValueError("Local launcher artwork must be a PNG or ICO file")
+    try:
+        from PIL import Image, ImageChops, ImageDraw, ImageOps
+    except ImportError as e:
+        raise RuntimeError("Pillow is required for --local-icon") from e
+    with Image.open(source) as image:
+        if image.format not in {"PNG", "ICO"}:
+            raise ValueError("The local icon file does not contain PNG or ICO artwork")
+        # Keep the entire supplied image inside the Android xxxhdpi icon.
+        image = ImageOps.contain(image.convert("RGBA"), (192, 192), Image.Resampling.LANCZOS)
+    icon = Image.new("RGBA", (192, 192))
+    icon.alpha_composite(image, ((192 - image.width) // 2, (192 - image.height) // 2))
+    output = resources / "mipmap-xxxhdpi"
+    output.mkdir(parents=True, exist_ok=True)
+    icon.save(output / "ic_launcher_local.png")
+    # Antialias the round presentation without changing the source file.
+    circle = Image.new("L", (768, 768))
+    ImageDraw.Draw(circle).ellipse((0, 0, 767, 767), fill=255)
+    round_icon = icon.copy()
+    round_icon.putalpha(ImageChops.multiply(icon.getchannel("A"),
+                                           circle.resize(icon.size, Image.Resampling.LANCZOS)))
+    round_icon.save(output / "ic_launcher_local_round.png")
+    return output
 
 
 def prepare_sdl():
@@ -82,7 +111,16 @@ if __name__ == "__main__":
                      help="bundle the complete Battle Realms game files uncompressed inside the APK")
     cli.add_argument("--game-dir", type=Path, default=GAME,
                      help="path to the Battle Realms installation directory (default: parent of android_port)")
+    cli.add_argument("--local-icon", nargs="?", type=Path, const=PORT / "local-icon.png",
+                     help="opt in to original/authorized local PNG or ICO artwork (default: local-icon.png or local-icon.ico)")
     args = cli.parse_args()
+    if args.local_icon is not None:
+        source = args.local_icon
+        if source == PORT / "local-icon.png" and not source.is_file():
+            source = PORT / "local-icon.ico"
+        if not source.is_file():
+            cli.error("--local-icon requires a local PNG or ICO image you are authorized to use")
+        print(f"Local launcher resources: {stage_local_icon(source)}")
     prepare_sdl()
     if args.bundle:
         stage_game_files(args.game_dir.resolve())
@@ -97,6 +135,8 @@ if __name__ == "__main__":
     cmd = [str(wrapper), "assembleDebug", "--console=plain"]
     if args.bundle:
         cmd.append("-PbundleGameFiles=true")
+    if args.local_icon is not None:
+        cmd.append("-PlocalLauncherIcon=true")
     if args.offline:
         cmd.append("--offline")
     subprocess.run(cmd, cwd=app, check=True)

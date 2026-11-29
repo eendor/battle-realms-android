@@ -3,6 +3,8 @@
 #include "ai.hpp"
 #include "campaign.hpp"
 #include "net.hpp"
+#include "camera.hpp"
+#include "visual_fx.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -27,6 +29,155 @@ int main(int argc, char** argv) {
     ModelLibrary lib(modelsArchive);
     std::map<std::string, Model> cache;
     catalog.measure(lib, {0, 2, 3, 5}, cache);
+
+    // Exercise actual runtime-loaded rigid lifecycle clips, including a static
+    // zero-duration ruin. Each state must draw its own physical attachments.
+    {
+        int constructs=0, destructions=0, ruins=0;
+        for (const auto& [id,key] : catalog.buildingModelOf) {
+            const auto& m=cache.at(key);
+            if (!m.rig || !m.rig->rigidBuilding) continue;
+            for (Anim a : {Anim::BldgConstruct,Anim::BldgDestroy,Anim::BldgRuins}) {
+                if (!m.hasClip(a)) continue;
+                const auto& clip=m.rig->clip(a);
+                require(std::any_of(m.parts.begin(),m.parts.end(),[&](const auto& p){ return p.visible(a,1.f) && !p.visible(Anim::Idle,1.f); }),
+                        "Lifecycle clip has no visible lifecycle mesh: "+key);
+                if (a==Anim::BldgConstruct) ++constructs;
+                if (a==Anim::BldgDestroy) ++destructions;
+                if (a==Anim::BldgRuins) ++ruins;
+                BonePalette begin,end,held;
+                m.pose(0,a,begin); m.pose(clip.duration,a,end); m.pose(clip.duration+10,a,held);
+                require(end.shifts.size()==m.rig->parents.size(),"Lifecycle palette size");
+                for (size_t j=0;j<held.shifts.size();++j) {
+                    require(std::isfinite(end.shifts[j].x) && std::isfinite(end.shifts[j].z),"Nonfinite lifecycle bone");
+                    auto d=end.shifts[j]-held.shifts[j];
+                    require(dot(d,d)<1e-6f,"Lifecycle clip looped past its end");
+                }
+            }
+        }
+        require(constructs>=30 && destructions>=40 && ruins>=40,"Building lifecycle clips missing");
+        auto dojo=lib.load("D_Dojo.lmd","Dojo",catalog.warnings);
+        std::vector<Vertex> start,end;
+        // Compare a real intermediate pose to its end, after removing the
+        // shared model-position translation (which is not construction motion).
+        dojo.sample(dojo.rig->clip(Anim::BldgConstruct).duration*.5f,Anim::BldgConstruct,start);
+        dojo.sample(dojo.rig->clip(Anim::BldgConstruct).duration,Anim::BldgConstruct,end);
+        bool moved=false;
+        for (size_t i=0;i<start.size();++i) moved|=dot(end[i].p-start[i].p,end[i].p-start[i].p)>.01f;
+        require(moved,"Construction progress did not advance real piece geometry");
+        std::cout<<"building_clips_ok construction="<<constructs<<" destruction="<<destructions<<" ruins="<<ruins<<"\n";
+    }
+    {
+        Map hill; hill.width=hill.height=80; hill.tiles.resize(80*80);
+        for (int y=0;y<hill.height;++y) for (int x=0;x<hill.width;++x)
+            hill.tiles[size_t(y)*hill.width+x].z=6.f*std::sin(float(x)*.13f)+3.f*std::cos(float(y)*.12f);
+        Camera c; c.focus={80,80,0}; c.aspect=2400.f/1080.f; c.clamp(hill);
+        Vec2 from{.43f,.38f}, to{.62f,.56f};
+        auto target=c.toGround(from,hill);
+        c.pan(from,to,hill);
+        auto screen=c.toScreen(target);
+        require(std::hypot(screen.x-to.x,screen.y-to.y)<.0005f,"Terrain pan did not lock to finger");
+        auto pinch=c.toGround({.37f,.63f},hill);
+        c.zoom(1.6f); c.yaw-=.35f; c.anchor(pinch,{.37f,.63f},hill);
+        screen=c.toScreen(pinch);
+        require(std::hypot(screen.x-.37f,screen.y-.63f)<.0005f,"Pinch/twist lost midpoint anchor");
+        require(std::abs(c.focus.z-hill.floor(c.focus.x,c.focus.y))<1e-5f,"Camera focus left terrain");
+        std::cout<<"camera_anchor_ok\n";
+    }
+    {
+        // Ground outlines follow both edges over a non-flat synthetic map,
+        // and damage feedback is tied to integrity, independently of fire.
+        Map slope; slope.width=slope.height=24; slope.tiles.resize(24*24);
+        for (int y=0;y<slope.height;++y) for (int x=0;x<slope.width;++x)
+            slope.tiles[size_t(y)*slope.width+x].z=float(x)*.45f+float(y)*.28f;
+        const Vec2 center{20,20};
+        const auto ring=groundRingMesh(slope,center,5.f);
+        float minZ=ring.front().p.z,maxZ=minZ;
+        for (const auto& v : ring) {
+            require(std::abs(v.p.z-slope.floor(v.p.x,v.p.y)-.10f)<1e-5f,
+                    "Ground marker vertex does not conform to terrain");
+            const float distance=std::hypot(v.p.x-center.x,v.p.y-center.y);
+            require(std::abs(distance-5.f)<1e-4f || std::abs(distance-4.1f)<1e-4f,
+                    "Ground marker ring edge has the wrong radius");
+            minZ=std::min(minZ,v.p.z); maxZ=std::max(maxZ,v.p.z);
+        }
+        require(maxZ-minZ>1.f,"Ground marker stayed flat on a slope");
+        require(damageSmoke(.501f,true,true)==DamageSmoke::None &&
+                damageSmoke(.5f,true,true)==DamageSmoke::Light &&
+                damageSmoke(.251f,true,true)==DamageSmoke::Light &&
+                damageSmoke(.25f,true,true)==DamageSmoke::Heavy,
+                "Building damage smoke thresholds are incorrect");
+        require(damageSmoke(.1f,false,true)==DamageSmoke::None &&
+                damageSmoke(.1f,true,false)==DamageSmoke::None,
+                "Construction or ruins were mistaken for damaged buildings");
+        require(buildingHitShake(-.01f,20)==0 && buildingHitShake(.28f,20)==0 &&
+                std::abs(buildingHitShake(.035f,20))>.01f &&
+                std::abs(buildingHitShake(.175f,20))<std::abs(buildingHitShake(.035f,20)),
+                "Building hit shake did not decay within its short lifetime");
+        std::cout<<"terrain_ring_and_damage_feedback_ok\n";
+    }
+    {
+        Camera c; c.focus={60,60,0}; c.aspect=2400.f/1080.f;
+        const Vec2 r=c.right(), f=c.forward();
+        require(std::abs(r.x-1)<1e-5f && std::abs(r.y)<1e-5f &&
+                std::abs(f.x)<1e-5f && std::abs(f.y-1)<1e-5f,"Default camera axes disagree with north-up minimap");
+        const Vec2 top=c.toScreen({60,70,0}), bottom=c.toScreen({60,50,0});
+        const Vec2 right=c.toScreen({70,60,0}), left=c.toScreen({50,60,0});
+        require(top.y<.5f && bottom.y>.5f && right.x>.5f && left.x<.5f &&
+                std::abs(top.x-.5f)<1e-5f && std::abs(right.y-.5f)<1e-5f,
+                "Four compass directions disagree with the projected screen");
+        MinimapView view{20,30,250,250,128,128};
+        const Vec2 center=view.pixel({c.focus.x,c.focus.y});
+        for (Vec2 offset : {Vec2{15,0},Vec2{-15,0},Vec2{0,15},Vec2{0,-15}}) {
+            Vec2 wanted{center.x+offset.x,center.y+offset.y}, world=view.world(wanted);
+            auto projected=c.toScreen({world.x,world.y,0});
+            Vec2 roundtrip=view.pixel(world);
+            require(std::hypot(roundtrip.x-wanted.x,roundtrip.y-wanted.y)<.001f,
+                    "Minimap tap did not round-trip");
+            require((offset.x==0 ? std::abs(projected.x-.5f)<1e-5f : (projected.x-.5f)*offset.x>0) &&
+                    (offset.y==0 ? std::abs(projected.y-.5f)<1e-5f : (projected.y-.5f)*offset.y>0),
+                    "Minimap target projects in the wrong direction");
+        }
+        Vec2 tl=view.pixel(c.groundAtFocusPlane({0,0})), br=view.pixel(c.groundAtFocusPlane({1,1}));
+        Vec2 tr=view.pixel(c.groundAtFocusPlane({1,0})), bl=view.pixel(c.groundAtFocusPlane({0,1}));
+        require(tl.x<tr.x && tl.y<bl.y && std::abs(tl.y-tr.y)<.001f && std::abs(tl.x-bl.x)<.001f &&
+                std::hypot((tl.x+br.x)*.5f-center.x,(tl.y+br.y)*.5f-center.y)<.001f,
+                "North-up viewport is not an upright centered rectangle");
+        c.yaw=.5f;
+        auto corner=c.groundAtFocusPlane({0,0});
+        auto projected=c.toScreen({corner.x,corner.y,c.focus.z});
+        require(std::hypot(projected.x,projected.y)<1e-5f,"Rotated viewport no longer corresponds to the 3D camera");
+        std::cout<<"minimap_axes_ok four_directions\n";
+    }
+    for (int clan : {0,2,3,5}) {
+        const auto& peasant=cache.at(catalog.modelOf.at(rules.peasants.at(clan)));
+        for (auto [anim,suffix] : std::initializer_list<std::pair<Anim,const char*>>{
+                {Anim::Build,"_build_00"},{Anim::Harvest,"_riceharv_00"},{Anim::RiceWalk,"_ricewalk_00"},
+                {Anim::RiceIdle,"_riceidle_00"},{Anim::WaterWalk,"_watwalk_00"},{Anim::WaterIdle,"_watidle_00"},
+                {Anim::WaterGather,"_watnat_00"},{Anim::WaterWell,"_watwell_00"},
+                {Anim::WaterPour,"_watpour_00"},{Anim::WaterThrow,"_watthrow_00"}}) {
+            require(peasant.hasClip(anim) && peasant.rig->clip(anim).name.ends_with(suffix),"Wrong peasant clip for clan "+std::to_string(clan));
+            BonePalette first,later;
+            peasant.pose(0,anim,first); peasant.pose(peasant.rig->clip(anim).duration*.63f,anim,later);
+            require(first.rotations.size()==later.rotations.size() && !later.rotations.empty(),"Work clip sample missing bones");
+        }
+        for (auto carry : {Model::CarryRice,Model::CarryWater})
+            require(std::any_of(peasant.parts.begin(),peasant.parts.end(),[&](const auto& p){ return p.need&carry; }),
+                    "Peasant descriptor carry attachment missing for clan "+std::to_string(clan));
+        auto count=[&](Anim anim,uint8_t carry) {
+            uint8_t show=Model::workProps(anim,1000,1000);
+            return std::count_if(peasant.parts.begin(),peasant.parts.end(),[&](const auto& p){
+                return (p.need&carry) && (show&p.need)==p.need && !(show&p.forbid) && p.visible(anim,1);
+            });
+        };
+        require(count(Anim::RiceWalk,Model::CarryRice)>0 && count(Anim::RiceWalk,Model::CarryWater)==0,
+                "Rice transport drew wrong peasant carry attachment");
+        require(count(Anim::WaterGather,Model::CarryWater)>0 && count(Anim::WaterGather,Model::CarryRice)==0,
+                "Water gathering drew wrong peasant carry attachment");
+        require(count(Anim::Build,Model::CarryRice)==0 && count(Anim::Build,Model::CarryWater)==0,
+                "Build failed to hide conflicting carry attachment");
+    }
+    std::cout<<"peasant_work_models_ok clans=4\n";
 
     // 1. Verify Serpent Metal Shop gear + Lotus Crypt gear + Wolf Cairn gear + Hero DefaultBattleGear!
     int serpentShop = rules.buildingCode("BUILDING_S_METALSHOP");
@@ -116,6 +267,9 @@ int main(int argc, char** argv) {
         flank.issue({Command::Attack,0,{a},{},b}); flank.step();
         check(std::abs(flank.get(b)->hp-87)<.01f,"Rear strike did not reduce target HP by 13");
         check(std::cos(flank.get(b)->facing)<-.99f,"Defender did not turn to attacker");
+        check(std::any_of(flank.events.begin(),flank.events.end(),[&](const auto& ev) {
+            return ev.type==Event::Hit && ev.entity==b && std::abs(ev.damage-13)<.01f && ev.direction.x>.99f;
+        }),"Melee hit feedback did not carry actual damage and impact direction");
 
         World splash(testCatalog,arena,ms);
         a=spawn(splash,0,explosiveType,{59,60});
@@ -127,6 +281,9 @@ int main(int argc, char** argv) {
         check(splash.get(c)->hp<100 && splash.get(c)->hp>splash.get(b)->hp,"Splash must fall off with distance");
         check(splash.get(outside)->hp==100,"Splash hit outside radius");
         check(splash.get(c)->pos.x>62.2f,"Splash did not push target radially outward");
+        check(std::any_of(splash.events.begin(),splash.events.end(),[&](const auto& ev) {
+            return ev.type==Event::Hit && ev.entity==c && ev.damage>0 && ev.damage<10 && ev.direction.x>.99f;
+        }),"Splash victim did not receive its own directional hit event");
 
         World patrol(testCatalog,arena,ms);
         a=spawn(patrol,0,fighterType,{60,60});
@@ -177,6 +334,148 @@ int main(int argc, char** argv) {
         check(fire.entities()[f].buildingStage==BuildingStage::Ruins && fire.entities()[f].fire>0,"Destroyed structure left no burning ruins");
         advance(fire,170);
         check(fire.entities()[f].buildingStage==BuildingStage::Removed && fire.entities()[f].fire==0,"Ruins did not expire");
+
+        World workers(testCatalog,arena,ms);
+        int siteId=workers.placeBuilding(0,structureType,{60,60},false);
+        int worker=spawn(workers,0,rules.peasants.at(0),{58.5f,60},true);
+        workers.get(worker)->facing=1.57f;
+        workers.issue({Command::Repair,0,{worker},{},siteId});
+        workers.step();
+        check(workers.get(siteId)->progress>0 && workers.get(worker)->anim==Anim::Build &&
+              std::cos(workers.get(worker)->facing)>.99f,"Construction did not face the worksite during actual progress");
+        workers.get(siteId)->complete=true;
+        workers.get(siteId)->hp=50;
+        workers.get(worker)->facing=1.57f;
+        workers.issue({Command::Repair,0,{worker},{},siteId}); workers.step();
+        check(workers.get(siteId)->hp>50 && workers.get(worker)->anim==Anim::Build &&
+              std::cos(workers.get(worker)->facing)>.99f,"Repair did not face the building during actual HP recovery");
+        workers.get(worker)->carryRice=1000;
+        workers.issue({Command::Move,0,{worker},{52,60}});
+        workers.step();
+        check(workers.get(worker)->anim==Anim::RiceWalk,"Cargo movement did not use rice walk");
+        workers.issue({Command::Stop,0,{worker}}); workers.step();
+        check(workers.get(worker)->anim==Anim::RiceIdle,"Cargo stop did not use rice idle");
+        workers.get(worker)->carryRice=0;
+        workers.get(worker)->carryWater=1000;
+        workers.issue({Command::Move,0,{worker},{51,60}}); workers.step();
+        check(workers.get(worker)->anim==Anim::WaterWalk,"Bucket movement did not use water walk");
+        workers.get(worker)->carryWater=0;
+        workers.issue({Command::Stop,0,{worker}}); workers.step();
+        check(workers.get(worker)->anim==Anim::Idle,"Stopping work retained a stale working clip");
+
+        // A data-driven caster and identical passive targets, independent of installed ability IDs.
+        constexpr int casterType=10003, spellId=10004, gearId=10005, summonId=10006, summonGear=10007;
+        UnitKind caster=fighter; caster.type=casterType; caster.attacks=false;
+        caster.gear={gearId,summonGear};
+        testCatalog.units[casterType]=caster;
+        GearKind gear; gear.type=gearId; gear.ability=spellId; gear.innate=true;
+        testCatalog.gear[gearId]=gear;
+        gear.type=summonGear; gear.ability=summonId; testCatalog.gear[summonGear]=gear;
+        Ability spell; spell.type=spellId; spell.usage=2; spell.range=4; spell.affectEnemies=true;
+        spell.affectUnits=true; spell.disableAttack=true; spell.duration=2; spell.dot=true;
+        spell.damage=20; spell.staminaCost=10; spell.charges=1; spell.riceCost=5; spell.yinyangCost=1;
+        testCatalog.abilities[spellId]=spell;
+        Ability summon; summon.type=summonId; summon.createUnit=fighterType; summon.maxCreated=1; summon.staminaCost=10;
+        testCatalog.abilities[summonId]=summon;
+        World abilities(testCatalog,arena,ms);
+        int casterId=spawn(abilities,0,casterType,{60,60},true);
+        int victim=spawn(abilities,1,fighterType,{63,60},true);
+        abilities.players()[0].rice=100; abilities.players()[0].points=0;
+        auto cast=[&](int ab) {
+            abilities.issue({Command::SelectAbility,0,{casterId},{},-1,ab});
+            abilities.issue({Command::UseAbility,0,{casterId},{63,60},victim});
+        };
+        cast(spellId);
+        check(abilities.players()[0].rice==100 && abilities.get(casterId)->stamina==caster.stamina,
+              "Failed ability spent resources despite missing points");
+        abilities.players()[0].points=2;
+        cast(spellId);
+        check(abilities.get(victim)->hp==100 && !abilities.get(victim)->effects.empty(),
+              "Timed damaging spell struck immediately or failed to affect target");
+        check(abilities.get(casterId)->effects.empty(),"Enemy-only spell applied its status to its caster");
+        advance(abilities,10);
+        check(abilities.get(victim)->hp<100 && abilities.get(victim)->hp>90,"Periodic spell did not deal damage over time");
+        float riceBefore=abilities.players()[0].rice;
+        cast(spellId);
+        check(abilities.players()[0].rice==riceBefore,"Reselecting an exhausted ability restored its charge");
+        cast(summonId);
+        int owned=0; for (const auto& e : abilities.entities()) if (e.alive && e.masterUnit==casterId) ++owned;
+        check(owned==1,"Summoning failed to create a living bound unit");
+        float staminaBefore=abilities.get(casterId)->stamina;
+        cast(summonId);
+        check(abilities.get(casterId)->stamina==staminaBefore,"Summon at ownership limit consumed stamina");
+
+        constexpr int aidId=10008, raiseId=10009, aidGear=10010, raiseGear=10011;
+        Ability aid; aid.type=aidId; aid.affectAllies=true; aid.affectUnits=true;
+        aid.range=4; aid.cleanse=true; aid.healOverTime=true; aid.healthPercent=20; aid.duration=2;
+        testCatalog.abilities[aidId]=aid;
+        Ability raise=summon; raise.type=raiseId; raise.usage=2; raise.consumeCorpse=true; raise.range=5;
+        testCatalog.abilities[raiseId]=raise;
+        gear.type=aidGear; gear.ability=aidId; testCatalog.gear[aidGear]=gear;
+        gear.type=raiseGear; gear.ability=raiseId; testCatalog.gear[raiseGear]=gear;
+        testCatalog.units[casterType].gear={aidGear,raiseGear};
+        World support(testCatalog,arena,ms);
+        casterId=spawn(support,0,casterType,{60,60},true);
+        int ally=spawn(support,0,fighterType,{62,60},true);
+        victim=spawn(support,1,fighterType,{64,60},true);
+        support.get(ally)->hp=50;
+        StatusEffect poison; poison.ability=spellId; poison.dotDps=10; poison.left=4; poison.sourcePlayer=1;
+        support.get(ally)->effects.push_back(poison);
+        StatusEffect blessing; blessing.ability=999; blessing.damageMult=1.2f; blessing.left=4;
+        blessing.sourcePlayer=0;
+        support.get(ally)->effects.push_back(blessing);
+        support.issue({Command::ToggleAbility,0,{casterId}});
+        check(support.get(ally)->hp==50,"Healing over time incorrectly healed instantly");
+        check(std::none_of(support.get(ally)->effects.begin(),support.get(ally)->effects.end(),
+                         [](const auto& ef){ return ef.dotDps>0; }),"Cleansing failed to remove harmful effect");
+        check(std::any_of(support.get(ally)->effects.begin(),support.get(ally)->effects.end(),
+                         [](const auto& ef){ return ef.ability==999; }),"Cleansing wrongly removed beneficial effect");
+        advance(support,20);
+        check(support.get(ally)->hp>59 && support.get(ally)->hp<61,"Healing over time did not restore health at the configured rate");
+        support.issue({Command::SelectAbility,0,{casterId},{},-1,raiseId});
+        auto raiseCorpse=[&](){ support.issue({Command::UseAbility,0,{casterId},{64,60},victim}); };
+        staminaBefore=support.get(casterId)->stamina;
+        raiseCorpse();
+        check(support.get(casterId)->stamina==staminaBefore,"Corpse-consuming spell succeeded without a corpse");
+        support.destroy(victim);
+        advance(support,20);
+        check(!support.get(victim) && support.entities()[victim].corpseLeft>0,"Dead unit did not leave persistent simulation corpse");
+        raiseCorpse();
+        check(support.entities()[victim].corpseLeft==0 &&
+              std::any_of(support.entities().begin(),support.entities().end(),
+                [&](const auto& e){ return e.alive && e.masterUnit==casterId; }),"Corpse was not consumed to create a living unit");
+
+        // Recipe-specific call-in must select the nearest idle, eligible input.
+        rules.training[structureType]={{fighterType,explosiveType,1,3},{casterType,fighterType,1,3}};
+        testCatalog.units[explosiveType].rice=10; testCatalog.units[explosiveType].water=5;
+        World school(testCatalog,arena,ms);
+        int schoolId=school.placeBuilding(0,structureType,{60,60},true);
+        int wrong=spawn(school,0,casterType,{62,60},true);
+        int busy=spawn(school,0,fighterType,{63,60},true);
+        int nearest=spawn(school,0,fighterType,{64,60},true);
+        int next=spawn(school,0,fighterType,{66,60},true);
+        school.issue({Command::Move,0,{busy},{80,60}});
+        school.players()[0].rice=0; school.players()[0].water=0;
+        auto call=[&](){ school.issue({Command::CallPeasant,0,{}, {},schoolId,explosiveType}); };
+        call();
+        check(school.get(wrong)->order==Order::Idle && school.get(nearest)->order==Order::Idle,
+              "Unaffordable recipe called a unit");
+        school.players()[0].rice=100; school.players()[0].water=100;
+        call();
+        check(school.get(nearest)->order==Order::Enter && school.get(wrong)->order==Order::Idle &&
+              school.get(busy)->order==Order::Move && school.get(next)->order==Order::Idle,
+              "Training recipe did not choose the nearest idle eligible input");
+        call();
+        check(school.get(next)->order==Order::Enter,"Second call did not send the next eligible input");
+        bool sawQueue=false;
+        for (int i=0;i<240;++i) {
+            school.step();
+            const auto* building=school.get(schoolId);
+            sawQueue=sawQueue || (building->training>=0 && !building->queue.empty());
+        }
+        check(sawQueue && school.get(nearest)->type==explosiveType && school.get(next)->type==explosiveType,
+              "Training queue did not advance both called units through the requested recipe");
+        rules.training.erase(structureType);
     }
 
     require(parityFailures==0,"Combat parity assertions failed");

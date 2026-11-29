@@ -17,7 +17,7 @@ ACT = {name: i for i, name in enumerate(
     "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army BoxSelect Minimap "
     "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build WaterRice BuildPick Confirm CancelMode "
     "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait Dismount Ungarrison TowerPower "
-    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol".split())}
+    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol InvertPan".split())}
 COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9, "Patrol": 27}
 
 
@@ -59,6 +59,53 @@ class Device:
             act, value, x, y, w, h = map(int, m.groups())
             found.setdefault(act, []).append((value, x + w / 2, y + h / 2, w, h))
         return found
+
+    def confirm_valid(self):
+        block = self.log().rsplit("hud_layout", 1)[-1]
+        found = re.search(rf"hud_button act={ACT['Confirm']} [^\n]* on=(\d)", block)
+        if found is None:
+            raise SystemExit("Placement Confirm button is missing")
+        return found.group(1) == "1"
+
+    def check_minimap_focus(self, x, y, name):
+        pattern = (r"minimap_focus tap=([\d.]+),([\d.]+) rect=([\d.]+),([\d.]+),([\d.]+),([\d.]+)"
+                   r" extent=([\d.]+),([\d.]+) ground=([\d.]+),([\d.]+) marker=([\d.]+),([\d.]+)"
+                   r" right=(-?[\d.]+),(-?[\d.]+) forward=(-?[\d.]+),(-?[\d.]+)"
+                   r" corners=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)")
+        # Android swipe injection may deliver a final sample a couple of pixels
+        # before the requested integer endpoint. Identify that actual event
+        # rather than an unrelated touch on the physical handset.
+        end = time.time() + 20
+        values = None
+        while time.time() < end:
+            recent = [line for line in self.log().splitlines() if self.stamp(line) > self.seen]
+            for line in recent:
+                match = re.search(pattern, line)
+                if not match:
+                    continue
+                candidate = tuple(map(float, match.groups()))
+                if abs(candidate[0] - x) <= 3 and abs(candidate[1] - y) <= 3:
+                    values = candidate
+                    self.seen = self.stamp(line)
+                    break
+            if values is not None:
+                break
+            time.sleep(1)
+        if values is None:
+            raise SystemExit(f"{name}: no fresh touch endpoint within 3 px of ({x}, {y})")
+        tx, ty, rx, ry, rw, rh, ww, wh, gx, gy, mx, my, right_x, right_y, forward_x, forward_y, tl_x, tl_y, tr_x, tr_y, bl_x, bl_y = values
+        # Independently compute world position from the drawn content rectangle.
+        wx = min(1, max(0, (tx - rx) / rw)) * ww
+        wy = (1 - min(1, max(0, (ty - ry) / rh))) * wh
+        if abs(gx - wx) > .02 or abs(gy - wy) > .02:
+            raise SystemExit(f"{name}: ground center ({gx}, {gy}) != expected ({wx}, {wy})")
+        if abs(mx - min(rx+rw, max(rx, tx))) > .05 or abs(my - min(ry+rh, max(ry, ty))) > .05:
+            raise SystemExit(f"{name}: viewport marker ({mx}, {my}) is offset from finger ({tx}, {ty})")
+        if (abs(right_x - 1) > .001 or abs(right_y) > .001 or abs(forward_x) > .001 or abs(forward_y - 1) > .001
+                or abs(tl_x - bl_x) > .05 or abs(tl_y - tr_y) > .05 or tr_x <= tl_x or bl_y <= tl_y):
+            raise SystemExit(f"{name}: default camera axes/viewport are not aligned with minimap")
+        print(f"  ok  {name}: ground=({gx:.3f},{gy:.3f}) expected=({wx:.3f},{wy:.3f}) marker=({mx:.2f},{my:.2f})")
+        return gx, gy
 
     def clear_dialogs(self):
         # A slow emulator can raise "isn't responding" for System UI; answer Wait so taps reach the game.
@@ -198,6 +245,7 @@ def main():
     cli.add_argument("--audit-only", action="store_true", help="only capture the visual audit screens")
     args = cli.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    args.audit.mkdir(parents=True, exist_ok=True)  # victory is captured even with --skip-audit
     d = Device(args.serial, args.out)
     abi = d.run("shell", "getprop", "ro.product.cpu.abi").strip()
     boot = d.run("shell", "getprop", "sys.boot_completed").strip()
@@ -276,12 +324,87 @@ def main():
                 d.press("BuildPick", 0)
                 d.shot("08-placement-ghost")
                 d.expect(rf"hud_tap act={ACT['BuildPick']} ", "Build tray opened placement ghost")
-                d.press("CancelMode")
+                # Locate both states using actual terrain placement validation.
+                placement = {d.confirm_valid(): (width*.5, height*.5)}
+                for fy in (.32, .48, .64, .76):
+                    for fx in (.30, .43, .57, .70, .80):
+                        if len(placement) == 2:
+                            break
+                        d.tap(width*fx, height*fy)
+                        placement[d.confirm_valid()] = (width*fx, height*fy)
+                    if len(placement) == 2:
+                        break
+                if len(placement) != 2:
+                    raise SystemExit("Did not find both valid and invalid building placement")
+                d.tap(*placement[False])
+                if d.confirm_valid():
+                    raise SystemExit("Invalid placement unexpectedly enabled Confirm")
+                d.shot("08-placement-invalid")
+                d.press("Confirm")
+                if not d.wait_button("Confirm", 3) or d.confirm_valid():
+                    raise SystemExit("Invalid Confirm did not keep the placement ghost open")
+                d.tap(*placement[True])
+                if not d.confirm_valid():
+                    raise SystemExit("Valid placement unexpectedly disabled Confirm")
+                d.shot("08-placement-valid")
+                # Capture the actual construction site immediately after Confirm,
+                # before the approaching worker can advance much progress.
+                _, cx, cy, _, _ = d.buttons()[ACT["Confirm"]][0]
+                d.mark()
+                placed_since = d.seen
+                remote = "/data/local/tmp/early-construction.png"
+                d.run("shell", f"input tap {int(cx)} {int(cy)} && sleep 0.25 && screencap -p {remote}")
+                d.run("pull", remote, str(d.out / "08-construction-early.png"))
+                d.expect(rf"command type={COMMAND['Build']} ", "Valid Confirm issued Build")
+                if ACT["Confirm"] in d.buttons():
+                    raise SystemExit("Valid Confirm failed to exit placement mode")
+                early = [line for line in d.log().splitlines() if d.stamp(line)>placed_since and "construction_visual" in line]
+                if not any(re.search(r"progress=0\.0[01]\d* clip=1",line) for line in early):
+                    raise SystemExit("No rendered construction clip at 0–1% progress")
+                print("  ok  Construction clip rendered at 0–1%: "+early[0])
+                time.sleep(5)
+                d.shot("08-construction")
         mm = d.buttons()[ACT["Minimap"]][0]
-        d.tap(mm[1] + mm[3] * .3, mm[2] - mm[4] * .3)
+        tx, ty = int(mm[1] + mm[3] * .30), int(mm[2] - mm[4] * .30)
+        d.tap(tx, ty)
+        d.check_minimap_focus(tx, ty, "Minimap tap centered the ground look-at point")
         d.shot("09-minimap-jump")
+        ex, ey = int(mm[1] - mm[3] * .23), int(mm[2] + mm[4] * .19)
+        d.mark()
+        d.run("shell", "input", "swipe", str(tx), str(ty), str(ex), str(ey), "600")
+        time.sleep(1.0)
+        d.check_minimap_focus(ex, ey, "Minimap drag centered the ground look-at point")
+        d.shot("09-minimap-drag")
+        # Exercise all four directions in both interaction modes. The logged
+        # ground focus and orientation come from the real rendered viewport.
+        cx, cy=int(mm[1]),int(mm[2])
+        delta=int(min(mm[3],mm[4])*.20)
+        for name, dx, dy in (("right",delta,0),("left",-delta,0),("up",0,-delta),("down",0,delta)):
+            for gesture in ("tap","drag"):
+                d.tap(cx,cy)
+                ox,oy=d.check_minimap_focus(cx,cy,"Minimap center reset")
+                if gesture=="tap":
+                    d.tap(cx+dx,cy+dy)
+                else:
+                    d.mark()
+                    d.run("shell","input","swipe",str(cx),str(cy),str(cx+dx),str(cy+dy),"600")
+                    time.sleep(.5)
+                gx,gy=d.check_minimap_focus(cx+dx,cy+dy,f"Minimap {gesture} {name}")
+                if ((dx and (gx-ox)*dx<=0) or (dy and (gy-oy)*dy>=0)
+                        or (not dx and abs(gx-ox)>1.7) or (not dy and abs(gy-oy)>1.7)):
+                    raise SystemExit(f"Minimap {gesture} {name} moved in the wrong screen direction")
+                if gesture=="drag":
+                    d.shot(f"09-minimap-{name}")
         d.press("Pause")
+        if not d.wait_button("Resume",5):
+            d.press("Pause")
+        if not d.wait_button("Resume",5):
+            raise SystemExit("Pause menu did not open")
         d.shot("10-paused")
+        d.press("InvertPan")
+        d.expect(rf"hud_tap act={ACT['InvertPan']} ", "Invert Pan responds in Pause")
+        d.shot("10-invert-pan")
+        d.press("InvertPan")  # restore the user's starting preference
         d.press("Resume"); d.expect(rf"hud_tap act={ACT['Resume']} ", "Pause and resume")
 
     def visual_audit(d):
@@ -297,6 +420,14 @@ def main():
         d.wait(r"menu_layout screen=title", 120)
         time.sleep(2.5)
         d.shot("01-main-menu")
+        d.tap(*d.menu_hits()["title.options"])
+        d.wait(r"menu_layout screen=options", 30)
+        d.shot("01-options")
+        d.tap(*d.menu_hits()["invertPan"])
+        d.shot("01-options-invert-pan")
+        d.tap(*d.menu_hits()["invertPan"])
+        d.tap(*d.menu_hits()["setup.back"])
+        d.wait(r"menu_layout screen=title",30)
         x, y = d.menu_hits()["title.skirmish"]
         d.tap(x, y)
         d.wait(r"menu_layout screen=setup", 30)
@@ -349,6 +480,9 @@ def main():
         d.press("Idle"); time.sleep(2.5)   # the camera settles, then buildings are re-logged
         dojos = d.buildings()
         if dojos:
+            if "training_target building=" not in d.log():
+                raise SystemExit("Selected trainable unit did not highlight a training building")
+            d.shot("05-training-target")
             _, _, bx, by, name = dojos[0]
             d.tap(bx, by)
             d.expect(rf"command type=6 ", f"Peasant sent into the {name} to train")
@@ -365,10 +499,24 @@ def main():
             print(f"  ok  {name} selected with its training panel")
             time.sleep(1.5)
             d.shot("06-dojo-hud")
+            for _ in range(2):
+                d.press("CallPeasant")
+            d.wait(r"training_card building=\d+ active=\d+ queue=[1-9]\d*", 35)
+            d.shot("06-dojo-training-queue")
+            if ACT["Demolish"] in d.buttons():
+                _, dx, dy, _, _ = d.buttons()[ACT["Demolish"]][0]
+                remote = "/data/local/tmp/building-collapse.png"
+                d.run("shell",f"input tap {int(dx)} {int(dy)}; sleep 0.25; screencap -p {remote}")
+                d.run("pull", remote, str(d.out / "06-building-collapse.png"))
+                time.sleep(2)
+                d.shot("06-building-ruins")
         else:
             raise SystemExit("No training building on screen for the Dojo shot")
         d.press("Pause")
-        time.sleep(1.5)
+        if not d.wait_button("Resume",5):
+            d.press("Pause")
+        if not d.wait_button("Resume",5):
+            raise SystemExit("Pause menu did not open")
         d.shot("07-pause-menu")
         d.press("Resume"); d.expect(rf"hud_tap act={ACT['Resume']} ", "Pause menu resumes")
         d.out = keep

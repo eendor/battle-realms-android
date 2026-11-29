@@ -15,7 +15,7 @@ struct MenuChoice {
     enum class Mode : uint8_t { Skirmish, Campaign, Lan } mode{Mode::Skirmish};
     std::string map{"[ZE] Crescent Island.bre"}, profile{"shinja"};
     int clan{0}, enemy{3}, hud{100}, town{1}, army{2}, speed{1}, difficulty{1};
-    bool left{}, twist{}, fogOfWar{true};
+    bool left{}, twist{}, invertPan{}, fogOfWar{true};
     // Full 2-8 player skirmish / LAN configuration
     std::vector<sim::PlayerSlot> slots;
     int localPlayer{0};

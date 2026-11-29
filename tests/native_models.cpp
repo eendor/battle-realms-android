@@ -41,6 +41,71 @@ int main(int argc,char** argv) {
             ++wolf;
         }
         br::require(wolf>=10,"Too few Wolf buildings assembled");
+        // Inspect the same visible part ranges and posed vertices as the renderer.
+        // Include 1% because the foundation must appear as soon as work starts.
+        {
+            struct Bounds {
+                br::Vec3 lo{1e9f,1e9f,1e9f}, hi{-1e9f,-1e9f,-1e9f};
+                size_t count{};
+                float radius{};
+                void add(br::Vec3 p) {
+                    br::require(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z),"Nonfinite lifecycle vertex");
+                    lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+                    hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+                    radius=std::max(radius,std::hypot(p.x,p.y));
+                    ++count;
+                }
+            };
+            auto print=[](const Bounds& b) {
+                if (!b.count) { std::cout << "empty"; return; }
+                std::cout << "(" << b.lo.x << "," << b.lo.y << "," << b.lo.z << ")..("
+                          << b.hi.x << "," << b.hi.y << "," << b.hi.z << ")";
+            };
+            int cases=0, failures=0;
+            std::set<std::string> visited;
+            for (const auto& [id,key] : catalog.buildingModelOf) {
+                if (!visited.insert(key).second) continue;
+                const auto& m=cache.at(key);
+                if (!m.rig || !m.rig->rigidBuilding) continue;
+                for (const auto& [anim,name] : std::initializer_list<std::pair<br::Anim,const char*>>{
+                        {br::Anim::BldgConstruct,"construction"},{br::Anim::BldgDestroy,"destruction"},{br::Anim::BldgRuins,"ruins"}}) {
+                    if (!m.hasClip(anim)) continue;
+                    for (float phase : {.01f,.05f,.25f,.5f,.75f,1.f}) {
+                        const float time=m.rig->clip(anim).duration*phase;
+                        std::vector<br::Vertex> posed; m.sample(time,anim,posed);
+                        br::BonePalette palette; m.pose(time,anim,palette);
+                        Bounds vertices,bones;
+                        for (const auto& part : m.parts) if (part.visible(anim,phase))
+                            for (uint32_t i=part.first;i<part.first+part.count;++i) vertices.add(posed.at(m.indices.at(i)).p);
+                        for (size_t i=0;i<palette.shifts.size();++i)
+                            bones.add(palette.shifts[i]+palette.rotations[i].rotate(m.rig->bind[i]));
+                        const float radius=1.10f*(anim==br::Anim::BldgConstruct ? m.constructionRadius : m.ruinsRadius);
+                        const float px=std::max(.6f,(m.hi.x-m.lo.x)*.5f), py=std::max(.6f,(m.hi.y-m.lo.y)*.5f);
+                        bool ok=vertices.count && vertices.hi.z>.5f && vertices.lo.z<=1.5f &&
+                            std::abs((vertices.lo.x+vertices.hi.x-m.lo.x-m.hi.x)*.5f)<=px &&
+                            std::abs((vertices.lo.y+vertices.hi.y-m.lo.y-m.hi.y)*.5f)<=py &&
+                            vertices.radius<=radius;
+                        ++cases;
+                        if (!ok) ++failures;
+                        std::cout << "lifecycle_bounds " << key << " " << name << " phase=" << phase << " vertices=";
+                        print(vertices); std::cout << " bones="; print(bones);
+                        std::cout << " footprint=(" << m.lo.x << "," << m.lo.y << ")..(" << m.hi.x << "," << m.hi.y << ") radius=" << vertices.radius << "/" << radius << " " << (ok?"ok":"FAIL") << "\n";
+                        if (!ok && phase==.25f && (key=="d_dojo.lmd" || key=="s_well.lmd")) {
+                            for (const auto& part : m.parts) if (part.visible(anim,phase)) {
+                                Bounds piece;
+                                for (uint32_t i=part.first;i<part.first+part.count;++i) piece.add(posed.at(m.indices.at(i)).p);
+                                auto span=m.rig->spans[m.positionIndex[m.indices[part.first]]];
+                                if (!span.count) continue;
+                                std::cout << "piece " << m.rig->names[m.rig->weights[span.first].bone] << " ";
+                                print(piece); std::cout << "\n";
+                            }
+                        }
+                    }
+                }
+            }
+            std::cout << "lifecycle_bounds_checked=" << cases << " failures=" << failures << "\n";
+            br::require(cases>300 && failures==0,"Invisible or displaced lifecycle geometry");
+        }
         // Map props: every placed non-effect object kind on all multiplayer maps resolves to a mesh.
         {
             br::Archive levels(open("Levels/Levels_Multi.H2O"));

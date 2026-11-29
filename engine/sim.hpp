@@ -12,6 +12,7 @@
 namespace br::sim {
 constexpr int TickHz=20;
 constexpr float Dt=1.f/TickHz;
+constexpr float CorpseLifetime=30.f;
 
 // Terrain compositions from the TTS tilesets (Enum_TerrainCompositionType order).
 enum class Ground : uint8_t { Dirt, Forest, Grass, Mud, Rice, Rock, Snow, Water, Count };
@@ -36,6 +37,8 @@ struct Ability {
     std::array<float,6> armorDelta{};
     bool disableOrders{}, disableAttack{}, conceal{}, revealStealth{}, killSelf{}, dot{};
     int createUnit{-1}, maxCreated{0}, riceCost{0}, waterCost{0};
+    // Optional generic ability extensions for authored rulesets.
+    bool cleanse{}, consumeCorpse{};
 };
 struct TechniqueKind {
     int type{-1}, clan{-1}, building{-1}, rice{}, water{}, yinyang{};
@@ -52,7 +55,7 @@ struct UnitKind {
     std::array<float,6> armor{1,1,1,1,1,1};  // Enum_DamageClassType order
     Weapon melee, missile;
     int rice{}, water{}, yinyang{}, deathYY{};
-    bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{};
+    bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{}, organic{true};
     int mountType{-1}, defaultGear{-1}, numOwnedWolves{0};
     std::vector<int> gear;     // battle gear types this unit can use (including DefaultBattleGear)
     std::vector<int> innates;  // innate ability types from Data_UnitAndInnateAbilities
@@ -61,7 +64,7 @@ struct UnitKind {
 struct BuildingKind {
     int type{-1}, clan{-1}, model{-1};
     std::string name, symbol, descriptor, icon;  // icon: Data_Buildings BuildingPortrait UVA
-    float hp{500}, los{25}, buildTime{30}, maxFire{8}, extinguish{.25f}, consume{.85f};
+    float hp{500}, los{25}, buildTime{30}, maxFire{8}, extinguish{.25f}, consume{.85f}, destroyTime{1.25f};
     float flammability{1};
     std::array<float,6> armor{1,1,1,1,1,1};
     Vec2 lo{-3,-3}, hi{3,3};
@@ -115,6 +118,7 @@ struct StatusEffect {
     std::array<float,6> armorDelta{};
     bool stunned{}, disarmed{}, concealed{}, invulnerable{};
     float dotDps{0};
+    float healPerSecond{0};
     int sourcePlayer{-1};
 };
 
@@ -133,6 +137,7 @@ struct Entity {
     bool alive{true}, hidden{};
     Vec2 pos{}, goal{};
     float z{}, facing{}, hp{1}, maxHp{1};
+    float corpseLeft{}; // dead units may be used by corpse-consuming abilities
     // Units
     Order order{Order::Idle};
     Stance stance{Stance::Default};
@@ -152,6 +157,7 @@ struct Entity {
     size_t step{};
     int repath{}, stuck{};
     int ability{-1}; bool abilityOn{}; int charges{};
+    std::map<int,int> abilityCharges; // per-ability charge balance, persistent across selection
     std::vector<int> gearAbilities; // all usable ability IDs for this unit
     std::vector<StatusEffect> effects;
     int ignore{-1}; float ignoreUntil{};  // target found unreachable
@@ -186,7 +192,7 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite } type; int player; int entity; Vec2 pos; int value{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
@@ -265,6 +271,7 @@ public:
     int placeBuilding(int player,int type,Vec2 at,bool complete);
     bool gearReady(const Entity& u) const;
     bool abilityReady(const Entity& u,int abilityId) const;
+    int trainingCandidate(const Entity& building,int output) const;
     int fogWidth() const { return fogW_; }
     int fogHeight() const { return fogH_; }
     const std::vector<uint8_t>& fog(int player) const { return fog_[player]; }  // 0 unknown 1 explored 2 visible

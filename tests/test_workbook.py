@@ -9,6 +9,7 @@ from pathlib import Path
 PORT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PORT / "tools"))
 import workbook
+import parity_audit
 
 
 class InstalledWorkbook(unittest.TestCase):
@@ -26,6 +27,15 @@ class InstalledWorkbook(unittest.TestCase):
         self.assertEqual(len(self.sheets), 201)
         archer = next(u for u in self.sheets["Data_Units"] if u["Name"] == "Dragon Archer")
         self.assertEqual((archer["Type"], archer["MaxHealth"], archer["FatigueRecovery"]), (0, 210, 2.5))
+        entries, counts = parity_audit.inventory(self.sheets)
+        self.assertEqual(len(entries), len(set(entries)))
+        self.assertEqual(counts["Data_BattleGear"], len(self.sheets["Data_BattleGear"]))
+        self.assertEqual(counts["Data_UnitAndInnateAbilities"], len(self.sheets["Data_UnitAndInnateAbilities"]))
+        self.assertEqual(counts["Training paths (input -> output)"], 58)
+        self.assertEqual(counts["ZenMaster"], 21)
+        self.assertEqual(len(entries), sum(len(self.sheets[s]) for s in parity_audit.TABLES)
+                         + len(self.data["training_paths"]) + len(self.data["building_production"])
+                         + len(self.data["zen_masters"]))
 
     def test_training_transition_and_summons(self):
         names = {r["Type"]: r["Name"] for r in self.sheets["Data_Units"]}
@@ -56,6 +66,17 @@ class InstalledWorkbook(unittest.TestCase):
             workbook.write_json(workbook.convert(self.source), path)
             self.assertEqual(initial, hashlib.sha256(path.read_bytes()).digest())
             self.assertEqual(self.data, json.loads(path.read_bytes()))
+            checklist = Path(directory) / "proof.md"
+            checklist.write_text("- [ ] Manual item\n", encoding="utf-8")
+            entries, _ = parity_audit.inventory(self.sheets)
+            parity_audit.sync(checklist, entries)
+            initial = checklist.read_bytes()
+            parity_audit.sync(checklist, entries)
+            self.assertEqual(initial, checklist.read_bytes())
+            _, generated, _ = parity_audit.split_inventory(checklist.read_text(encoding="utf-8"))
+            self.assertEqual(set(parity_audit.records(generated)), set(entries))
+            with self.assertRaises(ValueError):
+                parity_audit.sync(checklist, entries[:-1])
 
 
 if __name__ == "__main__":

@@ -64,6 +64,7 @@ public final class MapActivity extends SDLActivity {
             "hud=" + prefs.getInt("hudScale",100),
             "left=" + (prefs.getBoolean("leftHanded",false) ? 1 : 0),
             "twist=" + (prefs.getBoolean("twist",false) ? 1 : 0),
+            "invertPan=" + (prefs.getBoolean("invertPan",false) ? 1 : 0),
             "audio=" + (getIntent().getBooleanExtra("mute",false) ? 0 : 1),
             "menu=" + (getIntent().getBooleanExtra("menu",false) ? 1 : 0),
         };
@@ -133,9 +134,9 @@ public final class MapActivity extends SDLActivity {
         return paint;
     }
 
-    public void saveSettings(int hudScale, boolean leftHanded, boolean twist) {
+    public void saveSettings(int hudScale, boolean leftHanded, boolean twist, boolean invertPan) {
         getSharedPreferences("settings", MODE_PRIVATE).edit()
-            .putInt("hudScale", hudScale).putBoolean("leftHanded", leftHanded).putBoolean("twist", twist).apply();
+            .putInt("hudScale", hudScale).putBoolean("leftHanded", leftHanded).putBoolean("twist", twist).putBoolean("invertPan", invertPan).apply();
     }
 
     public void showStatus(String text) {

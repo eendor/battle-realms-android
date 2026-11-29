@@ -1,6 +1,8 @@
 .cache/
 generated/
 build/
+/local-icon.png
+/local-icon.ico
 .gradle/
 .godot/
 local.properties

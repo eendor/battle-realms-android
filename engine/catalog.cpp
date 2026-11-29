@@ -78,6 +78,9 @@ Catalog Catalog::build(const Rules& rules) {
         a.revealStealth=whole(r,"RevealConcealedEnemiesInLOS",0)!=0 || whole(r,"RevealAllConcealedEnemies",0)!=0;
         a.killSelf=whole(r,"KillSelf",0)!=0;
         a.dot=whole(r,"ApplyDamageOverTime",0)!=0;
+        // Optional extension columns in an independently authored rules workbook.
+        a.cleanse=whole(r,"CleanseHarmfulEffects",0)!=0;
+        a.consumeCorpse=whole(r,"ConsumeCorpse",0)!=0;
         if (whole(r,"CreateUnit",0)) { a.createUnit=whole(r,"CreatedUnitType",-1); a.maxCreated=std::max(1,whole(r,"MaxCreatedUnits",1)); }
         if (whole(r,"AddStamina",0)) a.staminaAdd=float(num(r,"StaminaPercentageToAdd",0));
         a.yinyangCost=float(num(r,"YinCost",0)+num(r,"YangCost",0));
@@ -203,6 +206,18 @@ Catalog Catalog::build(const Rules& rules) {
         u.canEnterWatchtower=whole(r,"CanEnterWatchtower",0)!=0;
         u.spooksHorses=whole(r,"SpooksHorses",0)!=0;
         u.numOwnedWolves=whole(r,"NumOwnedWolves",0);
+        // The installed damage-effect profile indicates which units bleed.
+        // Independent rulesets may explicitly override it with Organic.
+        u.organic=id==c.horseWildType || id==c.horseTrainedType || id==c.wolfType;
+        for (const char* field : {"DamageEffectCutting","DamageEffectPiercing","DamageEffectBlunt",
+                                  "DamageEffectFire","DamageEffectExplosive","DamageEffectMagical"}) {
+            int effect=whole(r,field,-1);
+            if (!rules.effects.contains(effect)) continue;
+            std::string name=rules.effects.at(effect).text("Name")+" "+rules.effects.at(effect).text("FileName");
+            std::transform(name.begin(),name.end(),name.begin(),[](unsigned char ch){return char(std::tolower(ch));});
+            if (name.find("blood")!=std::string::npos) u.organic=true;
+        }
+        u.organic=whole(r,"Organic",u.organic)!=0;
         u.defaultGear=whole(r,"DefaultBattleGear",-1);
         auto addGear=[&](int g) {
             if (g>=0 && c.gear.contains(g) && std::find(u.gear.begin(),u.gear.end(),g)==u.gear.end()) u.gear.push_back(g);
@@ -270,6 +285,7 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
         if (!clans.contains(b.clan) || b.riceField) continue;
         auto* m=const_cast<Model*>(model(b.descriptor,b.name));
         if (!m || m->vertices.empty()) continue;
+        if (m->hasClip(Anim::BldgDestroy)) b.destroyTime=std::max(1.25f,m->rig->clip(Anim::BldgDestroy).duration);
         if (!m->mask.w && rules->buildings.contains(id)) {
             const auto& r=rules->buildings.at(id);
             if (r.contains("TeamTextureMaskNormal")) m->mask=library.loadMask(r.text("TeamTextureMaskNormal"));

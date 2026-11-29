@@ -129,8 +129,8 @@ public:
         env_->DeleteLocalRef(arr);
         return out;
     }
-    void saveSettings(int hud,bool left,bool twist) {
-        env_->CallVoidMethod(activity_,method("saveSettings","(IZZ)V"),hud,jboolean(left),jboolean(twist));
+    void saveSettings(int hud,bool left,bool twist,bool invertPan) {
+        env_->CallVoidMethod(activity_,method("saveSettings","(IZZZ)V"),hud,jboolean(left),jboolean(twist),jboolean(invertPan));
     }
     void text(const char* name,const std::string& value) {
         auto arg=env_->NewStringUTF(value.c_str());

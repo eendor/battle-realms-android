@@ -486,7 +486,7 @@ void Menu::drawOptions(const MenuChoice& c) {
     float pw=std::min(R-L,U*13.f), ph=std::min(B-barH-U*.22f-py,U*7.8f), px=(W-pw)/2;
     chrome_.panel(cv,px,py,pw,ph,density_);
     float pad=U*.34f, ox=px+pad, ow=pw-2*pad, oy=py+pad;
-    float rowH=std::min(U*.78f,(ph-2*pad)/6.6f), gap=rowH*0.18f;
+    float rowH=std::min(U*.78f,(ph-2*pad)/8.f), gap=rowH*0.18f;
     auto selector=[&](const std::string& cap,const std::string& val,const std::string& id) {
         float as=std::min(rowH,ow*.10f);
         fitText(cv,ox,oy,ow*.42f,rowH,cap,U*.34f,parchment);
@@ -509,6 +509,7 @@ void Menu::drawOptions(const MenuChoice& c) {
     };
     check("Left-handed HUD layout (minimap right, commands left)",c.left,"left");
     check("Two-finger twist rotates camera",c.twist,"twist");
+    check("Invert Pan (push camera)",c.invertPan,"invertPan");
     check("Fog of War enabled",c.fogOfWar,"fog.next");
     float bw=std::min(U*4.8f,W*.22f);
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
@@ -665,6 +666,7 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
     if (id=="hud.next") { c.hud=std::min(130,c.hud+10); return true; }
     if (id=="left") { c.left=!c.left; return true; }
     if (id=="twist") { c.twist=!c.twist; return true; }
+    if (id=="invertPan") { c.invertPan=!c.invertPan; os_.saveSettings(c.hud,c.left,c.twist,c.invertPan); return true; }
     return false;
 }
 

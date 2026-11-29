@@ -1,0 +1,2732 @@
+# Gameplay parity acceptance checklist
+
+Milestones A–E correspond to Packs 1–5 in the root AGENTS.md, with the user's subsequent acceptance requirements included. Read this file before and after every milestone. A checked item **must** have an exact implementation `file:line` and a passing test invocation/assertion or inspected phone screenshot path on the same line. Do not check an item merely because a field is parsed, a button exists, a build succeeds, or a previous progress report says it is done. A milestone cannot be declared complete until all of its boxes are checked. Previously recorded commits are checkpoints; reconcile evidence against the actual current tree. All paths below are relative to android_port unless indicated.
+
+## A — Pack 1: combat, movement, buildings and phone HUD
+
+- [x] Patrol command stores origin waypoint. — `engine/sim.cpp:372`; PASS `tests/native_features.cpp:261` (check_features).
+- [x] Patrol command stores target waypoint. — `engine/sim.cpp:372`; PASS `tests/native_features.cpp:259` (check_features).
+- [x] Patrolling units repeatedly walk back and forth. — `engine/sim.cpp:1584`; PASS `tests/native_features.cpp:259` (check_features).
+- [x] Patrol engages enemies in aggression range. — `engine/sim.cpp:1581`; PASS `tests/native_features.cpp:264` (check_features).
+- [x] After combat, patrol resumes its route. — `engine/sim.cpp:1584`; PASS `tests/native_features.cpp:267` (check_features).
+- [ ] Orders drawer uses Console_Button_Patrol.UVA and issues functional Patrol orders.
+- [x] Side attack increases damage by 15%. — `engine/sim.cpp:899`; PASS `tests/native_features.cpp:198` (check_features).
+- [x] Rear attack increases damage by 30%. — `engine/sim.cpp:898`; PASS `tests/native_features.cpp:235` (check_features).
+- [x] Attacked defenders turn toward attacker. — `engine/sim.cpp:1031`; PASS `tests/native_features.cpp:236` (check_features).
+- [x] Siege/explosive splash damages nearby combatants. — `engine/sim.cpp:969`; PASS `tests/native_features.cpp:248` (check_features).
+- [x] Splash damage falls off with distance. — `engine/sim.cpp:969`; PASS `tests/native_features.cpp:248` (check_features).
+- [x] Radial knockback displaces affected units away from impact. — `engine/sim.cpp:965`; PASS `tests/native_features.cpp:250` (check_features).
+- [ ] Knockback briefly staggers affected units.
+- [ ] Cannoneer explosive attack exercises splash/knockback.
+- [ ] Powder Keg blast exercises splash/knockback.
+- [ ] Werewolf impact exercises splash/knockback (verify again in C).
+- [ ] Dragon fire impact exercises splash/knockback (verify again in B).
+- [ ] Hurler impact exercises splash/knockback.
+- [x] Guard pursues enemies inside leash radius. — `engine/sim.cpp:1591`; PASS `tests/native_features.cpp:275` (check_features).
+- [x] Guard returns to guard post when pursuit ends. — `engine/sim.cpp:1557`; PASS `tests/native_features.cpp:278` (check_features).
+- [ ] Stand Ground holds position and formation.
+- [x] Incomplete buildings enter Construction stage. — `engine/sim.cpp:189`; PASS `tests/native_features.cpp:295` (check_features).
+- [ ] Completed buildings enter Idle stage.
+- [ ] Buildings at damage threshold enter Damaged stage and use damaged visual.
+- [x] Destroyed buildings stop functioning immediately and enter Destruction stage. — `engine/sim.cpp:1070`; PASS `tests/native_features.cpp:299` (check_features).
+- [x] Destruction transitions to timed Ruins stage. — `engine/sim.cpp:1327`; PASS `tests/native_features.cpp:301` (check_features).
+- [x] Ruins smolder and expire. — `engine/sim.cpp:1329`; PASS `tests/native_features.cpp:303` (check_features).
+- [x] Intense fire spreads to adjacent buildings. — `engine/sim.cpp:1319`; PASS `tests/native_features.cpp:292` (check_features).
+- [x] Fire does not jump across nonadjacent buildings. — `engine/sim.cpp:1319`; PASS `tests/native_features.cpp:293` (check_features).
+- [ ] Immersive landscape uses only actual displayCutout inset, not status bars or system gestures.
+- [ ] Top padding ~10–14px at 2400x1080.
+- [ ] Bottom padding ~14–18px at 2400x1080.
+- [ ] Non-notch side padding ~12–16px at 2400x1080.
+- [ ] Top resource bar and Menu button align along top edge.
+- [ ] Control-group tabs 1–5 align cleanly and do not overlap.
+- [ ] Minimap and Idle/Army/Box badges align near bottom corner.
+- [ ] Bottom-center unit/building/Dojo card aligns and portraits fit.
+- [ ] Bottom-right command cluster and Orders drawer align and do not overlap.
+- [ ] Build tray fits between adjacent HUD zones.
+- [ ] Minimap, selection card, command icons and Build tray are ~25–35% bigger at 100% scale than original audit.
+- [ ] Pause and Defeat/Victory modals are comfortably readable, enlarged, aligned and unclipped.
+- [ ] Setup overlay is aligned and unclipped.
+- [ ] Center battlefield remains open.
+- [ ] Fresh inspected physical-phone default HUD screenshot.
+- [ ] Fresh inspected physical-phone multi-unit selection screenshot.
+- [ ] Fresh inspected physical-phone open Orders drawer screenshot.
+- [ ] Fresh inspected physical-phone open Build tray screenshot.
+- [ ] Fresh inspected physical-phone Dojo selection screenshot.
+- [ ] Fresh inspected physical-phone Pause menu screenshot.
+- [ ] Fresh contact sheet at 2400x1080, 100% HUD, with no overlapping rectangles.
+- [ ] Placement Confirm uses art_.build instead of blank Console_Tick.
+- [ ] Placement Confirm always shows legible OK/check badge.
+- [ ] Valid placement Confirm is bright/green and issues Build.
+- [ ] Invalid placement Confirm is dim/red but legible and does not issue Build.
+- [ ] Minimap drawing and tap mapping share 5.5% content inset.
+- [x] Minimap X/Y orientation and Y inversion match map drawing. — `engine/camera.hpp:26`; PASS `tests/native_features.cpp:104` (check_features).
+- [x] Minimap tap centers camera ground look-at on exact tapped coordinate. — `app/src/main/cpp/game.cpp:1796`; PASS `tools/check_android_game.py:370` on SS7TX4VWVCZ9ZLVW; `generated/parity-construction-camera/09-minimap-jump.png`.
+- [x] Minimap drag tracks finger and final release. — `app/src/main/cpp/game.cpp:2048`; PASS `tools/check_android_game.py:376` on SS7TX4VWVCZ9ZLVW; `generated/parity-construction-camera/09-minimap-drag.png`.
+- [ ] Camera focus height uses terrain floor at selected world X/Y.
+- [x] White viewport diamond is centered exactly under minimap finger. — `app/src/main/cpp/game.cpp:1086`; PASS `tools/check_android_game.py:102` on SS7TX4VWVCZ9ZLVW; `generated/parity-construction-camera/minimap-directions-review.jpg` (inspected contact sheet, marker within 0.05 px of reported contact).
+- [x] Known coordinate minimap round-trip assertion passes. — `engine/camera.hpp:26`; PASS `tests/native_features.cpp:103` (check_features).
+- [x] Default camera forward/up and right axes match the minimap axes on Crescent Island. — `engine/camera.hpp:8`; PASS `tests/native_features.cpp:90` (check_features).
+- [x] Minimap viewport outline is upright at default yaw and rotates correctly after a twist. — `app/src/main/cpp/game.cpp:1086`; PASS `tests/native_features.cpp:112` (check_features).
+- [x] Four-direction minimap tap and drag world/screen direction checks pass. — `app/src/main/cpp/game.cpp:1793`, `engine/renderer.cpp:55`; PASS `tools/check_android_game.py:382` on SS7TX4VWVCZ9ZLVW (8 gestures); inspected `generated/parity-construction-camera/minimap-directions-review.jpg`.
+- [ ] Minimap Move requires stationary long press (!done.moved && held >= .5f).
+- [x] Camera pan intersects real terrain under finger (toGround from/to). — `engine/camera.cpp:51`; PASS `tests/native_features.cpp:78` (check_features).
+- [x] Grab-map pan holds point through hills and slopes. — `engine/camera.cpp:51`; PASS `tests/native_features.cpp:78` (check_features).
+- [ ] Two-finger twist uses cam_.yaw -= d.
+- [x] Pinch zoom anchors around midpoint even with simultaneous pan/twist. — `engine/camera.cpp:42`; PASS `tests/native_features.cpp:82` (check_features).
+- [x] Invert Pan switch in Options. — `app/src/main/cpp/menu.cpp:512`; PASS `generated/parity-hud-camera-building-audit/01-options-invert-pan.png` (inspected phone screenshot).
+- [x] Invert Pan switch in Pause. — `app/src/main/cpp/game.cpp:545`; PASS `generated/parity-hud-camera-building-audit/07-pause-retry.jpg` (inspected phone screenshot).
+- [ ] Invert Pan preference persists and switches grab/push behavior.
+- [ ] Inspect updated camera options and Pause phone screenshots.
+- [x] Load BLDGANIMSTATE_CONSTRUCTION clip from LMD-referenced LSK. — `engine/models.cpp:580`; PASS `tests/native_features.cpp:57` (check_features).
+- [x] Load BLDGANIMSTATE_DESTRUCTION clip from LMD-referenced LSK. — `engine/models.cpp:581`; PASS `tests/native_features.cpp:57` (check_features).
+- [x] Load BLDGANIMSTATE_RUINS clip from LMD-referenced LSK, including static clip. — `engine/models.cpp:582`; PASS `tests/native_features.cpp:53` (check_features).
+- [x] Anim::BldgConstruct, Anim::BldgDestroy and Anim::BldgRuins are actually sampled. — `engine/models.cpp:165`; PASS `tests/native_features.cpp:48` (check_features).
+- [x] Real rigid building attachments render in their lifecycle state. — `engine/models.cpp:640`; PASS `tests/native_features.cpp:42` (check_features).
+- [ ] Construction simulation progress directly drives clip normalized time 0..1.
+- [x] Destruction plays full clip one time, no loop. — `engine/models.cpp:165`; PASS `tests/native_features.cpp:53` (check_features).
+- [x] Ruins hold authored pose while on map. — `engine/models.cpp:165`; PASS `tests/native_features.cpp:53` (check_features).
+- [ ] No vertical Idle mesh squishing for construction/destruction.
+- [ ] Missing destruction clip has real rubble/charred fallback.
+- [ ] Collapse pairs smoke, fire and debris bursts.
+- [ ] Fresh phone screenshots verify construction, collapse and ruins.
+- [x] Lifecycle visible vertex bounds and bone bounds audited at 0.05, 0.25, 0.5, 0.75 and 1.0 across every loaded building. — `engine/models.cpp:200`; PASS `tests/native_models.cpp:106` (check_models, 1,002 samples).
+- [x] Construction has above-ground geometry with max.z > 0.5 inside its footprint at each audited progress. — `engine/models.cpp:650`; PASS `tests/native_models.cpp:84` (check_models, authored visual footprint).
+- [x] Construction retains visible centered foundation starting at 1% without squashing the idle mesh. — `engine/models.cpp:650`; PASS `tests/native_models.cpp:84` (check_models, 1% sample included).
+- [x] Destruction and Ruins stay within the building footprint with visible above-ground geometry. — `engine/models.cpp:200`; PASS `tests/native_models.cpp:84` (check_models, authored visual footprint).
+- [x] Fresh physical-phone low-progress construction screenshot verifies mesh inside blue ring. — `app/src/main/cpp/game.cpp:885`; PASS `tools/check_android_game.py:361` (progress=0.00000, clip=1); inspected `generated/parity-construction-camera/construction-early-detail.jpg` from SS7TX4VWVCZ9ZLVW.
+- [ ] Failing-first assertions for every combat/movement/building runtime behavior.
+- [ ] Corresponding simulation, renderer, touch controls and audio integrated.
+- [x] Host check_models passes with zero warnings. — `engine/CMakeLists.txt:34`; PASS `tests/native_models.cpp:177` (check_models reports 0 model warnings; `generated/lifecycle-bounds-after.txt`).
+- [x] Host check_rules passes. — `engine/CMakeLists.txt:28`; PASS `tests/native_rules.cpp:5` (`check_rules`).
+- [x] Host check_sound passes. — `engine/CMakeLists.txt:31`; PASS `tests/native_sound.cpp:10` (`check_sound`).
+- [x] Host check_match scenario passes. — `engine/CMakeLists.txt:29`; PASS `tests/native_match.cpp:377` (`check_match scenario`).
+- [x] Host check_match melee passes. — `engine/CMakeLists.txt:29`; PASS `tests/native_match.cpp:377` (`check_match melee`).
+- [ ] Host check_match crash 12 passes with all matches completed.
+- [x] Host check_features passes. — `engine/CMakeLists.txt:38`; PASS `tests/native_features.cpp:15` (`check_features`).
+- [x] All 18 Python asset tests pass. — `tools/workbook.py:132`; PASS `tests/test_workbook.py:25` and Python unittest discovery (18/18; 4.567 s at construction/camera checkpoint).
+- [x] Signed arm64-v8a APK built and signature verified. — `app/build.gradle:22`; PASS apksigner verify and APK archive ABI inspection (`app/build/outputs/apk/debug/BattleRealms-debug.apk`); device accepted package installation at `tools/check_android_game.py:255`.
+- [x] APK installed on SS7TX4VWVCZ9ZLVW (emulator only if genuinely disconnected). — `app/build.gradle:17`; PASS `tools/check_android_game.py:255` and inspected `generated/parity-construction-camera/12-victory-overlay.png` (physical-device gate).
+- [x] Live gameplay/device gate passes. — `app/src/main/cpp/game.cpp:2442`; PASS `tools/check_android_game.py:569` and inspected `generated/parity-construction-camera/12-victory-overlay.png`; `generated/parity-construction-camera/game.log` (victory at 690 simulated seconds).
+- [x] docs/PROGRESS.md records actual verified behavior and limits. — `docs/PROGRESS.md:37`; PASS comparison against inspected `generated/parity-construction-camera/12-victory-overlay.png`, `generated/parity-construction-camera/game.log` and `generated/lifecycle-bounds-after.txt`.
+- [x] docs/SIMULATION.md records actual verified behavior and limits. — `docs/SIMULATION.md:77`; PASS `tests/native_features.cpp:117` (`check_features`) and `generated/parity-construction-camera/game.log`.
+- [ ] Commit only android_port under configured local user, no co-author trailers/assets/APK/dumps/logs.
+- [ ] Push commit to GitHub before proceeding to B.
+
+## B — Pack 2: Dragon and Serpent identity, shared ability/FX and training UX
+
+- [ ] Verify exact numbers against local Battle Realms.xlsx.
+- [ ] Verify mechanic behavior against docs/re and wiki without copying text.
+- [ ] Dragon Monument accepts the required docking unit types/count.
+- [ ] Dragon Monument atomically spends configured Yin/Yang.
+- [ ] Dragon Monument summons actual controllable/sweeping flying Dragon entity.
+- [ ] Dragon damages targeted area with fire.
+- [ ] Dragon fire causes radial knockback and visible fire sweep.
+- [ ] Samurai Seppuku sacrifices caster.
+- [ ] Seppuku causes AoE burst and Yin/Yang effect with feedback.
+- [ ] Kabuki Flashpowder applies blind/disarm status with FX.
+- [ ] Kabuki Stardust has distinct actual effect and FX.
+- [ ] Geisha active heal changes HP.
+- [ ] Geisha passive heal changes HP.
+- [ ] Geisha cleanses harmful debuffs without removing beneficial ones.
+- [ ] Archer Fire Arrows reliably ignite buildings.
+- [x] Organic units leave timed corpses after death. — `engine/sim.cpp:1066`; PASS `tests/native_features.cpp:409` (check_features).
+- [ ] Necromancer selects eligible nearby corpses.
+- [ ] Necromancer consumes corpses and summons controllable Zombies.
+- [ ] Zombie decay/upkeep executes and is visible.
+- [ ] Ronin Blood Bond has actual state/link effect and feedback.
+- [ ] Bandit stealing changes resources.
+- [ ] Bandit poison changes status/HP over time.
+- [ ] Bandit ambush activates.
+- [ ] Cannoneer fire-raising and explosive mines function.
+- [ ] Raider fire-raising and torch synergy function.
+- [ ] Fan Geisha utility executes with distinct feedback.
+- [ ] Clan Battle Gear / innate ability execution is data-driven, no parsed-only fields.
+- [ ] Techniques apply actual costs/effects, not metadata alone.
+- [ ] Ability charges and cooldowns actually constrain casting.
+- [x] Ability costs atomic; failed casts do not consume resources. — `engine/sim.cpp:1247`; PASS `tests/native_features.cpp:356` (check_features).
+- [ ] Status durations, damage/healing and cleanse advance in simulation.
+- [ ] Check Effects/Effects.H2O for blood effects read-only.
+- [ ] Check Textures/Textures.H2O for blood texture read-only.
+- [ ] Load blood splatter/pool art only at runtime from user's local data.
+- [ ] Organic Event::Hit emits directional crimson particles scaled by actual damage.
+- [x] Splash hits produce individual damage/direction events. — `engine/sim.cpp:969`; PASS `tests/native_features.cpp:253` (check_features).
+- [ ] Nonorganic entities do not bleed.
+- [ ] Organic Event::Died leaves fading terrain blood pool.
+- [ ] Blood pool lifetime matches corpse lifetime.
+- [ ] Crisp procedural crimson fallback if texture unavailable.
+- [ ] Fresh combat phone screenshot/log verifies blood and corpse FX.
+- [ ] Selected trainable units highlight every completed friendly building with matching recipe.
+- [ ] Training destination shows pulsing gold/cyan ring.
+- [ ] Training destination shows subtle arrow.
+- [ ] Training-building recipe commands use real output portrait.
+- [ ] Each command shows output unit name.
+- [ ] Each command shows Rice/Water costs.
+- [ ] Affordable command with eligible idle input is bright and active.
+- [x] Tap calls nearest eligible idle input for specific output. — `engine/sim.cpp:337`; PASS `tests/native_features.cpp:434` (check_features).
+- [ ] Ineligible/unaffordable command remains clearly dimmed.
+- [ ] Tap unavailable command gives missing requirement toast.
+- [ ] Building card shows currently training unit/output portrait.
+- [ ] Building card shows live training progress bar/ring.
+- [ ] Building card shows all queued inputs via portrait row/count.
+- [ ] Fresh phone screenshots verify highlights, recipe commands, active progress and queued portraits.
+- [ ] Failing-first assertions prove every ability, summon, corpse and training state change.
+- [ ] Simulation, renderer, touch controls and audio integrated for every mechanic.
+- [ ] Host check_models passes with zero warnings.
+- [ ] Host check_rules passes.
+- [ ] Host check_sound passes.
+- [ ] Host check_match scenario passes.
+- [ ] Host check_match melee passes.
+- [ ] Host check_match crash 12 passes.
+- [ ] Host check_features passes.
+- [ ] All 18 Python tests pass.
+- [ ] Signed arm64-v8a APK built and signature verified.
+- [ ] APK installed on SS7TX4VWVCZ9ZLVW (emulator only if genuinely disconnected).
+- [ ] Live gameplay/device gate passes.
+- [ ] docs/PROGRESS.md updated with verified behavior and limits.
+- [ ] docs/SIMULATION.md updated with verified behavior and limits.
+- [ ] Commit only android_port under configured local user; zero co-author trailers, forbidden files absent.
+- [ ] Push commit to GitHub before C.
+
+## C — Pack 3: Lotus and Wolf identity
+
+- [ ] Verify numerical stats/costs/cooldowns against workbook and behavior against docs/re and wiki.
+- [ ] Lotus Brothers' Crypt eatPeasant consumes eligible peasant.
+- [ ] eatPeasant grants proper corrupted Battle Gear.
+- [ ] Corruption deals damage over time.
+- [ ] Corruption reduces armor.
+- [ ] Corruption spreads with actual infection rules and FX.
+- [ ] Unclean One Disease/plague propagates and has distinct FX.
+- [ ] Master Warlock Soul Chill has distinct runtime effect/FX.
+- [ ] Master Warlock Lightning has distinct runtime effect/FX.
+- [ ] Master Warlock Dark Pact has distinct runtime effect/FX.
+- [ ] Wolf Den spawns/trains real wolves.
+- [ ] Pack Master binds actual wolves.
+- [ ] numOwnedWolves tracks live owned wolves.
+- [ ] Bound wolves follow master.
+- [ ] Bound wolves attack alongside master.
+- [ ] Bound wolves howl alongside master.
+- [ ] Werewolf transforms into actual feral state.
+- [ ] Transformation timing/trigger and reversion work.
+- [ ] Werewolf leap/knockback works.
+- [ ] Werewolf regeneration works.
+- [ ] Shale Armor reduces incoming damage with reactive visual.
+- [ ] Druidess Blessing changes real entity state and FX.
+- [ ] Sledger heavy knockback.
+- [ ] Mauler heavy knockback.
+- [ ] Native failing-first assertions for every mechanic.
+- [ ] Simulation, renderer, touch controls and audio integrated for every mechanic.
+- [ ] Host check_models passes with zero warnings.
+- [ ] Host check_rules passes.
+- [ ] Host check_sound passes.
+- [ ] Host check_match scenario passes.
+- [ ] Host check_match melee passes.
+- [ ] Host check_match crash 12 passes.
+- [ ] Host check_features passes.
+- [ ] All 18 Python tests pass.
+- [ ] Signed arm64-v8a APK built and signature verified.
+- [ ] APK installed on SS7TX4VWVCZ9ZLVW (emulator only if genuinely disconnected).
+- [ ] Live gameplay/device gate passes.
+- [ ] docs/PROGRESS.md updated with verified behavior and limits.
+- [ ] docs/SIMULATION.md updated with verified behavior and limits.
+- [ ] Commit only android_port under configured local user; zero co-author trailers, forbidden files absent.
+- [ ] Push commit to GitHub before D.
+
+## D — Pack 4: economy, cavalry, living world and tactical AI
+
+- [ ] Verify workbook numbers and docs/re/wiki behaviors.
+- [ ] Rice depletes per plant through harvesting.
+- [ ] Rice regrows per plant through actual simulation.
+- [ ] Depletion/regrowth visibly changes crops.
+- [ ] WaterRice accelerates regrowth and boosts yield.
+- [ ] Wells and water sources function consistently across four clans.
+- [ ] Wild horses graze.
+- [ ] Horse spooking (spooksHorses) causes real flee behavior.
+- [ ] Peasants tame wild horses.
+- [ ] Horses enter and can be retrieved from Stables.
+- [ ] Mounted warriors receive cavalry speed.
+- [ ] Cavalry charge affects damage/momentum.
+- [ ] Cavalry trample affects enemies.
+- [ ] Dismount command separates horse/rider cleanly.
+- [ ] Horse death dismounts rider cleanly.
+- [ ] Living wild wolves function.
+- [ ] Living birds function.
+- [ ] Forest stealth/ambushes function.
+- [ ] Normal AI tames horses and builds/uses Stables.
+- [ ] Hard AI tames horses and builds/uses Stables.
+- [ ] Normal AI builds/garrisons Watchtowers.
+- [ ] Hard AI builds/garrisons Watchtowers.
+- [ ] Normal AI researches Techniques.
+- [ ] Hard AI researches Techniques.
+- [ ] Normal AI buys and uses clan Battle Gear.
+- [ ] Hard AI buys and uses clan Battle Gear.
+- [ ] Normal AI summons/uses Zen Masters.
+- [ ] Hard AI summons/uses Zen Masters.
+- [ ] Native failing-first assertions for real state changes and AI decisions.
+- [ ] Simulation, renderer, touch controls and audio integrated for every mechanic.
+- [ ] Host check_models passes with zero warnings.
+- [ ] Host check_rules passes.
+- [ ] Host check_sound passes.
+- [ ] Host check_match scenario passes.
+- [ ] Host check_match melee passes.
+- [ ] Host check_match crash 12 passes.
+- [ ] Host check_features passes.
+- [ ] All 18 Python tests pass.
+- [ ] Signed arm64-v8a APK built and signature verified.
+- [ ] APK installed on SS7TX4VWVCZ9ZLVW (emulator only if genuinely disconnected).
+- [ ] Live gameplay/device gate passes.
+- [ ] docs/PROGRESS.md updated with verified behavior and limits.
+- [ ] docs/SIMULATION.md updated with verified behavior and limits.
+- [ ] Commit only android_port under configured local user; zero co-author trailers, forbidden files absent.
+- [ ] Push commit to GitHub before E.
+
+## E — Pack 5: generic mission runtime and original playable scripted setups
+
+- [ ] Verify behavioral references using local documentation and read-only data.
+- [ ] Replace skirmish-with-subtitles with executable generic trigger/condition/action runtime.
+- [ ] Region-entry triggers.
+- [ ] Timer triggers.
+- [ ] Unit-death triggers.
+- [ ] Building-destroyed triggers.
+- [ ] Hero-survival conditions.
+- [ ] Scripted reinforcements.
+- [ ] Scripted ambush waves.
+- [ ] Neutral villages.
+- [ ] Allied villages.
+- [ ] Rescue objectives.
+- [ ] Escort objectives.
+- [ ] Defend objectives.
+- [ ] Multi-stage objectives.
+- [ ] Mission success conditions.
+- [ ] Mission failure conditions.
+- [ ] Persist chapter unlocks safely in app storage.
+- [ ] Persist branch decisions across restart.
+- [ ] Hero carryover persists.
+- [ ] Tutorial 1 playable scripted setup.
+- [ ] Tutorial 2 playable scripted setup.
+- [ ] Tutorial 3 playable scripted setup.
+- [ ] Tutorial 4 playable scripted setup.
+- [ ] Dragon branch early/key scripted setups.
+- [ ] Serpent branch early/key scripted setups.
+- [ ] Winter campaign key scripted setups.
+- [ ] Objectives integrate runtime-loaded local LTE text.
+- [ ] Dialogue integrates runtime-loaded local audio.
+- [ ] Progress, success/failure, branching and persistence regression tests.
+- [ ] Native failing-first assertions for every trigger, condition and action.
+- [ ] Simulation, renderer, touch controls and audio integrated for every mechanic.
+- [ ] Host check_models passes with zero warnings.
+- [ ] Host check_rules passes.
+- [ ] Host check_sound passes.
+- [ ] Host check_match scenario passes.
+- [ ] Host check_match melee passes.
+- [ ] Host check_match crash 12 passes.
+- [ ] Host check_features passes.
+- [ ] All 18 Python tests pass.
+- [ ] Signed arm64-v8a APK built and signature verified.
+- [ ] APK installed on SS7TX4VWVCZ9ZLVW (emulator only if genuinely disconnected).
+- [ ] Live gameplay/device gate passes.
+- [ ] Final APK left installed and ready to play.
+- [ ] docs/PROGRESS.md updated with verified behavior and limits.
+- [ ] docs/SIMULATION.md updated with verified behavior and limits.
+- [ ] Commit only android_port under configured local user; zero co-author trailers, forbidden files absent.
+- [ ] Push final commit to GitHub.
+
+## Cross-milestone invariants
+
+- [ ] Original installation outside android_port remains untouched.
+- [ ] No proprietary assets imported, bundled, tracked or pushed.
+- [ ] All mechanics execute actual runtime transitions, with usable feedback and behavioral verification.
+- [ ] Each milestone has been reread at start and end and every checked item has exact evidence.
+- [ ] If phone disconnected only: ARM64 fallback uses -port 5554 -no-audio -no-boot-anim -feature GLESDynamicVersion -qemu -machine virt.
+
+## Expanded subsystem acceptance requirements
+
+- [ ] Every installed gameplay row is tracked without silent filtering, including campaign/non-clan rows.
+- [ ] All unit stats and weapons execute from data in battle.
+- [ ] Every innate ability executes and has deliberate visual and audio feedback.
+- [ ] Every Battle Gear entry has its own verified acquisition and activation behavior.
+- [ ] Every Technique has its own verified stat or rule modifier.
+- [ ] Every Zen Master can be produced/used and has actual abilities.
+- [ ] Passive stance avoids autonomous attacks correctly.
+- [ ] Attack-Move advances and engages appropriately.
+- [ ] Force-Move overrides combat pursuit appropriately.
+- [ ] Uphill/high-ground range/damage multipliers exercise actual terrain geometry.
+- [ ] Melee and ranged armor classes exercise correct damage multipliers.
+- [ ] Watchtower garrisoning and ungarrisoning change entities.
+- [ ] Tower elevation is visible and affects combat appropriately.
+- [ ] TowerPower executes actual ability.
+- [ ] Tower destruction FallDamage affects garrisoned units.
+- [ ] Running consumes stamina.
+- [ ] Exhaustion prevents running until recovery.
+- [ ] Peasant auto-spawn schedule obeys capacity and economy.
+- [ ] Water gathering changes carried and stored resources.
+- [ ] Water extinguishes building fire.
+- [ ] Forest birds startle visibly.
+- [ ] Forest stealth and reveal operate on simulation visibility.
+- [ ] Damaged building texture and player-color mask render correctly.
+- [ ] Dragon unit heads, hats and weapons attach correctly.
+- [ ] Serpent unit heads, hats and weapons attach correctly.
+- [ ] Lotus unit heads, hats and weapons attach correctly.
+- [ ] Wolf unit heads, hats and weapons attach correctly.
+- [x] Dragon Peasant rice bag visible when carrying rice. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:140` (check_features).
+- [ ] Dragon Peasant sickle visible when harvesting.
+- [x] Dragon Peasant water bucket visible when carrying water. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:142` (check_features).
+- [ ] Dragon Peasant build hammer visible when building.
+- [x] Serpent Peasant rice bag visible when carrying rice. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:140` (check_features).
+- [ ] Serpent Peasant sickle visible when harvesting.
+- [x] Serpent Peasant water bucket visible when carrying water. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:142` (check_features).
+- [ ] Serpent Peasant build hammer visible when building.
+- [x] Lotus Peasant rice bag visible when carrying rice. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:140` (check_features).
+- [ ] Lotus Peasant sickle visible when harvesting.
+- [x] Lotus Peasant water bucket visible when carrying water. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:142` (check_features).
+- [ ] Lotus Peasant build hammer visible when building.
+- [x] Wolf Peasant rice bag visible when carrying rice. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:140` (check_features).
+- [ ] Wolf Peasant sickle visible when harvesting.
+- [x] Wolf Peasant water bucket visible when carrying water. — `engine/models.cpp:412`; PASS `tests/native_features.cpp:142` (check_features).
+- [ ] Wolf Peasant build hammer visible when building.
+- [ ] Enumerate every Dragon Peasant actual LSK clip and LMD attachment mesh reference in a read-only audit.
+- [ ] Enumerate every Serpent Peasant actual LSK clip and LMD attachment mesh reference in a read-only audit.
+- [ ] Enumerate every Lotus Peasant actual LSK clip and LMD attachment mesh reference in a read-only audit.
+- [ ] Enumerate every Wolf Peasant actual LSK clip and LMD attachment mesh reference in a read-only audit.
+- [x] Dragon Peasant Build, RiceHarv, RiceWalk and WatWalk clips sampled from actual references. — `engine/models.cpp:82`; PASS `tests/native_features.cpp:126` (check_features).
+- [x] Serpent Peasant Build, RiceHarv, RiceWalk and WatWalk clips sampled from actual references. — `engine/models.cpp:82`; PASS `tests/native_features.cpp:126` (check_features).
+- [x] Lotus Peasant Build, RiceHarv, RiceWalk and WatWalk clips sampled from actual references. — `engine/models.cpp:82`; PASS `tests/native_features.cpp:126` (check_features).
+- [x] Wolf Peasant Build, RiceHarv, RiceWalk and WatWalk clips sampled from actual references. — `engine/models.cpp:82`; PASS `tests/native_features.cpp:126` (check_features).
+- [x] Build order turns peasant directly toward building during work. — `engine/sim.cpp:1651`; PASS `tests/native_features.cpp:312` (check_features).
+- [x] Repair order turns peasant directly toward building during work. — `engine/sim.cpp:1651`; PASS `tests/native_features.cpp:318` (check_features).
+- [ ] Peasant water gathering uses WatNat/WatWell motion rather than rice harvesting.
+- [ ] Peasant watering/extinguishing uses water pour/throw motion.
+- [x] Carrying rice uses rice idle/walk motion and actual rice pack. — `engine/scene.hpp:115`; PASS `tests/native_features.cpp:322` (check_features).
+- [x] Carrying water uses water idle/walk motion and actual water bucket. — `engine/scene.hpp:115`; PASS `tests/native_features.cpp:328` (check_features).
+- [ ] Delivering resources updates carried item visibility without stale props.
+- [ ] Building and repairing select descriptor-provided work tool, if present, and hide conflicting carry props.
+- [ ] Four-clan phone close-ups inspect working/harvesting/carry/deliver props and facing.
+- [ ] Runtime Effects.H2O particle data executes for supported effects.
+- [ ] Runtime spell and projectile visuals use appropriate effect data.
+- [ ] Animated water renders.
+- [ ] Shadows render.
+- [ ] Map props render.
+- [ ] All menus respect safe cutout and are crisp at 100%.
+- [ ] Easy AI builds/uses Stables, Watchtowers, Techniques, Battle Gear and Zen Masters.
+- [ ] Skirmish supports two through eight players.
+- [ ] LAN lockstep supports two through eight players and verifies state synchronization.
+- [x] Automated inventory-only audit passes for actual installed workbook. — `tools/parity_audit.py:31`; PASS `tests/test_workbook.py:30` (18 tests), `python tools/parity_audit.py --inventory-only`.
+- [ ] Strict parity_audit.py passes only when all required behavior has evidence.
+- [ ] Every subsystem checkpoint has host gate, signed APK, phone gate, docs, commit and push evidence.
+
+<!-- BEGIN WORKBOOK INVENTORY -->
+
+## Workbook row coverage (generated)
+
+Identifiers only; each row requires its own behavioral evidence.
+To check an item, append exact implementation `path:line` and a passing
+`tests/path:line` assertion or an inspected `generated/...png` screenshot.
+An inventory-only pass is not a parity pass.
+
+- [ ] `Data_Clans/type=0`
+- [ ] `Data_Clans/type=1`
+- [ ] `Data_Clans/type=2`
+- [ ] `Data_Clans/type=3`
+- [ ] `Data_Clans/type=4`
+- [ ] `Data_Clans/type=5`
+- [ ] `Data_Units/type=0`
+- [ ] `Data_Units/type=1`
+- [ ] `Data_Units/type=2`
+- [ ] `Data_Units/type=3`
+- [ ] `Data_Units/type=4`
+- [ ] `Data_Units/type=5`
+- [ ] `Data_Units/type=6`
+- [ ] `Data_Units/type=7`
+- [ ] `Data_Units/type=8`
+- [ ] `Data_Units/type=85`
+- [ ] `Data_Units/type=86`
+- [ ] `Data_Units/type=87`
+- [ ] `Data_Units/type=88`
+- [ ] `Data_Units/type=89`
+- [ ] `Data_Units/type=90`
+- [ ] `Data_Units/type=91`
+- [ ] `Data_Units/type=92`
+- [ ] `Data_Units/type=93`
+- [ ] `Data_Units/type=94`
+- [ ] `Data_Units/type=95`
+- [ ] `Data_Units/type=96`
+- [ ] `Data_Units/type=97`
+- [ ] `Data_Units/type=98`
+- [ ] `Data_Units/type=99`
+- [ ] `Data_Units/type=100`
+- [ ] `Data_Units/type=101`
+- [ ] `Data_Units/type=102`
+- [ ] `Data_Units/type=103`
+- [ ] `Data_Units/type=104`
+- [ ] `Data_Units/type=105`
+- [ ] `Data_Units/type=106`
+- [ ] `Data_Units/type=107`
+- [ ] `Data_Units/type=108`
+- [ ] `Data_Units/type=109`
+- [ ] `Data_Units/type=110`
+- [ ] `Data_Units/type=111`
+- [ ] `Data_Units/type=112`
+- [ ] `Data_Units/type=113`
+- [ ] `Data_Units/type=114`
+- [ ] `Data_Units/type=115`
+- [ ] `Data_Units/type=30`
+- [ ] `Data_Units/type=31`
+- [ ] `Data_Units/type=32`
+- [ ] `Data_Units/type=33`
+- [ ] `Data_Units/type=34`
+- [ ] `Data_Units/type=35`
+- [ ] `Data_Units/type=36`
+- [ ] `Data_Units/type=37`
+- [ ] `Data_Units/type=38`
+- [ ] `Data_Units/type=39`
+- [ ] `Data_Units/type=40`
+- [ ] `Data_Units/type=41`
+- [ ] `Data_Units/type=42`
+- [ ] `Data_Units/type=43`
+- [ ] `Data_Units/type=9`
+- [ ] `Data_Units/type=10`
+- [ ] `Data_Units/type=11`
+- [ ] `Data_Units/type=12`
+- [ ] `Data_Units/type=13`
+- [ ] `Data_Units/type=14`
+- [ ] `Data_Units/type=15`
+- [ ] `Data_Units/type=16`
+- [ ] `Data_Units/type=17`
+- [ ] `Data_Units/type=18`
+- [ ] `Data_Units/type=19`
+- [ ] `Data_Units/type=20`
+- [ ] `Data_Units/type=21`
+- [ ] `Data_Units/type=22`
+- [ ] `Data_Units/type=23`
+- [ ] `Data_Units/type=24`
+- [ ] `Data_Units/type=25`
+- [ ] `Data_Units/type=26`
+- [ ] `Data_Units/type=27`
+- [ ] `Data_Units/type=28`
+- [ ] `Data_Units/type=29`
+- [ ] `Data_Units/type=55`
+- [ ] `Data_Units/type=56`
+- [ ] `Data_Units/type=57`
+- [ ] `Data_Units/type=58`
+- [ ] `Data_Units/type=59`
+- [ ] `Data_Units/type=60`
+- [ ] `Data_Units/type=61`
+- [ ] `Data_Units/type=62`
+- [ ] `Data_Units/type=63`
+- [ ] `Data_Units/type=64`
+- [ ] `Data_Units/type=65`
+- [ ] `Data_Units/type=66`
+- [ ] `Data_Units/type=67`
+- [ ] `Data_Units/type=68`
+- [ ] `Data_Units/type=69`
+- [ ] `Data_Units/type=70`
+- [ ] `Data_Units/type=71`
+- [ ] `Data_Units/type=72`
+- [ ] `Data_Units/type=73`
+- [ ] `Data_Units/type=74`
+- [ ] `Data_Units/type=75`
+- [ ] `Data_Units/type=76`
+- [ ] `Data_Units/type=77`
+- [ ] `Data_Units/type=78`
+- [ ] `Data_Units/type=79`
+- [ ] `Data_Units/type=80`
+- [ ] `Data_Units/type=81`
+- [ ] `Data_Units/type=82`
+- [ ] `Data_Units/type=83`
+- [ ] `Data_Units/type=84`
+- [ ] `Data_Units/type=44`
+- [ ] `Data_Units/type=45`
+- [ ] `Data_Units/type=46`
+- [ ] `Data_Units/type=47`
+- [ ] `Data_Units/type=48`
+- [ ] `Data_Units/type=49`
+- [ ] `Data_Units/type=50`
+- [ ] `Data_Units/type=51`
+- [ ] `Data_Units/type=52`
+- [ ] `Data_Units/type=53`
+- [ ] `Data_Units/type=54`
+- [ ] `Data_Units/type=116`
+- [ ] `Data_Units/type=117`
+- [ ] `Data_Units/type=118`
+- [ ] `Data_Units/type=119`
+- [ ] `Data_Units/type=136`
+- [ ] `Data_Units/type=137`
+- [ ] `Data_Units/type=138`
+- [ ] `Data_Units/type=139`
+- [ ] `Data_Units/type=140`
+- [ ] `Data_Units/type=141`
+- [ ] `Data_Units/type=142`
+- [ ] `Data_Units/type=143`
+- [ ] `Data_Units/type=144`
+- [ ] `Data_Units/type=124`
+- [ ] `Data_Units/type=125`
+- [ ] `Data_Units/type=145`
+- [ ] `Data_Units/type=146`
+- [ ] `Data_Units/type=147`
+- [ ] `Data_Units/type=148`
+- [ ] `Data_Units/type=149`
+- [ ] `Data_Units/type=150`
+- [ ] `Data_Units/type=151`
+- [ ] `Data_Units/type=152`
+- [ ] `Data_Units/type=153`
+- [ ] `Data_Units/type=154`
+- [ ] `Data_Units/type=120`
+- [ ] `Data_Units/type=121`
+- [ ] `Data_Units/type=122`
+- [ ] `Data_Units/type=123`
+- [ ] `Data_Units/type=128`
+- [ ] `Data_Units/type=129`
+- [ ] `Data_Units/type=130`
+- [ ] `Data_Units/type=131`
+- [ ] `Data_Units/type=132`
+- [ ] `Data_Units/type=133`
+- [ ] `Data_Units/type=134`
+- [ ] `Data_Units/type=135`
+- [ ] `Data_Units/type=126`
+- [ ] `Data_Units/type=127`
+- [ ] `Data_Buildings/type=0`
+- [ ] `Data_Buildings/type=1`
+- [ ] `Data_Buildings/type=2`
+- [ ] `Data_Buildings/type=3`
+- [ ] `Data_Buildings/type=4`
+- [ ] `Data_Buildings/type=5`
+- [ ] `Data_Buildings/type=6`
+- [ ] `Data_Buildings/type=7`
+- [ ] `Data_Buildings/type=8`
+- [ ] `Data_Buildings/type=9`
+- [ ] `Data_Buildings/type=10`
+- [ ] `Data_Buildings/type=11`
+- [ ] `Data_Buildings/type=12`
+- [ ] `Data_Buildings/type=13`
+- [ ] `Data_Buildings/type=14`
+- [ ] `Data_Buildings/type=41`
+- [ ] `Data_Buildings/type=42`
+- [ ] `Data_Buildings/type=43`
+- [ ] `Data_Buildings/type=44`
+- [ ] `Data_Buildings/type=45`
+- [ ] `Data_Buildings/type=46`
+- [ ] `Data_Buildings/type=47`
+- [ ] `Data_Buildings/type=48`
+- [ ] `Data_Buildings/type=49`
+- [ ] `Data_Buildings/type=50`
+- [ ] `Data_Buildings/type=51`
+- [ ] `Data_Buildings/type=52`
+- [ ] `Data_Buildings/type=53`
+- [ ] `Data_Buildings/type=54`
+- [ ] `Data_Buildings/type=15`
+- [ ] `Data_Buildings/type=16`
+- [ ] `Data_Buildings/type=17`
+- [ ] `Data_Buildings/type=18`
+- [ ] `Data_Buildings/type=19`
+- [ ] `Data_Buildings/type=20`
+- [ ] `Data_Buildings/type=21`
+- [ ] `Data_Buildings/type=22`
+- [ ] `Data_Buildings/type=23`
+- [ ] `Data_Buildings/type=24`
+- [ ] `Data_Buildings/type=27`
+- [ ] `Data_Buildings/type=28`
+- [ ] `Data_Buildings/type=29`
+- [ ] `Data_Buildings/type=30`
+- [ ] `Data_Buildings/type=31`
+- [ ] `Data_Buildings/type=32`
+- [ ] `Data_Buildings/type=33`
+- [ ] `Data_Buildings/type=34`
+- [ ] `Data_Buildings/type=35`
+- [ ] `Data_Buildings/type=36`
+- [ ] `Data_Buildings/type=37`
+- [ ] `Data_Buildings/type=38`
+- [ ] `Data_Buildings/type=39`
+- [ ] `Data_Buildings/type=40`
+- [ ] `Data_Buildings/type=69`
+- [ ] `Data_Buildings/type=70`
+- [ ] `Data_Buildings/type=25`
+- [ ] `Data_Buildings/type=71`
+- [ ] `Data_Buildings/type=72`
+- [ ] `Data_Buildings/type=73`
+- [ ] `Data_Buildings/type=74`
+- [ ] `Data_Buildings/type=75`
+- [ ] `Data_Buildings/type=76`
+- [ ] `Data_Buildings/type=77`
+- [ ] `Data_Buildings/type=78`
+- [ ] `Data_Buildings/type=79`
+- [ ] `Data_Buildings/type=80`
+- [ ] `Data_Buildings/type=81`
+- [ ] `Data_Buildings/type=82`
+- [ ] `Data_Buildings/type=83`
+- [ ] `Data_Buildings/type=26`
+- [ ] `Data_Buildings/type=55`
+- [ ] `Data_Buildings/type=56`
+- [ ] `Data_Buildings/type=57`
+- [ ] `Data_Buildings/type=58`
+- [ ] `Data_Buildings/type=59`
+- [ ] `Data_Buildings/type=60`
+- [ ] `Data_Buildings/type=61`
+- [ ] `Data_Buildings/type=62`
+- [ ] `Data_Buildings/type=63`
+- [ ] `Data_Buildings/type=64`
+- [ ] `Data_Buildings/type=65`
+- [ ] `Data_Buildings/type=66`
+- [ ] `Data_Buildings/type=67`
+- [ ] `Data_Buildings/type=68`
+- [ ] `Data_Buildings/type=84`
+- [ ] `Data_Buildings/type=86`
+- [ ] `Data_Buildings/type=88`
+- [ ] `Data_Buildings/type=89`
+- [ ] `Data_Buildings/type=90`
+- [ ] `Data_Buildings/type=91`
+- [ ] `Data_Buildings/type=92`
+- [ ] `Data_Buildings/type=93`
+- [ ] `Data_Buildings/type=94`
+- [ ] `Data_Buildings/type=95`
+- [ ] `Data_Buildings/type=96`
+- [ ] `Data_Buildings/type=97`
+- [ ] `Data_Buildings/type=85`
+- [ ] `Data_Buildings/type=98`
+- [ ] `Data_Buildings/type=99`
+- [ ] `Data_Buildings/type=100`
+- [ ] `Data_Buildings/type=101`
+- [ ] `Data_Buildings/type=102`
+- [ ] `Data_Buildings/type=103`
+- [ ] `Data_Buildings/type=104`
+- [ ] `Data_Buildings/type=105`
+- [ ] `Data_Buildings/type=106`
+- [ ] `Data_Buildings/type=107`
+- [ ] `Data_Buildings/type=108`
+- [ ] `Data_Buildings/type=109`
+- [ ] `Data_Buildings/type=110`
+- [ ] `Data_Buildings/type=87`
+- [ ] `Data_Weapons/type=0`
+- [ ] `Data_Weapons/type=1`
+- [ ] `Data_Weapons/type=2`
+- [ ] `Data_Weapons/type=3`
+- [ ] `Data_Weapons/type=4`
+- [ ] `Data_Weapons/type=5`
+- [ ] `Data_Weapons/type=6`
+- [ ] `Data_Weapons/type=7`
+- [ ] `Data_Weapons/type=8`
+- [ ] `Data_Weapons/type=9`
+- [ ] `Data_Weapons/type=10`
+- [ ] `Data_Weapons/type=11`
+- [ ] `Data_Weapons/type=12`
+- [ ] `Data_Weapons/type=13`
+- [ ] `Data_Weapons/type=14`
+- [ ] `Data_Weapons/type=15`
+- [ ] `Data_Weapons/type=16`
+- [ ] `Data_Weapons/type=17`
+- [ ] `Data_Weapons/type=18`
+- [ ] `Data_Weapons/type=19`
+- [ ] `Data_Weapons/type=20`
+- [ ] `Data_Weapons/type=21`
+- [ ] `Data_Weapons/type=22`
+- [ ] `Data_Weapons/type=23`
+- [ ] `Data_Weapons/type=24`
+- [ ] `Data_Weapons/type=25`
+- [ ] `Data_Weapons/type=26`
+- [ ] `Data_Weapons/type=27`
+- [ ] `Data_Weapons/type=28`
+- [ ] `Data_Weapons/type=29`
+- [ ] `Data_Weapons/type=30`
+- [ ] `Data_Weapons/type=31`
+- [ ] `Data_Weapons/type=32`
+- [ ] `Data_Weapons/type=33`
+- [ ] `Data_Weapons/type=34`
+- [ ] `Data_Weapons/type=35`
+- [ ] `Data_Weapons/type=36`
+- [ ] `Data_Weapons/type=37`
+- [ ] `Data_Weapons/type=38`
+- [ ] `Data_Weapons/type=39`
+- [ ] `Data_Weapons/type=40`
+- [ ] `Data_Weapons/type=41`
+- [ ] `Data_Weapons/type=42`
+- [ ] `Data_Weapons/type=43`
+- [ ] `Data_Weapons/type=44`
+- [ ] `Data_Weapons/type=45`
+- [ ] `Data_Weapons/type=46`
+- [ ] `Data_Weapons/type=47`
+- [ ] `Data_Weapons/type=48`
+- [ ] `Data_Weapons/type=49`
+- [ ] `Data_Weapons/type=50`
+- [ ] `Data_Weapons/type=51`
+- [ ] `Data_Weapons/type=52`
+- [ ] `Data_Weapons/type=53`
+- [ ] `Data_Weapons/type=54`
+- [ ] `Data_Weapons/type=55`
+- [ ] `Data_Weapons/type=56`
+- [ ] `Data_Weapons/type=57`
+- [ ] `Data_Weapons/type=58`
+- [ ] `Data_Weapons/type=59`
+- [ ] `Data_Weapons/type=60`
+- [ ] `Data_Weapons/type=61`
+- [ ] `Data_Weapons/type=62`
+- [ ] `Data_Weapons/type=63`
+- [ ] `Data_Weapons/type=64`
+- [ ] `Data_Weapons/type=65`
+- [ ] `Data_Weapons/type=66`
+- [ ] `Data_Weapons/type=67`
+- [ ] `Data_Weapons/type=68`
+- [ ] `Data_Weapons/type=69`
+- [ ] `Data_Weapons/type=70`
+- [ ] `Data_Weapons/type=71`
+- [ ] `Data_Weapons/type=72`
+- [ ] `Data_Weapons/type=73`
+- [ ] `Data_Weapons/type=74`
+- [ ] `Data_Weapons/type=75`
+- [ ] `Data_Weapons/type=76`
+- [ ] `Data_Weapons/type=77`
+- [ ] `Data_Weapons/type=78`
+- [ ] `Data_Weapons/type=79`
+- [ ] `Data_Weapons/type=80`
+- [ ] `Data_Weapons/type=81`
+- [ ] `Data_Weapons/type=82`
+- [ ] `Data_Weapons/type=83`
+- [ ] `Data_Weapons/type=84`
+- [ ] `Data_Weapons/type=85`
+- [ ] `Data_Weapons/type=86`
+- [ ] `Data_Weapons/type=87`
+- [ ] `Data_Weapons/type=88`
+- [ ] `Data_Weapons/type=89`
+- [ ] `Data_Weapons/type=90`
+- [ ] `Data_Weapons/type=91`
+- [ ] `Data_Weapons/type=92`
+- [ ] `Data_Weapons/type=93`
+- [ ] `Data_Weapons/type=94`
+- [ ] `Data_Weapons/type=95`
+- [ ] `Data_Weapons/type=96`
+- [ ] `Data_Weapons/type=97`
+- [ ] `Data_Weapons/type=98`
+- [ ] `Data_Weapons/type=99`
+- [ ] `Data_Weapons/type=100`
+- [ ] `Data_Weapons/type=101`
+- [ ] `Data_Weapons/type=102`
+- [ ] `Data_Weapons/type=103`
+- [ ] `Data_Weapons/type=104`
+- [ ] `Data_Weapons/type=105`
+- [ ] `Data_Weapons/type=106`
+- [ ] `Data_Weapons/type=107`
+- [ ] `Data_Weapons/type=108`
+- [ ] `Data_Weapons/type=109`
+- [ ] `Data_Weapons/type=110`
+- [ ] `Data_Weapons/type=111`
+- [ ] `Data_Weapons/type=112`
+- [ ] `Data_Weapons/type=113`
+- [ ] `Data_Weapons/type=114`
+- [ ] `Data_Weapons/type=115`
+- [ ] `Data_Weapons/type=116`
+- [ ] `Data_Weapons/type=117`
+- [ ] `Data_Weapons/type=118`
+- [ ] `Data_Weapons/type=119`
+- [ ] `Data_Weapons/type=120`
+- [ ] `Data_Weapons/type=121`
+- [ ] `Data_Weapons/type=122`
+- [ ] `Data_Weapons/type=123`
+- [ ] `Data_Weapons/type=124`
+- [ ] `Data_Weapons/type=125`
+- [ ] `Data_Weapons/type=126`
+- [ ] `Data_Weapons/type=127`
+- [ ] `Data_Weapons/type=128`
+- [ ] `Data_Weapons/type=129`
+- [ ] `Data_Weapons/type=130`
+- [ ] `Data_Weapons/type=131`
+- [ ] `Data_Weapons/type=132`
+- [ ] `Data_Weapons/type=133`
+- [ ] `Data_Weapons/type=134`
+- [ ] `Data_Weapons/type=135`
+- [ ] `Data_Weapons/type=136`
+- [ ] `Data_Weapons/type=137`
+- [ ] `Data_Weapons/type=138`
+- [ ] `Data_Weapons/type=139`
+- [ ] `Data_Weapons/type=140`
+- [ ] `Data_Weapons/type=141`
+- [ ] `Data_Weapons/type=142`
+- [ ] `Data_Weapons/type=143`
+- [ ] `Data_Weapons/type=144`
+- [ ] `Data_Weapons/type=145`
+- [ ] `Data_Weapons/type=146`
+- [ ] `Data_Weapons/type=147`
+- [ ] `Data_Weapons/type=148`
+- [ ] `Data_Weapons/type=149`
+- [ ] `Data_Weapons/type=150`
+- [ ] `Data_Weapons/type=151`
+- [ ] `Data_Weapons/type=152`
+- [ ] `Data_Weapons/type=153`
+- [ ] `Data_Weapons/type=154`
+- [ ] `Data_Weapons/type=155`
+- [ ] `Data_Weapons/type=156`
+- [ ] `Data_Weapons/type=158`
+- [ ] `Data_Weapons/type=159`
+- [ ] `Data_Weapons/type=160`
+- [ ] `Data_Weapons/type=161`
+- [ ] `Data_Weapons/type=162`
+- [ ] `Data_Weapons/type=163`
+- [ ] `Data_Weapons/type=164`
+- [ ] `Data_Weapons/type=165`
+- [ ] `Data_Weapons/type=166`
+- [ ] `Data_Weapons/type=167`
+- [ ] `Data_Weapons/type=168`
+- [ ] `Data_Weapons/type=169`
+- [ ] `Data_Weapons/type=170`
+- [ ] `Data_Weapons/type=171`
+- [ ] `Data_Weapons/type=172`
+- [ ] `Data_Weapons/type=173`
+- [ ] `Data_Weapons/type=174`
+- [ ] `Data_Weapons/type=175`
+- [ ] `Data_Weapons/type=176`
+- [ ] `Data_Weapons/type=177`
+- [ ] `Data_Weapons/type=178`
+- [ ] `Data_Weapons/type=179`
+- [ ] `Data_Weapons/type=180`
+- [ ] `Data_Weapons/type=181`
+- [ ] `Data_Weapons/type=182`
+- [ ] `Data_Weapons/type=183`
+- [ ] `Data_Weapons/type=184`
+- [ ] `Data_Weapons/type=185`
+- [ ] `Data_Weapons/type=186`
+- [ ] `Data_Weapons/type=187`
+- [ ] `Data_Weapons/type=188`
+- [ ] `Data_Weapons/type=189`
+- [ ] `Data_Weapons/type=190`
+- [ ] `Data_Weapons/type=191`
+- [ ] `Data_Weapons/type=192`
+- [ ] `Data_Weapons/type=193`
+- [ ] `Data_Weapons/type=194`
+- [ ] `Data_BattleGear/type=0`
+- [ ] `Data_BattleGear/type=1`
+- [ ] `Data_BattleGear/type=2`
+- [ ] `Data_BattleGear/type=3`
+- [ ] `Data_BattleGear/type=4`
+- [ ] `Data_BattleGear/type=5`
+- [ ] `Data_BattleGear/type=6`
+- [ ] `Data_BattleGear/type=7`
+- [ ] `Data_BattleGear/type=8`
+- [ ] `Data_BattleGear/type=9`
+- [ ] `Data_BattleGear/type=10`
+- [ ] `Data_BattleGear/type=11`
+- [ ] `Data_BattleGear/type=12`
+- [ ] `Data_BattleGear/type=13`
+- [ ] `Data_BattleGear/type=14`
+- [ ] `Data_BattleGear/type=15`
+- [ ] `Data_BattleGear/type=82`
+- [ ] `Data_BattleGear/type=83`
+- [ ] `Data_BattleGear/type=84`
+- [ ] `Data_BattleGear/type=16`
+- [ ] `Data_BattleGear/type=85`
+- [ ] `Data_BattleGear/type=86`
+- [ ] `Data_BattleGear/type=87`
+- [ ] `Data_BattleGear/type=88`
+- [ ] `Data_BattleGear/type=89`
+- [ ] `Data_BattleGear/type=90`
+- [ ] `Data_BattleGear/type=91`
+- [ ] `Data_BattleGear/type=92`
+- [ ] `Data_BattleGear/type=93`
+- [ ] `Data_BattleGear/type=94`
+- [ ] `Data_BattleGear/type=95`
+- [ ] `Data_BattleGear/type=96`
+- [ ] `Data_BattleGear/type=97`
+- [ ] `Data_BattleGear/type=98`
+- [ ] `Data_BattleGear/type=99`
+- [ ] `Data_BattleGear/type=100`
+- [ ] `Data_BattleGear/type=17`
+- [ ] `Data_BattleGear/type=18`
+- [ ] `Data_BattleGear/type=19`
+- [ ] `Data_BattleGear/type=20`
+- [ ] `Data_BattleGear/type=21`
+- [ ] `Data_BattleGear/type=22`
+- [ ] `Data_BattleGear/type=23`
+- [ ] `Data_BattleGear/type=24`
+- [ ] `Data_BattleGear/type=25`
+- [ ] `Data_BattleGear/type=26`
+- [ ] `Data_BattleGear/type=27`
+- [ ] `Data_BattleGear/type=28`
+- [ ] `Data_BattleGear/type=29`
+- [ ] `Data_BattleGear/type=30`
+- [ ] `Data_BattleGear/type=31`
+- [ ] `Data_BattleGear/type=32`
+- [ ] `Data_BattleGear/type=33`
+- [ ] `Data_BattleGear/type=34`
+- [ ] `Data_BattleGear/type=35`
+- [ ] `Data_BattleGear/type=36`
+- [ ] `Data_BattleGear/type=37`
+- [ ] `Data_BattleGear/type=38`
+- [ ] `Data_BattleGear/type=39`
+- [ ] `Data_BattleGear/type=40`
+- [ ] `Data_BattleGear/type=41`
+- [ ] `Data_BattleGear/type=42`
+- [ ] `Data_BattleGear/type=43`
+- [ ] `Data_BattleGear/type=44`
+- [ ] `Data_BattleGear/type=45`
+- [ ] `Data_BattleGear/type=46`
+- [ ] `Data_BattleGear/type=47`
+- [ ] `Data_BattleGear/type=48`
+- [ ] `Data_BattleGear/type=49`
+- [ ] `Data_BattleGear/type=50`
+- [ ] `Data_BattleGear/type=51`
+- [ ] `Data_BattleGear/type=52`
+- [ ] `Data_BattleGear/type=53`
+- [ ] `Data_BattleGear/type=54`
+- [ ] `Data_BattleGear/type=55`
+- [ ] `Data_BattleGear/type=56`
+- [ ] `Data_BattleGear/type=57`
+- [ ] `Data_BattleGear/type=58`
+- [ ] `Data_BattleGear/type=59`
+- [ ] `Data_BattleGear/type=60`
+- [ ] `Data_BattleGear/type=61`
+- [ ] `Data_BattleGear/type=62`
+- [ ] `Data_BattleGear/type=63`
+- [ ] `Data_BattleGear/type=64`
+- [ ] `Data_BattleGear/type=65`
+- [ ] `Data_BattleGear/type=66`
+- [ ] `Data_BattleGear/type=67`
+- [ ] `Data_BattleGear/type=68`
+- [ ] `Data_BattleGear/type=69`
+- [ ] `Data_BattleGear/type=70`
+- [ ] `Data_BattleGear/type=71`
+- [ ] `Data_BattleGear/type=72`
+- [ ] `Data_BattleGear/type=73`
+- [ ] `Data_BattleGear/type=74`
+- [ ] `Data_BattleGear/type=75`
+- [ ] `Data_BattleGear/type=76`
+- [ ] `Data_BattleGear/type=77`
+- [ ] `Data_BattleGear/type=78`
+- [ ] `Data_BattleGear/type=79`
+- [ ] `Data_BattleGear/type=80`
+- [ ] `Data_BattleGear/type=81`
+- [ ] `Data_BattleGear/type=101`
+- [ ] `Data_BattleGear/type=102`
+- [ ] `Data_BattleGear/type=103`
+- [ ] `Data_BattleGear/type=104`
+- [ ] `Data_BattleGear/type=105`
+- [ ] `Data_BattleGear/type=106`
+- [ ] `Data_BattleGear/type=107`
+- [ ] `Data_BattleGear/type=108`
+- [ ] `Data_BattleGear/type=109`
+- [ ] `Data_BattleGear/type=110`
+- [ ] `Data_BattleGear/type=111`
+- [ ] `Data_BattleGear/type=112`
+- [ ] `Data_BattleGear/type=113`
+- [ ] `Data_BattleGear/type=114`
+- [ ] `Data_BattleGear/type=115`
+- [ ] `Data_BattleGear/type=116`
+- [ ] `Data_BattleGear/type=117`
+- [ ] `Data_BattleGear/type=118`
+- [ ] `Data_BattleGear/type=119`
+- [ ] `Data_BattleGear/type=120`
+- [ ] `Data_BattleGear/type=121`
+- [ ] `Data_BattleGear/type=122`
+- [ ] `Data_BattleGear/type=123`
+- [ ] `Data_BattleGear/type=124`
+- [ ] `Data_BattleGear/type=125`
+- [ ] `Data_BattleGear/type=126`
+- [ ] `Data_BattleGear/type=127`
+- [ ] `Data_BattleGear/type=128`
+- [ ] `Data_BattleGear/type=129`
+- [ ] `Data_BattleGear/type=130`
+- [ ] `Data_BattleGear/type=131`
+- [ ] `Data_UnitAndBattleGear/type=0`
+- [ ] `Data_UnitAndBattleGear/type=1`
+- [ ] `Data_UnitAndBattleGear/type=2`
+- [ ] `Data_UnitAndBattleGear/type=3`
+- [ ] `Data_UnitAndBattleGear/type=4`
+- [ ] `Data_UnitAndBattleGear/type=5`
+- [ ] `Data_UnitAndBattleGear/type=6`
+- [ ] `Data_UnitAndBattleGear/type=7`
+- [ ] `Data_UnitAndBattleGear/type=8`
+- [ ] `Data_UnitAndBattleGear/type=9`
+- [ ] `Data_UnitAndBattleGear/type=10`
+- [ ] `Data_UnitAndBattleGear/type=11`
+- [ ] `Data_UnitAndBattleGear/type=12`
+- [ ] `Data_UnitAndBattleGear/type=13`
+- [ ] `Data_UnitAndBattleGear/type=14`
+- [ ] `Data_UnitAndBattleGear/type=15`
+- [ ] `Data_UnitAndBattleGear/type=16`
+- [ ] `Data_UnitAndBattleGear/type=17`
+- [ ] `Data_UnitAndBattleGear/type=18`
+- [ ] `Data_UnitAndBattleGear/type=19`
+- [ ] `Data_UnitAndBattleGear/type=20`
+- [ ] `Data_UnitAndBattleGear/type=21`
+- [ ] `Data_UnitAndBattleGear/type=22`
+- [ ] `Data_UnitAndBattleGear/type=23`
+- [ ] `Data_UnitAndBattleGear/type=24`
+- [ ] `Data_UnitAndBattleGear/type=127`
+- [ ] `Data_UnitAndBattleGear/type=128`
+- [ ] `Data_UnitAndBattleGear/type=129`
+- [ ] `Data_UnitAndBattleGear/type=130`
+- [ ] `Data_UnitAndBattleGear/type=131`
+- [ ] `Data_UnitAndBattleGear/type=132`
+- [ ] `Data_UnitAndBattleGear/type=133`
+- [ ] `Data_UnitAndBattleGear/type=134`
+- [ ] `Data_UnitAndBattleGear/type=135`
+- [ ] `Data_UnitAndBattleGear/type=136`
+- [ ] `Data_UnitAndBattleGear/type=137`
+- [ ] `Data_UnitAndBattleGear/type=138`
+- [ ] `Data_UnitAndBattleGear/type=139`
+- [ ] `Data_UnitAndBattleGear/type=140`
+- [ ] `Data_UnitAndBattleGear/type=141`
+- [ ] `Data_UnitAndBattleGear/type=142`
+- [ ] `Data_UnitAndBattleGear/type=143`
+- [ ] `Data_UnitAndBattleGear/type=144`
+- [ ] `Data_UnitAndBattleGear/type=145`
+- [ ] `Data_UnitAndBattleGear/type=146`
+- [ ] `Data_UnitAndBattleGear/type=147`
+- [ ] `Data_UnitAndBattleGear/type=148`
+- [ ] `Data_UnitAndBattleGear/type=149`
+- [ ] `Data_UnitAndBattleGear/type=150`
+- [ ] `Data_UnitAndBattleGear/type=151`
+- [ ] `Data_UnitAndBattleGear/type=152`
+- [ ] `Data_UnitAndBattleGear/type=153`
+- [ ] `Data_UnitAndBattleGear/type=154`
+- [ ] `Data_UnitAndBattleGear/type=155`
+- [ ] `Data_UnitAndBattleGear/type=156`
+- [ ] `Data_UnitAndBattleGear/type=157`
+- [ ] `Data_UnitAndBattleGear/type=158`
+- [ ] `Data_UnitAndBattleGear/type=159`
+- [ ] `Data_UnitAndBattleGear/type=160`
+- [ ] `Data_UnitAndBattleGear/type=161`
+- [ ] `Data_UnitAndBattleGear/type=162`
+- [ ] `Data_UnitAndBattleGear/type=163`
+- [ ] `Data_UnitAndBattleGear/type=164`
+- [ ] `Data_UnitAndBattleGear/type=165`
+- [ ] `Data_UnitAndBattleGear/type=166`
+- [ ] `Data_UnitAndBattleGear/type=167`
+- [ ] `Data_UnitAndBattleGear/type=168`
+- [ ] `Data_UnitAndBattleGear/type=169`
+- [ ] `Data_UnitAndBattleGear/type=170`
+- [ ] `Data_UnitAndBattleGear/type=171`
+- [ ] `Data_UnitAndBattleGear/type=172`
+- [ ] `Data_UnitAndBattleGear/type=173`
+- [ ] `Data_UnitAndBattleGear/type=174`
+- [ ] `Data_UnitAndBattleGear/type=175`
+- [ ] `Data_UnitAndBattleGear/type=176`
+- [ ] `Data_UnitAndBattleGear/type=177`
+- [ ] `Data_UnitAndBattleGear/type=178`
+- [ ] `Data_UnitAndBattleGear/type=179`
+- [ ] `Data_UnitAndBattleGear/type=180`
+- [ ] `Data_UnitAndBattleGear/type=65`
+- [ ] `Data_UnitAndBattleGear/type=66`
+- [ ] `Data_UnitAndBattleGear/type=67`
+- [ ] `Data_UnitAndBattleGear/type=68`
+- [ ] `Data_UnitAndBattleGear/type=69`
+- [ ] `Data_UnitAndBattleGear/type=70`
+- [ ] `Data_UnitAndBattleGear/type=71`
+- [ ] `Data_UnitAndBattleGear/type=72`
+- [ ] `Data_UnitAndBattleGear/type=73`
+- [ ] `Data_UnitAndBattleGear/type=74`
+- [ ] `Data_UnitAndBattleGear/type=75`
+- [ ] `Data_UnitAndBattleGear/type=76`
+- [ ] `Data_UnitAndBattleGear/type=77`
+- [ ] `Data_UnitAndBattleGear/type=78`
+- [ ] `Data_UnitAndBattleGear/type=79`
+- [ ] `Data_UnitAndBattleGear/type=80`
+- [ ] `Data_UnitAndBattleGear/type=81`
+- [ ] `Data_UnitAndBattleGear/type=82`
+- [ ] `Data_UnitAndBattleGear/type=83`
+- [ ] `Data_UnitAndBattleGear/type=84`
+- [ ] `Data_UnitAndBattleGear/type=85`
+- [ ] `Data_UnitAndBattleGear/type=86`
+- [ ] `Data_UnitAndBattleGear/type=87`
+- [ ] `Data_UnitAndBattleGear/type=88`
+- [ ] `Data_UnitAndBattleGear/type=89`
+- [ ] `Data_UnitAndBattleGear/type=90`
+- [ ] `Data_UnitAndBattleGear/type=91`
+- [ ] `Data_UnitAndBattleGear/type=92`
+- [ ] `Data_UnitAndBattleGear/type=93`
+- [ ] `Data_UnitAndBattleGear/type=94`
+- [ ] `Data_UnitAndBattleGear/type=95`
+- [ ] `Data_UnitAndBattleGear/type=96`
+- [ ] `Data_UnitAndBattleGear/type=25`
+- [ ] `Data_UnitAndBattleGear/type=26`
+- [ ] `Data_UnitAndBattleGear/type=27`
+- [ ] `Data_UnitAndBattleGear/type=28`
+- [ ] `Data_UnitAndBattleGear/type=29`
+- [ ] `Data_UnitAndBattleGear/type=30`
+- [ ] `Data_UnitAndBattleGear/type=31`
+- [ ] `Data_UnitAndBattleGear/type=32`
+- [ ] `Data_UnitAndBattleGear/type=33`
+- [ ] `Data_UnitAndBattleGear/type=34`
+- [ ] `Data_UnitAndBattleGear/type=35`
+- [ ] `Data_UnitAndBattleGear/type=36`
+- [ ] `Data_UnitAndBattleGear/type=37`
+- [ ] `Data_UnitAndBattleGear/type=38`
+- [ ] `Data_UnitAndBattleGear/type=39`
+- [ ] `Data_UnitAndBattleGear/type=40`
+- [ ] `Data_UnitAndBattleGear/type=41`
+- [ ] `Data_UnitAndBattleGear/type=42`
+- [ ] `Data_UnitAndBattleGear/type=43`
+- [ ] `Data_UnitAndBattleGear/type=44`
+- [ ] `Data_UnitAndBattleGear/type=45`
+- [ ] `Data_UnitAndBattleGear/type=46`
+- [ ] `Data_UnitAndBattleGear/type=47`
+- [ ] `Data_UnitAndBattleGear/type=48`
+- [ ] `Data_UnitAndBattleGear/type=49`
+- [ ] `Data_UnitAndBattleGear/type=50`
+- [ ] `Data_UnitAndBattleGear/type=51`
+- [ ] `Data_UnitAndBattleGear/type=52`
+- [ ] `Data_UnitAndBattleGear/type=53`
+- [ ] `Data_UnitAndBattleGear/type=54`
+- [ ] `Data_UnitAndBattleGear/type=55`
+- [ ] `Data_UnitAndBattleGear/type=56`
+- [ ] `Data_UnitAndBattleGear/type=57`
+- [ ] `Data_UnitAndBattleGear/type=58`
+- [ ] `Data_UnitAndBattleGear/type=59`
+- [ ] `Data_UnitAndBattleGear/type=60`
+- [ ] `Data_UnitAndBattleGear/type=61`
+- [ ] `Data_UnitAndBattleGear/type=62`
+- [ ] `Data_UnitAndBattleGear/type=63`
+- [ ] `Data_UnitAndBattleGear/type=64`
+- [ ] `Data_UnitAndBattleGear/type=198`
+- [ ] `Data_UnitAndBattleGear/type=199`
+- [ ] `Data_UnitAndBattleGear/type=200`
+- [ ] `Data_UnitAndBattleGear/type=201`
+- [ ] `Data_UnitAndBattleGear/type=202`
+- [ ] `Data_UnitAndBattleGear/type=203`
+- [ ] `Data_UnitAndBattleGear/type=204`
+- [ ] `Data_UnitAndBattleGear/type=205`
+- [ ] `Data_UnitAndBattleGear/type=206`
+- [ ] `Data_UnitAndBattleGear/type=207`
+- [ ] `Data_UnitAndBattleGear/type=208`
+- [ ] `Data_UnitAndBattleGear/type=97`
+- [ ] `Data_UnitAndBattleGear/type=98`
+- [ ] `Data_UnitAndBattleGear/type=99`
+- [ ] `Data_UnitAndBattleGear/type=100`
+- [ ] `Data_UnitAndBattleGear/type=101`
+- [ ] `Data_UnitAndBattleGear/type=102`
+- [ ] `Data_UnitAndBattleGear/type=103`
+- [ ] `Data_UnitAndBattleGear/type=104`
+- [ ] `Data_UnitAndBattleGear/type=105`
+- [ ] `Data_UnitAndBattleGear/type=106`
+- [ ] `Data_UnitAndBattleGear/type=107`
+- [ ] `Data_UnitAndBattleGear/type=108`
+- [ ] `Data_UnitAndBattleGear/type=109`
+- [ ] `Data_UnitAndBattleGear/type=110`
+- [ ] `Data_UnitAndBattleGear/type=111`
+- [ ] `Data_UnitAndBattleGear/type=112`
+- [ ] `Data_UnitAndBattleGear/type=113`
+- [ ] `Data_UnitAndBattleGear/type=114`
+- [ ] `Data_UnitAndBattleGear/type=115`
+- [ ] `Data_UnitAndBattleGear/type=116`
+- [ ] `Data_UnitAndBattleGear/type=117`
+- [ ] `Data_UnitAndBattleGear/type=118`
+- [ ] `Data_UnitAndBattleGear/type=119`
+- [ ] `Data_UnitAndBattleGear/type=120`
+- [ ] `Data_UnitAndBattleGear/type=121`
+- [ ] `Data_UnitAndBattleGear/type=122`
+- [ ] `Data_UnitAndBattleGear/type=123`
+- [ ] `Data_UnitAndBattleGear/type=124`
+- [ ] `Data_UnitAndBattleGear/type=125`
+- [ ] `Data_UnitAndBattleGear/type=126`
+- [ ] `Data_UnitAndBattleGear/type=209`
+- [ ] `Data_UnitAndBattleGear/type=210`
+- [ ] `Data_UnitAndBattleGear/type=211`
+- [ ] `Data_UnitAndBattleGear/type=212`
+- [ ] `Data_UnitAndBattleGear/type=213`
+- [ ] `Data_UnitAndBattleGear/type=214`
+- [ ] `Data_UnitAndBattleGear/type=215`
+- [ ] `Data_UnitAndBattleGear/type=216`
+- [ ] `Data_UnitAndBattleGear/type=238`
+- [ ] `Data_UnitAndBattleGear/type=239`
+- [ ] `Data_UnitAndBattleGear/type=240`
+- [ ] `Data_UnitAndBattleGear/type=241`
+- [ ] `Data_UnitAndBattleGear/type=242`
+- [ ] `Data_UnitAndBattleGear/type=243`
+- [ ] `Data_UnitAndBattleGear/type=244`
+- [ ] `Data_UnitAndBattleGear/type=245`
+- [ ] `Data_UnitAndBattleGear/type=246`
+- [ ] `Data_UnitAndBattleGear/type=225`
+- [ ] `Data_UnitAndBattleGear/type=226`
+- [ ] `Data_UnitAndBattleGear/type=227`
+- [ ] `Data_UnitAndBattleGear/type=228`
+- [ ] `Data_UnitAndBattleGear/type=217`
+- [ ] `Data_UnitAndBattleGear/type=218`
+- [ ] `Data_UnitAndBattleGear/type=219`
+- [ ] `Data_UnitAndBattleGear/type=220`
+- [ ] `Data_UnitAndBattleGear/type=221`
+- [ ] `Data_UnitAndBattleGear/type=222`
+- [ ] `Data_UnitAndBattleGear/type=223`
+- [ ] `Data_UnitAndBattleGear/type=224`
+- [ ] `Data_UnitAndBattleGear/type=235`
+- [ ] `Data_UnitAndBattleGear/type=236`
+- [ ] `Data_UnitAndBattleGear/type=237`
+- [ ] `Data_UnitAndBattleGear/type=229`
+- [ ] `Data_UnitAndBattleGear/type=230`
+- [ ] `Data_UnitAndBattleGear/type=231`
+- [ ] `Data_UnitAndBattleGear/type=232`
+- [ ] `Data_UnitAndBattleGear/type=233`
+- [ ] `Data_UnitAndBattleGear/type=234`
+- [ ] `Data_UnitAndBattleGear/type=192`
+- [ ] `Data_UnitAndBattleGear/type=193`
+- [ ] `Data_UnitAndBattleGear/type=194`
+- [ ] `Data_UnitAndBattleGear/type=195`
+- [ ] `Data_UnitAndBattleGear/type=196`
+- [ ] `Data_UnitAndBattleGear/type=197`
+- [ ] `Data_UnitToUnitAndBattleGear/type=0`
+- [ ] `Data_UnitToUnitAndBattleGear/type=1`
+- [ ] `Data_UnitToUnitAndBattleGear/type=2`
+- [ ] `Data_UnitToUnitAndBattleGear/type=3`
+- [ ] `Data_UnitToUnitAndBattleGear/type=4`
+- [ ] `Data_UnitToUnitAndBattleGear/type=5`
+- [ ] `Data_UnitToUnitAndBattleGear/type=6`
+- [ ] `Data_UnitToUnitAndBattleGear/type=7`
+- [ ] `Data_UnitToUnitAndBattleGear/type=8`
+- [ ] `Data_UnitToUnitAndBattleGear/type=85`
+- [ ] `Data_UnitToUnitAndBattleGear/type=86`
+- [ ] `Data_UnitToUnitAndBattleGear/type=87`
+- [ ] `Data_UnitToUnitAndBattleGear/type=88`
+- [ ] `Data_UnitToUnitAndBattleGear/type=89`
+- [ ] `Data_UnitToUnitAndBattleGear/type=90`
+- [ ] `Data_UnitToUnitAndBattleGear/type=91`
+- [ ] `Data_UnitToUnitAndBattleGear/type=92`
+- [ ] `Data_UnitToUnitAndBattleGear/type=93`
+- [ ] `Data_UnitToUnitAndBattleGear/type=94`
+- [ ] `Data_UnitToUnitAndBattleGear/type=95`
+- [ ] `Data_UnitToUnitAndBattleGear/type=96`
+- [ ] `Data_UnitToUnitAndBattleGear/type=97`
+- [ ] `Data_UnitToUnitAndBattleGear/type=98`
+- [ ] `Data_UnitToUnitAndBattleGear/type=99`
+- [ ] `Data_UnitToUnitAndBattleGear/type=100`
+- [ ] `Data_UnitToUnitAndBattleGear/type=101`
+- [ ] `Data_UnitToUnitAndBattleGear/type=102`
+- [ ] `Data_UnitToUnitAndBattleGear/type=103`
+- [ ] `Data_UnitToUnitAndBattleGear/type=104`
+- [ ] `Data_UnitToUnitAndBattleGear/type=105`
+- [ ] `Data_UnitToUnitAndBattleGear/type=106`
+- [ ] `Data_UnitToUnitAndBattleGear/type=107`
+- [ ] `Data_UnitToUnitAndBattleGear/type=108`
+- [ ] `Data_UnitToUnitAndBattleGear/type=109`
+- [ ] `Data_UnitToUnitAndBattleGear/type=110`
+- [ ] `Data_UnitToUnitAndBattleGear/type=111`
+- [ ] `Data_UnitToUnitAndBattleGear/type=112`
+- [ ] `Data_UnitToUnitAndBattleGear/type=113`
+- [ ] `Data_UnitToUnitAndBattleGear/type=114`
+- [ ] `Data_UnitToUnitAndBattleGear/type=115`
+- [ ] `Data_UnitToUnitAndBattleGear/type=30`
+- [ ] `Data_UnitToUnitAndBattleGear/type=31`
+- [ ] `Data_UnitToUnitAndBattleGear/type=32`
+- [ ] `Data_UnitToUnitAndBattleGear/type=33`
+- [ ] `Data_UnitToUnitAndBattleGear/type=34`
+- [ ] `Data_UnitToUnitAndBattleGear/type=35`
+- [ ] `Data_UnitToUnitAndBattleGear/type=36`
+- [ ] `Data_UnitToUnitAndBattleGear/type=37`
+- [ ] `Data_UnitToUnitAndBattleGear/type=38`
+- [ ] `Data_UnitToUnitAndBattleGear/type=39`
+- [ ] `Data_UnitToUnitAndBattleGear/type=40`
+- [ ] `Data_UnitToUnitAndBattleGear/type=41`
+- [ ] `Data_UnitToUnitAndBattleGear/type=42`
+- [ ] `Data_UnitToUnitAndBattleGear/type=43`
+- [ ] `Data_UnitToUnitAndBattleGear/type=9`
+- [ ] `Data_UnitToUnitAndBattleGear/type=10`
+- [ ] `Data_UnitToUnitAndBattleGear/type=11`
+- [ ] `Data_UnitToUnitAndBattleGear/type=12`
+- [ ] `Data_UnitToUnitAndBattleGear/type=13`
+- [ ] `Data_UnitToUnitAndBattleGear/type=14`
+- [ ] `Data_UnitToUnitAndBattleGear/type=15`
+- [ ] `Data_UnitToUnitAndBattleGear/type=16`
+- [ ] `Data_UnitToUnitAndBattleGear/type=17`
+- [ ] `Data_UnitToUnitAndBattleGear/type=18`
+- [ ] `Data_UnitToUnitAndBattleGear/type=19`
+- [ ] `Data_UnitToUnitAndBattleGear/type=20`
+- [ ] `Data_UnitToUnitAndBattleGear/type=21`
+- [ ] `Data_UnitToUnitAndBattleGear/type=22`
+- [ ] `Data_UnitToUnitAndBattleGear/type=23`
+- [ ] `Data_UnitToUnitAndBattleGear/type=24`
+- [ ] `Data_UnitToUnitAndBattleGear/type=25`
+- [ ] `Data_UnitToUnitAndBattleGear/type=26`
+- [ ] `Data_UnitToUnitAndBattleGear/type=27`
+- [ ] `Data_UnitToUnitAndBattleGear/type=28`
+- [ ] `Data_UnitToUnitAndBattleGear/type=29`
+- [ ] `Data_UnitToUnitAndBattleGear/type=63`
+- [ ] `Data_UnitToUnitAndBattleGear/type=66`
+- [ ] `Data_UnitToUnitAndBattleGear/type=67`
+- [ ] `Data_UnitToUnitAndBattleGear/type=68`
+- [ ] `Data_UnitToUnitAndBattleGear/type=79`
+- [ ] `Data_UnitToUnitAndBattleGear/type=81`
+- [ ] `Data_UnitToUnitAndBattleGear/type=82`
+- [ ] `Data_UnitToUnitAndBattleGear/type=83`
+- [ ] `Data_UnitToUnitAndBattleGear/type=84`
+- [ ] `Data_UnitToUnitAndBattleGear/type=44`
+- [ ] `Data_UnitToUnitAndBattleGear/type=45`
+- [ ] `Data_UnitToUnitAndBattleGear/type=46`
+- [ ] `Data_UnitToUnitAndBattleGear/type=47`
+- [ ] `Data_UnitToUnitAndBattleGear/type=48`
+- [ ] `Data_UnitToUnitAndBattleGear/type=49`
+- [ ] `Data_UnitToUnitAndBattleGear/type=50`
+- [ ] `Data_UnitToUnitAndBattleGear/type=51`
+- [ ] `Data_UnitToUnitAndBattleGear/type=52`
+- [ ] `Data_UnitToUnitAndBattleGear/type=53`
+- [ ] `Data_UnitToUnitAndBattleGear/type=54`
+- [ ] `Data_UnitToUnitAndBattleGear/type=116`
+- [ ] `Data_UnitToUnitAndBattleGear/type=117`
+- [ ] `Data_UnitToUnitAndBattleGear/type=118`
+- [ ] `Data_UnitToUnitAndBattleGear/type=119`
+- [ ] `Data_UnitToUnitAndBattleGear/type=136`
+- [ ] `Data_UnitToUnitAndBattleGear/type=137`
+- [ ] `Data_UnitToUnitAndBattleGear/type=138`
+- [ ] `Data_UnitToUnitAndBattleGear/type=139`
+- [ ] `Data_UnitToUnitAndBattleGear/type=140`
+- [ ] `Data_UnitToUnitAndBattleGear/type=141`
+- [ ] `Data_UnitToUnitAndBattleGear/type=142`
+- [ ] `Data_UnitToUnitAndBattleGear/type=143`
+- [ ] `Data_UnitToUnitAndBattleGear/type=144`
+- [ ] `Data_UnitToUnitAndBattleGear/type=124`
+- [ ] `Data_UnitToUnitAndBattleGear/type=125`
+- [ ] `Data_UnitToUnitAndBattleGear/type=120`
+- [ ] `Data_UnitToUnitAndBattleGear/type=121`
+- [ ] `Data_UnitToUnitAndBattleGear/type=122`
+- [ ] `Data_UnitToUnitAndBattleGear/type=123`
+- [ ] `Data_UnitToUnitAndBattleGear/type=130`
+- [ ] `Data_UnitToUnitAndBattleGear/type=131`
+- [ ] `Data_UnitToUnitAndBattleGear/type=133`
+- [ ] `Data_UnitToUnitAndBattleGear/type=126`
+- [ ] `Data_UnitToUnitAndBattleGear/type=127`
+- [ ] `Data_Techniques/type=0`
+- [ ] `Data_Techniques/type=1`
+- [ ] `Data_Techniques/type=55`
+- [ ] `Data_Techniques/type=40`
+- [ ] `Data_Techniques/type=2`
+- [ ] `Data_Techniques/type=25`
+- [ ] `Data_Techniques/type=41`
+- [ ] `Data_Techniques/type=42`
+- [ ] `Data_Techniques/type=43`
+- [ ] `Data_Techniques/type=26`
+- [ ] `Data_Techniques/type=56`
+- [ ] `Data_Techniques/type=3`
+- [ ] `Data_Techniques/type=4`
+- [ ] `Data_Techniques/type=5`
+- [ ] `Data_Techniques/type=27`
+- [ ] `Data_Techniques/type=57`
+- [ ] `Data_Techniques/type=58`
+- [ ] `Data_Techniques/type=28`
+- [ ] `Data_Techniques/type=59`
+- [ ] `Data_Techniques/type=60`
+- [ ] `Data_Techniques/type=29`
+- [ ] `Data_Techniques/type=44`
+- [ ] `Data_Techniques/type=61`
+- [ ] `Data_Techniques/type=30`
+- [ ] `Data_Techniques/type=45`
+- [ ] `Data_Techniques/type=62`
+- [ ] `Data_Techniques/type=63`
+- [ ] `Data_Techniques/type=31`
+- [ ] `Data_Techniques/type=46`
+- [ ] `Data_Techniques/type=6`
+- [ ] `Data_Techniques/type=64`
+- [ ] `Data_Techniques/type=47`
+- [ ] `Data_Techniques/type=48`
+- [ ] `Data_Techniques/type=49`
+- [ ] `Data_Techniques/type=32`
+- [ ] `Data_Techniques/type=7`
+- [ ] `Data_Techniques/type=65`
+- [ ] `Data_Techniques/type=66`
+- [ ] `Data_Techniques/type=67`
+- [ ] `Data_Techniques/type=8`
+- [ ] `Data_Techniques/type=33`
+- [ ] `Data_Techniques/type=34`
+- [ ] `Data_Techniques/type=35`
+- [ ] `Data_Techniques/type=9`
+- [ ] `Data_Techniques/type=10`
+- [ ] `Data_Techniques/type=11`
+- [ ] `Data_Techniques/type=12`
+- [ ] `Data_Techniques/type=13`
+- [ ] `Data_Techniques/type=14`
+- [ ] `Data_Techniques/type=15`
+- [ ] `Data_Techniques/type=16`
+- [ ] `Data_Techniques/type=17`
+- [ ] `Data_Techniques/type=18`
+- [ ] `Data_Techniques/type=19`
+- [ ] `Data_Techniques/type=50`
+- [ ] `Data_Techniques/type=20`
+- [ ] `Data_Techniques/type=36`
+- [ ] `Data_Techniques/type=21`
+- [ ] `Data_Techniques/type=51`
+- [ ] `Data_Techniques/type=52`
+- [ ] `Data_Techniques/type=22`
+- [ ] `Data_Techniques/type=37`
+- [ ] `Data_Techniques/type=23`
+- [ ] `Data_Techniques/type=53`
+- [ ] `Data_Techniques/type=38`
+- [ ] `Data_Techniques/type=54`
+- [ ] `Data_Techniques/type=39`
+- [ ] `Data_Techniques/type=68`
+- [ ] `Data_Techniques/type=69`
+- [ ] `Data_Techniques/type=24`
+- [ ] `Data_Techniques/type=79`
+- [ ] `Data_Techniques/type=76`
+- [ ] `Data_Techniques/type=77`
+- [ ] `Data_Techniques/type=70`
+- [ ] `Data_Techniques/type=73`
+- [ ] `Data_Techniques/type=71`
+- [ ] `Data_Techniques/type=78`
+- [ ] `Data_Techniques/type=74`
+- [ ] `Data_Techniques/type=75`
+- [ ] `Data_Techniques/type=80`
+- [ ] `Data_Techniques/type=72`
+- [ ] `Data_Techniques/type=81`
+- [ ] `Data_Upgrades/type=0`
+- [ ] `Data_Upgrades/type=1`
+- [ ] `Data_Upgrades/type=15`
+- [ ] `Data_Upgrades/type=2`
+- [ ] `Data_Upgrades/type=30`
+- [ ] `Data_Upgrades/type=31`
+- [ ] `Data_Upgrades/type=32`
+- [ ] `Data_Upgrades/type=16`
+- [ ] `Data_Upgrades/type=17`
+- [ ] `Data_Upgrades/type=45`
+- [ ] `Data_Upgrades/type=3`
+- [ ] `Data_Upgrades/type=4`
+- [ ] `Data_Upgrades/type=5`
+- [ ] `Data_Upgrades/type=18`
+- [ ] `Data_Upgrades/type=46`
+- [ ] `Data_Upgrades/type=19`
+- [ ] `Data_Upgrades/type=20`
+- [ ] `Data_Upgrades/type=47`
+- [ ] `Data_Upgrades/type=48`
+- [ ] `Data_Upgrades/type=21`
+- [ ] `Data_Upgrades/type=6`
+- [ ] `Data_Upgrades/type=49`
+- [ ] `Data_Upgrades/type=22`
+- [ ] `Data_Upgrades/type=33`
+- [ ] `Data_Upgrades/type=50`
+- [ ] `Data_Upgrades/type=34`
+- [ ] `Data_Upgrades/type=51`
+- [ ] `Data_Upgrades/type=23`
+- [ ] `Data_Upgrades/type=35`
+- [ ] `Data_Upgrades/type=7`
+- [ ] `Data_Upgrades/type=52`
+- [ ] `Data_Upgrades/type=36`
+- [ ] `Data_Upgrades/type=37`
+- [ ] `Data_Upgrades/type=38`
+- [ ] `Data_Upgrades/type=8`
+- [ ] `Data_Upgrades/type=53`
+- [ ] `Data_Upgrades/type=54`
+- [ ] `Data_Upgrades/type=9`
+- [ ] `Data_Upgrades/type=24`
+- [ ] `Data_Upgrades/type=25`
+- [ ] `Data_Upgrades/type=26`
+- [ ] `Data_Upgrades/type=55`
+- [ ] `Data_Upgrades/type=10`
+- [ ] `Data_Upgrades/type=39`
+- [ ] `Data_Upgrades/type=11`
+- [ ] `Data_Upgrades/type=27`
+- [ ] `Data_Upgrades/type=12`
+- [ ] `Data_Upgrades/type=40`
+- [ ] `Data_Upgrades/type=41`
+- [ ] `Data_Upgrades/type=13`
+- [ ] `Data_Upgrades/type=42`
+- [ ] `Data_Upgrades/type=56`
+- [ ] `Data_Upgrades/type=28`
+- [ ] `Data_Upgrades/type=57`
+- [ ] `Data_Upgrades/type=43`
+- [ ] `Data_Upgrades/type=29`
+- [ ] `Data_Upgrades/type=58`
+- [ ] `Data_Upgrades/type=44`
+- [ ] `Data_Upgrades/type=59`
+- [ ] `Data_Upgrades/type=14`
+- [ ] `Data_Abilities/type=0`
+- [ ] `Data_Abilities/type=1`
+- [ ] `Data_Abilities/type=2`
+- [ ] `Data_Abilities/type=3`
+- [ ] `Data_Abilities/type=4`
+- [ ] `Data_Abilities/type=5`
+- [ ] `Data_Abilities/type=6`
+- [ ] `Data_Abilities/type=7`
+- [ ] `Data_Abilities/type=8`
+- [ ] `Data_Abilities/type=9`
+- [ ] `Data_Abilities/type=10`
+- [ ] `Data_Abilities/type=11`
+- [ ] `Data_Abilities/type=12`
+- [ ] `Data_Abilities/type=13`
+- [ ] `Data_Abilities/type=14`
+- [ ] `Data_Abilities/type=15`
+- [ ] `Data_Abilities/type=16`
+- [ ] `Data_Abilities/type=17`
+- [ ] `Data_Abilities/type=18`
+- [ ] `Data_Abilities/type=19`
+- [ ] `Data_Abilities/type=20`
+- [ ] `Data_Abilities/type=21`
+- [ ] `Data_Abilities/type=22`
+- [ ] `Data_Abilities/type=23`
+- [ ] `Data_Abilities/type=24`
+- [ ] `Data_Abilities/type=25`
+- [ ] `Data_Abilities/type=26`
+- [ ] `Data_Abilities/type=27`
+- [ ] `Data_Abilities/type=28`
+- [ ] `Data_Abilities/type=29`
+- [ ] `Data_Abilities/type=30`
+- [ ] `Data_Abilities/type=31`
+- [ ] `Data_Abilities/type=32`
+- [ ] `Data_Abilities/type=33`
+- [ ] `Data_Abilities/type=34`
+- [ ] `Data_Abilities/type=35`
+- [ ] `Data_Abilities/type=36`
+- [ ] `Data_Abilities/type=150`
+- [ ] `Data_Abilities/type=151`
+- [ ] `Data_Abilities/type=152`
+- [ ] `Data_Abilities/type=153`
+- [ ] `Data_Abilities/type=154`
+- [ ] `Data_Abilities/type=155`
+- [ ] `Data_Abilities/type=156`
+- [ ] `Data_Abilities/type=157`
+- [ ] `Data_Abilities/type=158`
+- [ ] `Data_Abilities/type=159`
+- [ ] `Data_Abilities/type=160`
+- [ ] `Data_Abilities/type=161`
+- [ ] `Data_Abilities/type=162`
+- [ ] `Data_Abilities/type=163`
+- [ ] `Data_Abilities/type=164`
+- [ ] `Data_Abilities/type=165`
+- [ ] `Data_Abilities/type=166`
+- [ ] `Data_Abilities/type=167`
+- [ ] `Data_Abilities/type=168`
+- [ ] `Data_Abilities/type=169`
+- [ ] `Data_Abilities/type=170`
+- [ ] `Data_Abilities/type=171`
+- [ ] `Data_Abilities/type=172`
+- [ ] `Data_Abilities/type=173`
+- [ ] `Data_Abilities/type=174`
+- [ ] `Data_Abilities/type=175`
+- [ ] `Data_Abilities/type=176`
+- [ ] `Data_Abilities/type=177`
+- [ ] `Data_Abilities/type=178`
+- [ ] `Data_Abilities/type=179`
+- [ ] `Data_Abilities/type=180`
+- [ ] `Data_Abilities/type=181`
+- [ ] `Data_Abilities/type=182`
+- [ ] `Data_Abilities/type=183`
+- [ ] `Data_Abilities/type=184`
+- [ ] `Data_Abilities/type=185`
+- [ ] `Data_Abilities/type=186`
+- [ ] `Data_Abilities/type=187`
+- [ ] `Data_Abilities/type=188`
+- [ ] `Data_Abilities/type=189`
+- [ ] `Data_Abilities/type=190`
+- [ ] `Data_Abilities/type=191`
+- [ ] `Data_Abilities/type=192`
+- [ ] `Data_Abilities/type=193`
+- [ ] `Data_Abilities/type=194`
+- [ ] `Data_Abilities/type=37`
+- [ ] `Data_Abilities/type=38`
+- [ ] `Data_Abilities/type=39`
+- [ ] `Data_Abilities/type=40`
+- [ ] `Data_Abilities/type=41`
+- [ ] `Data_Abilities/type=42`
+- [ ] `Data_Abilities/type=43`
+- [ ] `Data_Abilities/type=44`
+- [ ] `Data_Abilities/type=45`
+- [ ] `Data_Abilities/type=46`
+- [ ] `Data_Abilities/type=47`
+- [ ] `Data_Abilities/type=48`
+- [ ] `Data_Abilities/type=49`
+- [ ] `Data_Abilities/type=50`
+- [ ] `Data_Abilities/type=51`
+- [ ] `Data_Abilities/type=52`
+- [ ] `Data_Abilities/type=53`
+- [ ] `Data_Abilities/type=54`
+- [ ] `Data_Abilities/type=195`
+- [ ] `Data_Abilities/type=196`
+- [ ] `Data_Abilities/type=55`
+- [ ] `Data_Abilities/type=56`
+- [ ] `Data_Abilities/type=57`
+- [ ] `Data_Abilities/type=58`
+- [ ] `Data_Abilities/type=59`
+- [ ] `Data_Abilities/type=60`
+- [ ] `Data_Abilities/type=61`
+- [ ] `Data_Abilities/type=62`
+- [ ] `Data_Abilities/type=63`
+- [ ] `Data_Abilities/type=64`
+- [ ] `Data_Abilities/type=65`
+- [ ] `Data_Abilities/type=66`
+- [ ] `Data_Abilities/type=67`
+- [ ] `Data_Abilities/type=68`
+- [ ] `Data_Abilities/type=69`
+- [ ] `Data_Abilities/type=70`
+- [ ] `Data_Abilities/type=71`
+- [ ] `Data_Abilities/type=72`
+- [ ] `Data_Abilities/type=73`
+- [ ] `Data_Abilities/type=74`
+- [ ] `Data_Abilities/type=75`
+- [ ] `Data_Abilities/type=76`
+- [ ] `Data_Abilities/type=77`
+- [ ] `Data_Abilities/type=78`
+- [ ] `Data_Abilities/type=79`
+- [ ] `Data_Abilities/type=80`
+- [ ] `Data_Abilities/type=81`
+- [ ] `Data_Abilities/type=82`
+- [ ] `Data_Abilities/type=83`
+- [ ] `Data_Abilities/type=84`
+- [ ] `Data_Abilities/type=85`
+- [ ] `Data_Abilities/type=86`
+- [ ] `Data_Abilities/type=87`
+- [ ] `Data_Abilities/type=88`
+- [ ] `Data_Abilities/type=89`
+- [ ] `Data_Abilities/type=90`
+- [ ] `Data_Abilities/type=91`
+- [ ] `Data_Abilities/type=92`
+- [ ] `Data_Abilities/type=93`
+- [ ] `Data_Abilities/type=94`
+- [ ] `Data_Abilities/type=95`
+- [ ] `Data_Abilities/type=96`
+- [ ] `Data_Abilities/type=97`
+- [ ] `Data_Abilities/type=98`
+- [ ] `Data_Abilities/type=99`
+- [ ] `Data_Abilities/type=100`
+- [ ] `Data_Abilities/type=101`
+- [ ] `Data_Abilities/type=102`
+- [ ] `Data_Abilities/type=103`
+- [ ] `Data_Abilities/type=104`
+- [ ] `Data_Abilities/type=105`
+- [ ] `Data_Abilities/type=106`
+- [ ] `Data_Abilities/type=107`
+- [ ] `Data_Abilities/type=108`
+- [ ] `Data_Abilities/type=109`
+- [ ] `Data_Abilities/type=110`
+- [ ] `Data_Abilities/type=111`
+- [ ] `Data_Abilities/type=112`
+- [ ] `Data_Abilities/type=113`
+- [ ] `Data_Abilities/type=114`
+- [ ] `Data_Abilities/type=115`
+- [ ] `Data_Abilities/type=116`
+- [ ] `Data_Abilities/type=117`
+- [ ] `Data_Abilities/type=118`
+- [ ] `Data_Abilities/type=119`
+- [ ] `Data_Abilities/type=120`
+- [ ] `Data_Abilities/type=121`
+- [ ] `Data_Abilities/type=122`
+- [ ] `Data_Abilities/type=123`
+- [ ] `Data_Abilities/type=124`
+- [ ] `Data_Abilities/type=125`
+- [ ] `Data_Abilities/type=126`
+- [ ] `Data_Abilities/type=127`
+- [ ] `Data_Abilities/type=128`
+- [ ] `Data_Abilities/type=129`
+- [ ] `Data_Abilities/type=130`
+- [ ] `Data_Abilities/type=131`
+- [ ] `Data_Abilities/type=132`
+- [ ] `Data_Abilities/type=133`
+- [ ] `Data_Abilities/type=134`
+- [ ] `Data_Abilities/type=135`
+- [ ] `Data_Abilities/type=136`
+- [ ] `Data_Abilities/type=137`
+- [ ] `Data_Abilities/type=138`
+- [ ] `Data_Abilities/type=139`
+- [ ] `Data_Abilities/type=140`
+- [ ] `Data_Abilities/type=141`
+- [ ] `Data_Abilities/type=142`
+- [ ] `Data_Abilities/type=143`
+- [ ] `Data_Abilities/type=144`
+- [ ] `Data_Abilities/type=145`
+- [ ] `Data_Abilities/type=146`
+- [ ] `Data_Abilities/type=147`
+- [ ] `Data_Abilities/type=148`
+- [ ] `Data_Abilities/type=197`
+- [ ] `Data_Abilities/type=198`
+- [ ] `Data_Abilities/type=199`
+- [ ] `Data_Abilities/type=200`
+- [ ] `Data_Abilities/type=201`
+- [ ] `Data_Abilities/type=202`
+- [ ] `Data_Abilities/type=203`
+- [ ] `Data_Abilities/type=204`
+- [ ] `Data_Abilities/type=205`
+- [ ] `Data_Abilities/type=206`
+- [ ] `Data_Abilities/type=207`
+- [ ] `Data_Abilities/type=209`
+- [ ] `Data_Abilities/type=210`
+- [ ] `Data_Abilities/type=211`
+- [ ] `Data_Abilities/type=212`
+- [ ] `Data_Abilities/type=213`
+- [ ] `Data_Abilities/type=214`
+- [ ] `Data_Abilities/type=215`
+- [ ] `Data_Abilities/type=149`
+- [ ] `Data_Abilities/type=216`
+- [ ] `Data_Abilities/type=217`
+- [ ] `Data_Abilities/type=218`
+- [ ] `Data_Abilities/type=219`
+- [ ] `Data_Abilities/type=220`
+- [ ] `Data_Abilities/type=221`
+- [ ] `Data_Abilities/type=222`
+- [ ] `Data_Abilities/type=223`
+- [ ] `Data_Abilities/type=224`
+- [ ] `Data_Abilities/type=225`
+- [ ] `Data_Abilities/type=226`
+- [ ] `Data_Abilities/type=227`
+- [ ] `Data_Abilities/type=228`
+- [ ] `Data_Abilities/type=229`
+- [ ] `Data_Abilities/type=230`
+- [ ] `Data_Abilities/type=231`
+- [ ] `Data_Abilities/type=232`
+- [ ] `Data_Abilities/type=233`
+- [ ] `Data_Abilities/type=234`
+- [ ] `Data_UnitAndInnateAbilities/unit=0/ability=2`
+- [ ] `Data_UnitAndInnateAbilities/unit=1/ability=22`
+- [ ] `Data_UnitAndInnateAbilities/unit=2/ability=32`
+- [ ] `Data_UnitAndInnateAbilities/unit=3/ability=50`
+- [ ] `Data_UnitAndInnateAbilities/unit=4/ability=60`
+- [ ] `Data_UnitAndInnateAbilities/unit=6/ability=96`
+- [ ] `Data_UnitAndInnateAbilities/unit=7/ability=118`
+- [ ] `Data_UnitAndInnateAbilities/unit=8/ability=46`
+- [ ] `Data_UnitAndInnateAbilities/unit=19/ability=6`
+- [ ] `Data_UnitAndInnateAbilities/unit=22/ability=39`
+- [ ] `Data_UnitAndInnateAbilities/unit=23/ability=82`
+- [ ] `Data_UnitAndInnateAbilities/unit=25/ability=101`
+- [ ] `Data_UnitAndInnateAbilities/unit=26/ability=114`
+- [ ] `Data_UnitAndInnateAbilities/unit=29/ability=130`
+- [ ] `Data_UnitAndInnateAbilities/unit=30/ability=10`
+- [ ] `Data_UnitAndInnateAbilities/unit=35/ability=28`
+- [ ] `Data_UnitAndInnateAbilities/unit=36/ability=53`
+- [ ] `Data_UnitAndInnateAbilities/unit=37/ability=56`
+- [ ] `Data_UnitAndInnateAbilities/unit=38/ability=68`
+- [ ] `Data_UnitAndInnateAbilities/unit=39/ability=75`
+- [ ] `Data_UnitAndInnateAbilities/unit=41/ability=127`
+- [ ] `Data_UnitAndInnateAbilities/unit=42/ability=132`
+- [ ] `Data_UnitAndInnateAbilities/unit=43/ability=143`
+- [ ] `Data_UnitAndInnateAbilities/unit=47/ability=36`
+- [ ] `Data_UnitAndInnateAbilities/unit=87/ability=42`
+- [ ] `Data_UnitAndInnateAbilities/unit=92/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=93/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=94/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=95/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=96/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=97/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=98/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=99/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=100/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=101/ability=65`
+- [ ] `Data_UnitAndInnateAbilities/unit=102/ability=66`
+- [ ] `Data_UnitAndInnateAbilities/unit=105/ability=91`
+- [ ] `Data_UnitAndInnateAbilities/unit=106/ability=91`
+- [ ] `Data_UnitAndInnateAbilities/unit=112/ability=136`
+- [ ] `Data_UnitAndInnateAbilities/unit=114/ability=147`
+- [ ] `Data_UnitAndInnateAbilities/unit=115/ability=147`
+- [ ] `Data_UnitAndInnateAbilities/unit=116/ability=226`
+- [ ] `Data_UnitAndInnateAbilities/unit=117/ability=226`
+- [ ] `Data_UnitAndInnateAbilities/unit=119/ability=213`
+- [ ] `Data_UnitAndInnateAbilities/unit=121/ability=225`
+- [ ] `Data_UnitAndInnateAbilities/unit=130/ability=227`
+- [ ] `Data_UnitAndInnateAbilities/unit=131/ability=227`
+- [ ] `Data_Spells/type=0`
+- [ ] `Data_Spells/type=1`
+- [ ] `Data_Spells/type=2`
+- [ ] `Data_Spells/type=3`
+- [ ] `Data_Spells/type=4`
+- [ ] `Data_Spells/type=5`
+- [ ] `Data_Spells/type=6`
+- [ ] `Data_Spells/type=7`
+- [ ] `Data_Spells/type=8`
+- [ ] `Data_Spells/type=9`
+- [ ] `Data_Spells/type=10`
+- [ ] `Data_Spells/type=11`
+- [ ] `Data_Spells/type=12`
+- [ ] `Data_Spells/type=13`
+- [ ] `Data_Spells/type=14`
+- [ ] `Data_Spells/type=15`
+- [ ] `Data_Spells/type=16`
+- [ ] `Data_Spells/type=17`
+- [ ] `Data_Spells/type=18`
+- [ ] `Data_Spells/type=19`
+- [ ] `Data_Spells/type=20`
+- [ ] `Data_Spells/type=21`
+- [ ] `Data_MagicObjects/type=0`
+- [ ] `Data_MagicObjects/type=1`
+- [ ] `Data_MagicObjects/type=2`
+- [ ] `Data_MagicObjects/type=3`
+- [ ] `Data_MagicObjects/type=4`
+- [ ] `Data_MagicObjects/type=5`
+- [ ] `Data_MagicObjects/type=6`
+- [ ] `Data_MagicObjects/type=7`
+- [ ] `Data_MagicObjects/type=8`
+- [ ] `Data_MagicObjects/type=9`
+- [ ] `Data_MagicObjects/type=10`
+- [ ] `Data_MagicObjects/type=11`
+- [ ] `Data_MagicObjects/type=12`
+- [ ] `Data_MagicObjects/type=13`
+- [ ] `Data_MagicObjects/type=14`
+- [ ] `Data_MagicObjects/type=15`
+- [ ] `Data_MagicObjects/type=16`
+- [ ] `Data_MagicObjects/type=17`
+- [ ] `Data_MagicObjects/type=18`
+- [ ] `Data_MagicObjects/type=19`
+- [ ] `Data_MagicObjects/type=20`
+- [ ] `Data_MagicObjects/type=21`
+- [ ] `Data_MagicObjects/type=22`
+- [ ] `Data_MagicObjects/type=23`
+- [ ] `Data_MagicObjects/type=24`
+- [ ] `Data_MagicObjects/type=25`
+- [ ] `Data_Projectiles/type=0`
+- [ ] `Data_Projectiles/type=1`
+- [ ] `Data_Projectiles/type=2`
+- [ ] `Data_Projectiles/type=3`
+- [ ] `Data_Projectiles/type=4`
+- [ ] `Data_Projectiles/type=5`
+- [ ] `Data_Projectiles/type=6`
+- [ ] `Data_Projectiles/type=7`
+- [ ] `Data_Projectiles/type=72`
+- [ ] `Data_Projectiles/type=73`
+- [ ] `Data_Projectiles/type=74`
+- [ ] `Data_Projectiles/type=75`
+- [ ] `Data_Projectiles/type=76`
+- [ ] `Data_Projectiles/type=77`
+- [ ] `Data_Projectiles/type=78`
+- [ ] `Data_Projectiles/type=79`
+- [ ] `Data_Projectiles/type=80`
+- [ ] `Data_Projectiles/type=81`
+- [ ] `Data_Projectiles/type=82`
+- [ ] `Data_Projectiles/type=83`
+- [ ] `Data_Projectiles/type=84`
+- [ ] `Data_Projectiles/type=85`
+- [ ] `Data_Projectiles/type=86`
+- [ ] `Data_Projectiles/type=87`
+- [ ] `Data_Projectiles/type=88`
+- [ ] `Data_Projectiles/type=89`
+- [ ] `Data_Projectiles/type=90`
+- [ ] `Data_Projectiles/type=91`
+- [ ] `Data_Projectiles/type=92`
+- [ ] `Data_Projectiles/type=93`
+- [ ] `Data_Projectiles/type=94`
+- [ ] `Data_Projectiles/type=95`
+- [ ] `Data_Projectiles/type=96`
+- [ ] `Data_Projectiles/type=97`
+- [ ] `Data_Projectiles/type=98`
+- [ ] `Data_Projectiles/type=99`
+- [ ] `Data_Projectiles/type=100`
+- [ ] `Data_Projectiles/type=101`
+- [ ] `Data_Projectiles/type=102`
+- [ ] `Data_Projectiles/type=103`
+- [ ] `Data_Projectiles/type=104`
+- [ ] `Data_Projectiles/type=105`
+- [ ] `Data_Projectiles/type=106`
+- [ ] `Data_Projectiles/type=107`
+- [ ] `Data_Projectiles/type=108`
+- [ ] `Data_Projectiles/type=109`
+- [ ] `Data_Projectiles/type=110`
+- [ ] `Data_Projectiles/type=111`
+- [ ] `Data_Projectiles/type=8`
+- [ ] `Data_Projectiles/type=9`
+- [ ] `Data_Projectiles/type=10`
+- [ ] `Data_Projectiles/type=11`
+- [ ] `Data_Projectiles/type=12`
+- [ ] `Data_Projectiles/type=13`
+- [ ] `Data_Projectiles/type=14`
+- [ ] `Data_Projectiles/type=15`
+- [ ] `Data_Projectiles/type=16`
+- [ ] `Data_Projectiles/type=17`
+- [ ] `Data_Projectiles/type=18`
+- [ ] `Data_Projectiles/type=19`
+- [ ] `Data_Projectiles/type=20`
+- [ ] `Data_Projectiles/type=21`
+- [ ] `Data_Projectiles/type=22`
+- [ ] `Data_Projectiles/type=23`
+- [ ] `Data_Projectiles/type=24`
+- [ ] `Data_Projectiles/type=25`
+- [ ] `Data_Projectiles/type=26`
+- [ ] `Data_Projectiles/type=27`
+- [ ] `Data_Projectiles/type=28`
+- [ ] `Data_Projectiles/type=29`
+- [ ] `Data_Projectiles/type=30`
+- [ ] `Data_Projectiles/type=31`
+- [ ] `Data_Projectiles/type=32`
+- [ ] `Data_Projectiles/type=33`
+- [ ] `Data_Projectiles/type=34`
+- [ ] `Data_Projectiles/type=35`
+- [ ] `Data_Projectiles/type=36`
+- [ ] `Data_Projectiles/type=37`
+- [ ] `Data_Projectiles/type=38`
+- [ ] `Data_Projectiles/type=39`
+- [ ] `Data_Projectiles/type=40`
+- [ ] `Data_Projectiles/type=41`
+- [ ] `Data_Projectiles/type=42`
+- [ ] `Data_Projectiles/type=43`
+- [ ] `Data_Projectiles/type=44`
+- [ ] `Data_Projectiles/type=45`
+- [ ] `Data_Projectiles/type=46`
+- [ ] `Data_Projectiles/type=47`
+- [ ] `Data_Projectiles/type=48`
+- [ ] `Data_Projectiles/type=49`
+- [ ] `Data_Projectiles/type=50`
+- [ ] `Data_Projectiles/type=51`
+- [ ] `Data_Projectiles/type=52`
+- [ ] `Data_Projectiles/type=53`
+- [ ] `Data_Projectiles/type=54`
+- [ ] `Data_Projectiles/type=55`
+- [ ] `Data_Projectiles/type=56`
+- [ ] `Data_Projectiles/type=57`
+- [ ] `Data_Projectiles/type=58`
+- [ ] `Data_Projectiles/type=59`
+- [ ] `Data_Projectiles/type=60`
+- [ ] `Data_Projectiles/type=61`
+- [ ] `Data_Projectiles/type=62`
+- [ ] `Data_Projectiles/type=63`
+- [ ] `Data_Projectiles/type=64`
+- [ ] `Data_Projectiles/type=65`
+- [ ] `Data_Projectiles/type=66`
+- [ ] `Data_Projectiles/type=67`
+- [ ] `Data_Projectiles/type=68`
+- [ ] `Data_Projectiles/type=69`
+- [ ] `Data_Projectiles/type=70`
+- [ ] `Data_Projectiles/type=71`
+- [ ] `Data_Projectiles/type=112`
+- [ ] `Data_Projectiles/type=113`
+- [ ] `Data_Projectiles/type=114`
+- [ ] `Data_Projectiles/type=115`
+- [ ] `Data_Projectiles/type=116`
+- [ ] `Data_Projectiles/type=117`
+- [ ] `Data_Projectiles/type=118`
+- [ ] `Data_Projectiles/type=119`
+- [ ] `Data_Projectiles/type=120`
+- [ ] `Data_Projectiles/type=121`
+- [ ] `Data_Projectiles/type=122`
+- [ ] `Data_Projectiles/type=123`
+- [ ] `Data_Projectiles/type=124`
+- [ ] `Data_Projectiles/type=125`
+- [ ] `Data_Projectiles/type=126`
+- [ ] `Data_Projectiles/type=127`
+- [ ] `Data_Projectiles/type=128`
+- [ ] `Data_Projectiles/type=129`
+- [ ] `Data_Projectiles/type=130`
+- [ ] `Data_Effects/type=0`
+- [ ] `Data_Effects/type=1`
+- [ ] `Data_Effects/type=2`
+- [ ] `Data_Effects/type=3`
+- [ ] `Data_Effects/type=4`
+- [ ] `Data_Effects/type=5`
+- [ ] `Data_Effects/type=6`
+- [ ] `Data_Effects/type=7`
+- [ ] `Data_Effects/type=8`
+- [ ] `Data_Effects/type=9`
+- [ ] `Data_Effects/type=10`
+- [ ] `Data_Effects/type=11`
+- [ ] `Data_Effects/type=12`
+- [ ] `Data_Effects/type=13`
+- [ ] `Data_Effects/type=14`
+- [ ] `Data_Effects/type=15`
+- [ ] `Data_Effects/type=16`
+- [ ] `Data_Effects/type=17`
+- [ ] `Data_Effects/type=18`
+- [ ] `Data_Effects/type=19`
+- [ ] `Data_Effects/type=20`
+- [ ] `Data_Effects/type=21`
+- [ ] `Data_Effects/type=22`
+- [ ] `Data_Effects/type=23`
+- [ ] `Data_Effects/type=24`
+- [ ] `Data_Effects/type=25`
+- [ ] `Data_Effects/type=26`
+- [ ] `Data_Effects/type=27`
+- [ ] `Data_Effects/type=28`
+- [ ] `Data_Effects/type=29`
+- [ ] `Data_Effects/type=30`
+- [ ] `Data_Effects/type=31`
+- [ ] `Data_Effects/type=32`
+- [ ] `Data_Effects/type=33`
+- [ ] `Data_Effects/type=34`
+- [ ] `Data_Effects/type=35`
+- [ ] `Data_Effects/type=36`
+- [ ] `Data_Effects/type=37`
+- [ ] `Data_Effects/type=38`
+- [ ] `Data_Effects/type=39`
+- [ ] `Data_Effects/type=40`
+- [ ] `Data_Effects/type=41`
+- [ ] `Data_Effects/type=42`
+- [ ] `Data_Effects/type=43`
+- [ ] `Data_Effects/type=44`
+- [ ] `Data_Effects/type=45`
+- [ ] `Data_Effects/type=46`
+- [ ] `Data_Effects/type=47`
+- [ ] `Data_Effects/type=48`
+- [ ] `Data_Effects/type=49`
+- [ ] `Data_Effects/type=50`
+- [ ] `Data_Effects/type=51`
+- [ ] `Data_Effects/type=52`
+- [ ] `Data_Effects/type=53`
+- [ ] `Data_Effects/type=54`
+- [ ] `Data_Effects/type=55`
+- [ ] `Data_Effects/type=56`
+- [ ] `Data_Effects/type=57`
+- [ ] `Data_Effects/type=58`
+- [ ] `Data_Effects/type=59`
+- [ ] `Data_Effects/type=60`
+- [ ] `Data_Effects/type=61`
+- [ ] `Data_Effects/type=62`
+- [ ] `Data_Effects/type=63`
+- [ ] `Data_Effects/type=64`
+- [ ] `Data_Effects/type=65`
+- [ ] `Data_Effects/type=66`
+- [ ] `Data_Effects/type=67`
+- [ ] `Data_Effects/type=68`
+- [ ] `Data_Effects/type=69`
+- [ ] `Data_Effects/type=70`
+- [ ] `Data_Effects/type=71`
+- [ ] `Data_Effects/type=72`
+- [ ] `Data_Effects/type=73`
+- [ ] `Data_Effects/type=74`
+- [ ] `Data_Effects/type=75`
+- [ ] `Data_Effects/type=76`
+- [ ] `Data_Effects/type=77`
+- [ ] `Data_Effects/type=78`
+- [ ] `Data_Effects/type=79`
+- [ ] `Data_Effects/type=80`
+- [ ] `Data_Effects/type=81`
+- [ ] `Data_Effects/type=82`
+- [ ] `Data_Effects/type=83`
+- [ ] `Data_Effects/type=84`
+- [ ] `Data_Effects/type=85`
+- [ ] `Data_Effects/type=86`
+- [ ] `Data_Effects/type=87`
+- [ ] `Data_Effects/type=88`
+- [ ] `Data_Effects/type=89`
+- [ ] `Data_Effects/type=90`
+- [ ] `Data_Effects/type=91`
+- [ ] `Data_Effects/type=92`
+- [ ] `Data_Effects/type=93`
+- [ ] `Data_Effects/type=94`
+- [ ] `Data_Effects/type=95`
+- [ ] `Data_Effects/type=96`
+- [ ] `Data_Effects/type=97`
+- [ ] `Data_Effects/type=98`
+- [ ] `Data_Effects/type=99`
+- [ ] `Data_Effects/type=100`
+- [ ] `Data_Effects/type=101`
+- [ ] `Data_Effects/type=102`
+- [ ] `Data_Effects/type=103`
+- [ ] `Data_Effects/type=104`
+- [ ] `Data_Effects/type=105`
+- [ ] `Data_Effects/type=106`
+- [ ] `Data_Effects/type=107`
+- [ ] `Data_Effects/type=108`
+- [ ] `Data_Effects/type=109`
+- [ ] `Data_Effects/type=110`
+- [ ] `Data_Effects/type=111`
+- [ ] `Data_Effects/type=112`
+- [ ] `Data_Effects/type=113`
+- [ ] `Data_Effects/type=114`
+- [ ] `Data_Effects/type=115`
+- [ ] `Data_Effects/type=116`
+- [ ] `Data_Effects/type=117`
+- [ ] `Data_Effects/type=118`
+- [ ] `Data_Effects/type=119`
+- [ ] `Data_Effects/type=120`
+- [ ] `Data_Effects/type=121`
+- [ ] `Data_Effects/type=122`
+- [ ] `Data_Effects/type=123`
+- [ ] `Data_Effects/type=124`
+- [ ] `Data_Effects/type=125`
+- [ ] `Data_Effects/type=126`
+- [ ] `Data_Effects/type=127`
+- [ ] `Data_Effects/type=128`
+- [ ] `Data_Effects/type=129`
+- [ ] `Data_Effects/type=130`
+- [ ] `Data_Effects/type=131`
+- [ ] `Data_Effects/type=132`
+- [ ] `Data_Effects/type=133`
+- [ ] `Data_Effects/type=134`
+- [ ] `Data_Effects/type=135`
+- [ ] `Data_Effects/type=136`
+- [ ] `Data_Effects/type=137`
+- [ ] `Data_Effects/type=138`
+- [ ] `Data_Effects/type=139`
+- [ ] `Data_Effects/type=140`
+- [ ] `Data_Effects/type=141`
+- [ ] `Data_Effects/type=142`
+- [ ] `Data_Effects/type=143`
+- [ ] `Data_Effects/type=144`
+- [ ] `Data_Effects/type=145`
+- [ ] `Data_Effects/type=146`
+- [ ] `Data_Effects/type=147`
+- [ ] `Data_Effects/type=148`
+- [ ] `Data_Effects/type=149`
+- [ ] `Data_Effects/type=150`
+- [ ] `Data_Effects/type=151`
+- [ ] `Data_Effects/type=152`
+- [ ] `Data_Effects/type=153`
+- [ ] `Data_Effects/type=154`
+- [ ] `Data_Effects/type=155`
+- [ ] `Data_Effects/type=156`
+- [ ] `Data_Effects/type=157`
+- [ ] `Data_Effects/type=158`
+- [ ] `Data_Effects/type=159`
+- [ ] `Data_Effects/type=160`
+- [ ] `Data_Effects/type=161`
+- [ ] `Data_Effects/type=162`
+- [ ] `Data_Effects/type=163`
+- [ ] `Data_Effects/type=164`
+- [ ] `Data_Effects/type=165`
+- [ ] `Data_Effects/type=166`
+- [ ] `Data_Effects/type=167`
+- [ ] `Data_Effects/type=168`
+- [ ] `Data_Effects/type=169`
+- [ ] `Data_Effects/type=170`
+- [ ] `Data_Effects/type=171`
+- [ ] `Data_Effects/type=172`
+- [ ] `Data_Effects/type=173`
+- [ ] `Data_Effects/type=174`
+- [ ] `Data_Effects/type=175`
+- [ ] `Data_Effects/type=176`
+- [ ] `Data_Effects/type=177`
+- [ ] `Data_Effects/type=178`
+- [ ] `Data_Effects/type=179`
+- [ ] `Data_Effects/type=180`
+- [ ] `Data_Effects/type=181`
+- [ ] `Data_Effects/type=182`
+- [ ] `Data_Effects/type=183`
+- [ ] `Data_Effects/type=184`
+- [ ] `Data_Effects/type=185`
+- [ ] `Data_Effects/type=186`
+- [ ] `Data_Effects/type=187`
+- [ ] `Data_Effects/type=188`
+- [ ] `Data_Effects/type=189`
+- [ ] `Data_Effects/type=190`
+- [ ] `Data_Effects/type=191`
+- [ ] `Data_Effects/type=192`
+- [ ] `Data_Effects/type=193`
+- [ ] `Data_Effects/type=194`
+- [ ] `Data_Effects/type=195`
+- [ ] `Data_Effects/type=196`
+- [ ] `Data_Effects/type=197`
+- [ ] `Data_Effects/type=198`
+- [ ] `Data_Effects/type=199`
+- [ ] `Data_Effects/type=200`
+- [ ] `Data_Effects/type=201`
+- [ ] `Data_Effects/type=202`
+- [ ] `Data_Effects/type=203`
+- [ ] `Data_Effects/type=204`
+- [ ] `Data_Effects/type=205`
+- [ ] `Data_Effects/type=206`
+- [ ] `Data_Effects/type=207`
+- [ ] `Data_Effects/type=208`
+- [ ] `Data_Effects/type=209`
+- [ ] `Data_Effects/type=210`
+- [ ] `Data_Effects/type=211`
+- [ ] `Data_Effects/type=212`
+- [ ] `Data_Effects/type=213`
+- [ ] `Data_Effects/type=214`
+- [ ] `Data_Effects/type=215`
+- [ ] `Data_Effects/type=216`
+- [ ] `Data_Effects/type=217`
+- [ ] `Data_Effects/type=218`
+- [ ] `Data_Effects/type=219`
+- [ ] `Data_Effects/type=220`
+- [ ] `Data_Effects/type=221`
+- [ ] `Data_Effects/type=222`
+- [ ] `Data_Effects/type=223`
+- [ ] `Data_Effects/type=224`
+- [ ] `Data_Effects/type=225`
+- [ ] `Data_Effects/type=226`
+- [ ] `Data_Effects/type=227`
+- [ ] `Data_Effects/type=228`
+- [ ] `Data_Effects/type=229`
+- [ ] `Data_Effects/type=230`
+- [ ] `Data_Effects/type=231`
+- [ ] `Data_Effects/type=232`
+- [ ] `Data_Effects/type=233`
+- [ ] `Data_Effects/type=234`
+- [ ] `Data_Effects/type=235`
+- [ ] `Data_Effects/type=236`
+- [ ] `Data_Effects/type=237`
+- [ ] `Data_Effects/type=238`
+- [ ] `Data_Effects/type=239`
+- [ ] `Data_Effects/type=240`
+- [ ] `Data_Effects/type=241`
+- [ ] `Data_Effects/type=242`
+- [ ] `Data_Effects/type=243`
+- [ ] `Data_Effects/type=244`
+- [ ] `Data_Effects/type=245`
+- [ ] `Data_Effects/type=246`
+- [ ] `Data_Effects/type=247`
+- [ ] `Data_Effects/type=248`
+- [ ] `Data_Effects/type=249`
+- [ ] `Data_Effects/type=250`
+- [ ] `Data_Effects/type=251`
+- [ ] `Data_Effects/type=252`
+- [ ] `Data_Effects/type=253`
+- [ ] `Data_Effects/type=254`
+- [ ] `Data_Effects/type=255`
+- [ ] `Data_Effects/type=256`
+- [ ] `Data_Effects/type=257`
+- [ ] `Data_Effects/type=258`
+- [ ] `Data_Effects/type=259`
+- [ ] `Data_Effects/type=260`
+- [ ] `Data_Effects/type=261`
+- [ ] `Data_Effects/type=262`
+- [ ] `Data_Effects/type=263`
+- [ ] `Data_Effects/type=264`
+- [ ] `Data_Effects/type=265`
+- [ ] `Data_Effects/type=266`
+- [ ] `Data_Effects/type=267`
+- [ ] `Data_Effects/type=268`
+- [ ] `Data_Effects/type=269`
+- [ ] `Data_Effects/type=270`
+- [ ] `Data_Effects/type=271`
+- [ ] `Data_Effects/type=272`
+- [ ] `Data_Effects/type=273`
+- [ ] `Data_Effects/type=274`
+- [ ] `Data_Effects/type=275`
+- [ ] `Data_Effects/type=276`
+- [ ] `Data_Effects/type=277`
+- [ ] `Data_Effects/type=278`
+- [ ] `Data_Effects/type=279`
+- [ ] `Data_Effects/type=280`
+- [ ] `Data_Effects/type=281`
+- [ ] `Data_Effects/type=282`
+- [ ] `Data_Effects/type=283`
+- [ ] `Data_Effects/type=284`
+- [ ] `Data_Effects/type=285`
+- [ ] `Data_Effects/type=286`
+- [ ] `Data_Effects/type=287`
+- [ ] `Data_Effects/type=288`
+- [ ] `Data_Effects/type=289`
+- [ ] `Data_Effects/type=290`
+- [ ] `Data_Effects/type=291`
+- [ ] `Data_Effects/type=292`
+- [ ] `Data_Effects/type=293`
+- [ ] `Data_Effects/type=294`
+- [ ] `Data_Effects/type=295`
+- [ ] `Data_Effects/type=296`
+- [ ] `Data_Effects/type=297`
+- [ ] `Data_Effects/type=298`
+- [ ] `Data_Effects/type=299`
+- [ ] `Data_Effects/type=300`
+- [ ] `Data_Effects/type=301`
+- [ ] `Data_Effects/type=302`
+- [ ] `Data_Effects/type=303`
+- [ ] `Data_Effects/type=304`
+- [ ] `Data_Effects/type=305`
+- [ ] `Data_Effects/type=306`
+- [ ] `Data_Effects/type=307`
+- [ ] `Data_Effects/type=308`
+- [ ] `Data_Effects/type=309`
+- [ ] `Data_Effects/type=310`
+- [ ] `Data_Effects/type=311`
+- [ ] `Data_Effects/type=312`
+- [ ] `Data_Effects/type=313`
+- [ ] `Data_Effects/type=314`
+- [ ] `Data_Effects/type=315`
+- [ ] `Data_Effects/type=316`
+- [ ] `Data_Effects/type=317`
+- [ ] `Data_Effects/type=318`
+- [ ] `Data_Effects/type=319`
+- [ ] `Data_Effects/type=320`
+- [ ] `Data_Effects/type=321`
+- [ ] `Data_Effects/type=322`
+- [ ] `Data_Effects/type=323`
+- [ ] `Data_Effects/type=324`
+- [ ] `Data_Effects/type=325`
+- [ ] `Data_Effects/type=326`
+- [ ] `Data_Effects/type=327`
+- [ ] `Data_Effects/type=328`
+- [ ] `Data_Effects/type=329`
+- [ ] `Data_Effects/type=330`
+- [ ] `Data_Effects/type=331`
+- [ ] `Data_Effects/type=332`
+- [ ] `Data_Effects/type=333`
+- [ ] `Data_Effects/type=334`
+- [ ] `Data_Effects/type=335`
+- [ ] `Data_Effects/type=336`
+- [ ] `Data_Effects/type=337`
+- [ ] `Data_Effects/type=338`
+- [ ] `Data_Effects/type=339`
+- [ ] `Data_Effects/type=340`
+- [ ] `Data_Effects/type=341`
+- [ ] `Data_Effects/type=342`
+- [ ] `Data_Effects/type=343`
+- [ ] `Data_Effects/type=344`
+- [ ] `Data_Effects/type=345`
+- [ ] `Data_Effects/type=346`
+- [ ] `Data_Effects/type=347`
+- [ ] `Data_Effects/type=348`
+- [ ] `Data_Effects/type=349`
+- [ ] `Data_Effects/type=350`
+- [ ] `Data_Effects/type=351`
+- [ ] `Data_Effects/type=352`
+- [ ] `Data_Effects/type=353`
+- [ ] `Data_Effects/type=354`
+- [ ] `Data_Effects/type=355`
+- [ ] `Data_Effects/type=356`
+- [ ] `Data_Effects/type=357`
+- [ ] `Data_Effects/type=358`
+- [ ] `Data_Effects/type=359`
+- [ ] `Data_Effects/type=360`
+- [ ] `Data_Effects/type=361`
+- [ ] `Data_Effects/type=362`
+- [ ] `Data_Effects/type=363`
+- [ ] `Data_Effects/type=364`
+- [ ] `Data_Effects/type=365`
+- [ ] `Data_Effects/type=366`
+- [ ] `Data_Effects/type=367`
+- [ ] `Data_Effects/type=368`
+- [ ] `Data_Effects/type=369`
+- [ ] `Data_Effects/type=370`
+- [ ] `Data_Effects/type=371`
+- [ ] `Data_Effects/type=372`
+- [ ] `Data_Effects/type=373`
+- [ ] `Data_Effects/type=374`
+- [ ] `Data_Effects/type=375`
+- [ ] `Data_Effects/type=376`
+- [ ] `Data_Effects/type=377`
+- [ ] `Data_Effects/type=378`
+- [ ] `Data_Effects/type=379`
+- [ ] `Data_Effects/type=380`
+- [ ] `Data_Effects/type=381`
+- [ ] `Data_Effects/type=382`
+- [ ] `Data_Effects/type=383`
+- [ ] `Data_Effects/type=384`
+- [ ] `Data_Effects/type=385`
+- [ ] `Data_Effects/type=386`
+- [ ] `Data_Effects/type=387`
+- [ ] `Data_Effects/type=388`
+- [ ] `Data_Effects/type=389`
+- [ ] `Data_Effects/type=390`
+- [ ] `Data_Effects/type=391`
+- [ ] `Data_Effects/type=392`
+- [ ] `Data_Effects/type=393`
+- [ ] `Data_Effects/type=394`
+- [ ] `Data_Effects/type=395`
+- [ ] `Data_Effects/type=396`
+- [ ] `Data_Effects/type=397`
+- [ ] `Data_Effects/type=398`
+- [ ] `Data_Effects/type=399`
+- [ ] `Data_Effects/type=400`
+- [ ] `Data_Effects/type=401`
+- [ ] `Data_Effects/type=402`
+- [ ] `Data_Effects/type=403`
+- [ ] `Data_Effects/type=404`
+- [ ] `Data_Effects/type=405`
+- [ ] `Data_Effects/type=406`
+- [ ] `Data_Effects/type=407`
+- [ ] `Data_Effects/type=408`
+- [ ] `Data_Effects/type=409`
+- [ ] `Data_Effects/type=410`
+- [ ] `Data_Effects/type=411`
+- [ ] `Data_Effects/type=412`
+- [ ] `Data_Effects/type=413`
+- [ ] `Data_Effects/type=414`
+- [ ] `Data_Effects/type=415`
+- [ ] `Data_Effects/type=416`
+- [ ] `Data_Effects/type=417`
+- [ ] `Data_Effects/type=418`
+- [ ] `Data_Effects/type=419`
+- [ ] `Data_Effects/type=420`
+- [ ] `Data_Effects/type=421`
+- [ ] `Data_Effects/type=422`
+- [ ] `Data_Effects/type=423`
+- [ ] `Data_Effects/type=424`
+- [ ] `Data_Effects/type=425`
+- [ ] `Data_Effects/type=426`
+- [ ] `Data_Effects/type=427`
+- [ ] `Data_Effects/type=428`
+- [ ] `Data_Effects/type=429`
+- [ ] `Data_Effects/type=430`
+- [ ] `Data_Effects/type=431`
+- [ ] `Data_Effects/type=432`
+- [ ] `Data_Effects/type=433`
+- [ ] `Data_Effects/type=434`
+- [ ] `Data_Effects/type=435`
+- [ ] `Data_Effects/type=436`
+- [ ] `Data_Effects/type=437`
+- [ ] `Data_Effects/type=438`
+- [ ] `Data_Effects/type=439`
+- [ ] `Data_Effects/type=440`
+- [ ] `Data_Effects/type=441`
+- [ ] `Data_Effects/type=442`
+- [ ] `Data_Effects/type=443`
+- [ ] `Data_Effects/type=444`
+- [ ] `Data_Effects/type=445`
+- [ ] `Data_Effects/type=446`
+- [ ] `Data_Effects/type=447`
+- [ ] `Data_Effects/type=448`
+- [ ] `Data_Effects/type=449`
+- [ ] `Data_Effects/type=450`
+- [ ] `Data_Effects/type=451`
+- [ ] `Data_Effects/type=452`
+- [ ] `Data_Effects/type=453`
+- [ ] `Data_Effects/type=454`
+- [ ] `Data_Effects/type=455`
+- [ ] `Data_Effects/type=456`
+- [ ] `Data_Effects/type=457`
+- [ ] `Data_Effects/type=458`
+- [ ] `Data_Effects/type=459`
+- [ ] `Data_Effects/type=460`
+- [ ] `Data_Effects/type=461`
+- [ ] `Data_Effects/type=462`
+- [ ] `Data_Effects/type=463`
+- [ ] `Data_Effects/type=464`
+- [ ] `Data_Effects/type=465`
+- [ ] `Data_Effects/type=466`
+- [ ] `Data_Effects/type=467`
+- [ ] `Data_Effects/type=468`
+- [ ] `Data_Effects/type=469`
+- [ ] `Data_Effects/type=470`
+- [ ] `Data_Effects/type=471`
+- [ ] `Data_Effects/type=472`
+- [ ] `Data_Effects/type=473`
+- [ ] `Data_Effects/type=474`
+- [ ] `Data_Effects/type=475`
+- [ ] `Data_Effects/type=476`
+- [ ] `Data_Effects/type=477`
+- [ ] `Data_Effects/type=478`
+- [ ] `Data_Effects/type=479`
+- [ ] `Data_Effects/type=480`
+- [ ] `Data_Effects/type=481`
+- [ ] `Data_Effects/type=482`
+- [ ] `Data_Effects/type=483`
+- [ ] `Data_Effects/type=484`
+- [ ] `Data_Effects/type=485`
+- [ ] `Data_Effects/type=486`
+- [ ] `Data_Effects/type=487`
+- [ ] `Data_Effects/type=488`
+- [ ] `Data_Effects/type=489`
+- [ ] `Data_Effects/type=490`
+- [ ] `Data_Effects/type=491`
+- [ ] `Data_Effects/type=492`
+- [ ] `Data_Effects/type=493`
+- [ ] `Data_Effects/type=494`
+- [ ] `Data_Effects/type=495`
+- [ ] `Data_Effects/type=496`
+- [ ] `Data_Effects/type=497`
+- [ ] `Data_Effects/type=498`
+- [ ] `Data_Effects/type=499`
+- [ ] `Data_Effects/type=500`
+- [ ] `Data_Effects/type=501`
+- [ ] `Data_Effects/type=502`
+- [ ] `Data_Effects/type=503`
+- [ ] `Data_Effects/type=504`
+- [ ] `Data_Effects/type=505`
+- [ ] `Data_Effects/type=506`
+- [ ] `Data_Effects/type=507`
+- [ ] `Data_Effects/type=508`
+- [ ] `Data_Effects/type=509`
+- [ ] `Data_Effects/type=510`
+- [ ] `Data_Effects/type=511`
+- [ ] `Data_Effects/type=512`
+- [ ] `Data_Effects/type=513`
+- [ ] `Data_Effects/type=514`
+- [ ] `Data_Effects/type=515`
+- [ ] `Data_Effects/type=516`
+- [ ] `Data_Effects/type=517`
+- [ ] `Data_Effects/type=518`
+- [ ] `Data_Effects/type=519`
+- [ ] `Data_Effects/type=520`
+- [ ] `Data_Effects/type=521`
+- [ ] `Data_Effects/type=522`
+- [ ] `Data_Effects/type=523`
+- [ ] `Data_Effects/type=524`
+- [ ] `Data_Effects/type=525`
+- [ ] `Data_Effects/type=526`
+- [ ] `Data_Effects/type=527`
+- [ ] `Data_Effects/type=528`
+- [ ] `Data_Effects/type=529`
+- [ ] `Data_Effects/type=530`
+- [ ] `Data_Effects/type=531`
+- [ ] `Data_Effects/type=532`
+- [ ] `Data_Effects/type=533`
+- [ ] `Data_Effects/type=534`
+- [ ] `Data_Effects/type=535`
+- [ ] `Data_Effects/type=536`
+- [ ] `Data_Effects/type=537`
+- [ ] `Data_Effects/type=538`
+- [ ] `Data_Effects/type=539`
+- [ ] `Data_Effects/type=540`
+- [ ] `Data_Effects/type=541`
+- [ ] `Data_Effects/type=542`
+- [ ] `Data_Effects/type=543`
+- [ ] `Data_Effects/type=544`
+- [ ] `Data_Effects/type=545`
+- [ ] `Data_Effects/type=547`
+- [ ] `Data_Effects/type=548`
+- [ ] `Data_Effects/type=549`
+- [ ] `Data_Effects/type=550`
+- [ ] `Data_Effects/type=551`
+- [ ] `Data_Effects/type=552`
+- [ ] `Data_Effects/type=553`
+- [ ] `Data_Effects/type=554`
+- [ ] `Data_Effects/type=555`
+- [ ] `Data_Effects/type=556`
+- [ ] `Data_Effects/type=557`
+- [ ] `Data_Effects/type=558`
+- [ ] `Data_Effects/type=559`
+- [ ] `Data_Effects/type=560`
+- [ ] `Data_Effects/type=561`
+- [ ] `Data_Effects/type=562`
+- [ ] `Data_Effects/type=563`
+- [ ] `Data_Effects/type=564`
+- [ ] `Data_Effects/type=565`
+- [ ] `Data_Effects/type=566`
+- [ ] `Data_Effects/type=567`
+- [ ] `Data_Effects/type=568`
+- [ ] `Data_Effects/type=569`
+- [ ] `Data_Effects/type=570`
+- [ ] `Data_Effects/type=571`
+- [ ] `Data_Effects/type=572`
+- [ ] `Data_Effects/type=573`
+- [ ] `Data_Effects/type=574`
+- [ ] `Data_Effects/type=575`
+- [ ] `Data_Effects/type=576`
+- [ ] `Data_Effects/type=577`
+- [ ] `Data_Effects/type=546`
+- [ ] `Data_Effects/type=578`
+- [ ] `Data_Effects/type=579`
+- [ ] `Data_Effects/type=580`
+- [ ] `Data_Effects/type=581`
+- [ ] `Data_Effects/type=582`
+- [ ] `Data_Effects/type=583`
+- [ ] `Data_Effects/type=584`
+- [ ] `Data_Effects/type=585`
+- [ ] `Data_Effects/type=586`
+- [ ] `Data_Effects/type=587`
+- [ ] `Data_Effects/type=588`
+- [ ] `Data_Effects/type=589`
+- [ ] `Data_Effects/type=590`
+- [ ] `Data_Effects/type=591`
+- [ ] `Data_Effects/type=592`
+- [ ] `Data_Effects/type=593`
+- [ ] `Data_Effects/type=594`
+- [ ] `Data_Effects/type=595`
+- [ ] `Data_Effects/type=596`
+- [ ] `Data_Effects/type=597`
+- [ ] `Data_Effects/type=598`
+- [ ] `Data_Effects/type=599`
+- [ ] `Data_Effects/type=600`
+- [ ] `Data_Effects/type=601`
+- [ ] `Data_Effects/type=602`
+- [ ] `Data_Effects/type=603`
+- [ ] `Data_Effects/type=604`
+- [ ] `Data_Effects/type=605`
+- [ ] `Data_Effects/type=606`
+- [ ] `Data_Effects/type=607`
+- [ ] `Data_Effects/type=608`
+- [ ] `Data_Effects/type=609`
+- [ ] `Data_Effects/type=610`
+- [ ] `Data_Effects/type=611`
+- [ ] `Data_Effects/type=612`
+- [ ] `Data_Effects/type=613`
+- [ ] `Data_Effects/type=614`
+- [ ] `Data_Effects/type=615`
+- [ ] `Data_Effects/type=616`
+- [ ] `Data_Effects/type=617`
+- [ ] `Data_Effects/type=618`
+- [ ] `Data_Effects/type=619`
+- [ ] `Data_Effects/type=620`
+- [ ] `Data_Effects/type=621`
+- [ ] `Data_Effects/type=622`
+- [ ] `Data_Effects/type=623`
+- [ ] `Data_Effects/type=624`
+- [ ] `Data_Effects/type=625`
+- [ ] `Data_Effects/type=626`
+- [ ] `Data_Effects/type=627`
+- [ ] `Data_Effects/type=628`
+- [ ] `Data_Effects/type=629`
+- [ ] `Data_Effects/type=630`
+- [ ] `Data_Effects/type=631`
+- [ ] `Data_Effects/type=632`
+- [ ] `Data_Effects/type=633`
+- [ ] `Data_Effects/type=634`
+- [ ] `Data_Effects/type=635`
+- [ ] `Data_Effects/type=636`
+- [ ] `Data_Effects/type=637`
+- [ ] `UnitAlchemy/building=0/slot=1`
+- [ ] `UnitAlchemy/building=0/slot=2`
+- [ ] `UnitAlchemy/building=0/slot=3`
+- [ ] `UnitAlchemy/building=0/slot=4`
+- [ ] `UnitAlchemy/building=1/slot=1`
+- [ ] `UnitAlchemy/building=2/slot=1`
+- [ ] `UnitAlchemy/building=2/slot=2`
+- [ ] `UnitAlchemy/building=2/slot=3`
+- [ ] `UnitAlchemy/building=2/slot=4`
+- [ ] `UnitAlchemy/building=11/slot=1`
+- [ ] `UnitAlchemy/building=11/slot=2`
+- [ ] `UnitAlchemy/building=11/slot=3`
+- [ ] `UnitAlchemy/building=11/slot=4`
+- [ ] `UnitAlchemy/building=41/slot=1`
+- [ ] `UnitAlchemy/building=42/slot=1`
+- [ ] `UnitAlchemy/building=42/slot=2`
+- [ ] `UnitAlchemy/building=42/slot=3`
+- [ ] `UnitAlchemy/building=44/slot=1`
+- [ ] `UnitAlchemy/building=44/slot=2`
+- [ ] `UnitAlchemy/building=44/slot=3`
+- [ ] `UnitAlchemy/building=51/slot=1`
+- [ ] `UnitAlchemy/building=51/slot=2`
+- [ ] `UnitAlchemy/building=51/slot=3`
+- [ ] `UnitAlchemy/building=27/slot=1`
+- [ ] `UnitAlchemy/building=27/slot=2`
+- [ ] `UnitAlchemy/building=27/slot=3`
+- [ ] `UnitAlchemy/building=27/slot=4`
+- [ ] `UnitAlchemy/building=28/slot=1`
+- [ ] `UnitAlchemy/building=34/slot=1`
+- [ ] `UnitAlchemy/building=34/slot=2`
+- [ ] `UnitAlchemy/building=34/slot=3`
+- [ ] `UnitAlchemy/building=34/slot=4`
+- [ ] `UnitAlchemy/building=36/slot=1`
+- [ ] `UnitAlchemy/building=36/slot=2`
+- [ ] `UnitAlchemy/building=36/slot=3`
+- [ ] `UnitAlchemy/building=36/slot=4`
+- [ ] `UnitAlchemy/building=55/slot=1`
+- [ ] `UnitAlchemy/building=55/slot=2`
+- [ ] `UnitAlchemy/building=55/slot=3`
+- [ ] `UnitAlchemy/building=55/slot=4`
+- [ ] `UnitAlchemy/building=57/slot=1`
+- [ ] `UnitAlchemy/building=57/slot=2`
+- [ ] `UnitAlchemy/building=57/slot=3`
+- [ ] `UnitAlchemy/building=57/slot=4`
+- [ ] `UnitAlchemy/building=61/slot=1`
+- [ ] `UnitAlchemy/building=61/slot=2`
+- [ ] `UnitAlchemy/building=61/slot=3`
+- [ ] `UnitAlchemy/building=61/slot=4`
+- [ ] `UnitAlchemy/building=65/slot=1`
+- [ ] `UnitAlchemy/building=68/slot=1`
+- [ ] `UnitAlchemy/building=84/slot=1`
+- [ ] `UnitAlchemy/building=84/slot=2`
+- [ ] `UnitAlchemy/building=86/slot=1`
+- [ ] `UnitAlchemy/building=86/slot=2`
+- [ ] `UnitAlchemy/building=85/slot=1`
+- [ ] `UnitAlchemy/building=85/slot=2`
+- [ ] `UnitAlchemy/building=87/slot=1`
+- [ ] `UnitAlchemy/building=87/slot=2`
+- [ ] `UnitAlchemy/building=5/slot=1`
+- [ ] `UnitAlchemy/building=5/slot=2`
+- [ ] `UnitAlchemy/building=5/slot=3`
+- [ ] `UnitAlchemy/building=5/slot=4`
+- [ ] `UnitAlchemy/building=5/slot=5`
+- [ ] `UnitAlchemy/building=5/slot=6`
+- [ ] `UnitAlchemy/building=6/slot=1`
+- [ ] `UnitAlchemy/building=7/slot=1`
+- [ ] `UnitAlchemy/building=10/slot=1`
+- [ ] `UnitAlchemy/building=43/slot=1`
+- [ ] `UnitAlchemy/building=43/slot=2`
+- [ ] `UnitAlchemy/building=43/slot=3`
+- [ ] `UnitAlchemy/building=45/slot=1`
+- [ ] `UnitAlchemy/building=45/slot=2`
+- [ ] `UnitAlchemy/building=45/slot=3`
+- [ ] `UnitAlchemy/building=45/slot=4`
+- [ ] `UnitAlchemy/building=45/slot=5`
+- [ ] `UnitAlchemy/building=46/slot=1`
+- [ ] `UnitAlchemy/building=47/slot=1`
+- [ ] `UnitAlchemy/building=49/slot=1`
+- [ ] `UnitAlchemy/building=29/slot=1`
+- [ ] `UnitAlchemy/building=29/slot=2`
+- [ ] `UnitAlchemy/building=29/slot=3`
+- [ ] `UnitAlchemy/building=29/slot=4`
+- [ ] `UnitAlchemy/building=29/slot=5`
+- [ ] `UnitAlchemy/building=32/slot=1`
+- [ ] `UnitAlchemy/building=35/slot=1`
+- [ ] `UnitAlchemy/building=58/slot=1`
+- [ ] `UnitAlchemy/building=58/slot=2`
+- [ ] `UnitAlchemy/building=58/slot=3`
+- [ ] `UnitAlchemy/building=58/slot=4`
+- [ ] `UnitAlchemy/building=58/slot=5`
+- [ ] `UnitAlchemy/building=59/slot=1`
+- [ ] `UnitAlchemy/building=60/slot=1`
+- [ ] `ZenMaster/keep=5/unit=105`
+- [ ] `ZenMaster/keep=5/unit=91`
+- [ ] `ZenMaster/keep=5/unit=85`
+- [ ] `ZenMaster/keep=5/unit=88`
+- [ ] `ZenMaster/keep=5/unit=110`
+- [ ] `ZenMaster/keep=5/unit=141`
+- [ ] `ZenMaster/keep=45/unit=114`
+- [ ] `ZenMaster/keep=45/unit=102`
+- [ ] `ZenMaster/keep=45/unit=90`
+- [ ] `ZenMaster/keep=45/unit=109`
+- [ ] `ZenMaster/keep=45/unit=143`
+- [ ] `ZenMaster/keep=29/unit=107`
+- [ ] `ZenMaster/keep=29/unit=86`
+- [ ] `ZenMaster/keep=29/unit=112`
+- [ ] `ZenMaster/keep=29/unit=113`
+- [ ] `ZenMaster/keep=29/unit=140`
+- [ ] `ZenMaster/keep=58/unit=89`
+- [ ] `ZenMaster/keep=58/unit=103`
+- [ ] `ZenMaster/keep=58/unit=111`
+- [ ] `ZenMaster/keep=58/unit=87`
+- [ ] `ZenMaster/keep=58/unit=142`
+
+<!-- END WORKBOOK INVENTORY -->

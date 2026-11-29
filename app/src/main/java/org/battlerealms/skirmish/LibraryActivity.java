@@ -31,7 +31,7 @@ public final class LibraryActivity extends Activity {
     private Spinner maps, clan, enemy, profile;
     private Button play;
     private SeekBar scale;
-    private CheckBox left, twist;
+    private CheckBox left, twist, invertPan;
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
@@ -104,6 +104,10 @@ public final class LibraryActivity extends Activity {
         twist.setText("Two-finger twist rotates the camera");
         twist.setChecked(prefs.getBoolean("twist", false)); twist.setMinimumHeight(dp(48));
         layout.addView(twist);
+        invertPan = new CheckBox(this);
+        invertPan.setText("Invert Pan (push camera)");
+        invertPan.setChecked(prefs.getBoolean("invertPan", false)); invertPan.setMinimumHeight(dp(48));
+        layout.addView(invertPan);
 
         play = new Button(this);
         play.setText("Start skirmish"); play.setEnabled(false);
@@ -143,7 +147,7 @@ public final class LibraryActivity extends Activity {
     void start(boolean autoplay) {
         getSharedPreferences("settings", MODE_PRIVATE).edit()
             .putInt("hudScale", 80 + scale.getProgress()).putBoolean("leftHanded", left.isChecked())
-            .putBoolean("twist", twist.isChecked()).apply();
+            .putBoolean("twist", twist.isChecked()).putBoolean("invertPan", invertPan.isChecked()).apply();
         Intent launch = new Intent(this, MapActivity.class);
         launch.putExtra("tree", rootName);
         launch.putExtra("map", maps.getSelectedItem().toString());

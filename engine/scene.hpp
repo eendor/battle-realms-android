@@ -67,10 +67,11 @@ struct Track {
     std::vector<Vec3> translations;
     std::vector<Quat> rotations;
 };
-struct Clip { float duration{}; std::vector<Track> tracks; };
+struct Clip { float duration{}; std::vector<Track> tracks; std::string name; };
 struct Span { uint32_t first, count; };
 struct Weight { uint32_t bone; float weight; };
-enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, MntIdle, MntWalk, MntRun, MntMelee, MntMissile, Special, Count };
+enum class Anim : uint8_t { Idle, Walk, Run, Melee, Missile, Death, Harvest, Build, MntIdle, MntWalk, MntRun, MntMelee, MntMissile, Special, BldgConstruct, BldgDestroy, BldgRuins, RiceWalk, RiceIdle, WaterWalk, WaterIdle, WaterGather, WaterWell, WaterPour, WaterThrow, Count };
+constexpr uint32_t animBit(Anim a) { return 1u<<unsigned(a); }
 struct Rig {
     std::vector<Vec3> local, bind;
     std::vector<Vec3> world;        // LSK bind-pose bone positions (model space)
@@ -83,7 +84,9 @@ struct Rig {
     std::array<Clip,size_t(Anim::Count)> extra;  // Run and later, indexed by Anim
     // World units per second, from the root bone's forward travel over one cycle.
     float walkSpeed{}, runSpeed{};
+    bool rigidBuilding{};
     const Clip& clip(Anim a) const;
+    bool hasClip(Anim a) const { return a==Anim::Idle ? !idle.tracks.empty() : a==Anim::Walk ? !walk.tracks.empty() : !extra[size_t(a)].tracks.empty(); }
 };
 struct BonePalette {
     std::vector<Quat> rotations;
@@ -102,14 +105,31 @@ struct Model {
     bool isHighLod{};
     // Multi-piece assemblies (Wolf buildings) draw index ranges with their own texture sheets.
     // need/forbid: Model::Carry bits that must be set / clear in DrawModel::show for the part to draw.
-    struct Part { uint32_t first, count; Image texture; uint8_t need{}, forbid{}; Image damagedTexture{}; };
-    enum Carry : uint8_t { CarryWater=1, CarryRice=2 };
+    struct Part {
+        uint32_t first, count; Image texture; uint8_t need{}, forbid{}; Image damagedTexture{};
+        uint32_t animations{~0u};
+        float reveal{};
+        bool visible(Anim a,float phase) const { return (animations&animBit(a)) && (a!=Anim::BldgConstruct || phase>=reveal); }
+    };
+    enum Carry : uint8_t { CarryWater=1, CarryRice=2, WorkTool=4 };
+    static uint8_t workProps(Anim a,int rice,int water) {
+        if (a==Anim::Build) return WorkTool;
+        if (a==Anim::Harvest) return 0; // sickle hand remains free; the pack is for transport
+        if (a==Anim::WaterGather || a==Anim::WaterWell || a==Anim::WaterPour || a==Anim::WaterThrow || a==Anim::WaterWalk || a==Anim::WaterIdle) return CarryWater;
+        if (a==Anim::RiceWalk || a==Anim::RiceIdle) return CarryRice;
+        return uint8_t((rice>0 ? CarryRice : 0) | (water>0 ? CarryWater : 0));
+    }
     std::vector<Part> parts;
     float height{};
     Vec2 lo{}, hi{};  // horizontal mesh bounds
+    // Scaffolding and debris can legitimately extend beyond the intact
+    // collision mesh. Keep the visual footprint separate from navigation.
+    float constructionRadius{}, ruinsRadius{};
     void pose(float seconds,Anim anim,BonePalette& palette) const;
     void pose(float seconds,bool walking,BonePalette& palette) const { pose(seconds,walking?Anim::Walk:Anim::Idle,palette); }
     void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;
+    void sample(float seconds,Anim anim,std::vector<Vertex>& posed) const;
+    bool hasClip(Anim a) const { return rig && rig->hasClip(a); }
 };
 Model loadModel(Archive& archive, const std::string& id, const std::string& label, bool building,
                 std::vector<std::string>& warnings);
@@ -122,6 +142,7 @@ public:
     std::optional<std::string> find(const std::string& basename) const;
     Image loadMask(const std::string& maskName) const;
 private:
+    void attachBuilding(Model& m,View lmd,const std::string& descriptor,const std::string& skeleton,std::vector<std::string>& warnings);
     void attach(Model& m,View lmd,const std::string& descriptor,uint32_t lodBit,std::vector<std::string>& warnings);
     std::optional<Model> assemble(const std::vector<std::string>& names,const std::string& label,std::vector<std::string>& warnings);
     Archive& archive_;

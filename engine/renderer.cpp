@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "visual_fx.hpp"
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -52,8 +53,8 @@ void main() {
     vec3 v=world-camera;
     float along=dot(v.xy,basis.zw);
     gl_Position=vec4(dot(v.xy,basis.xy)*scale.x,
-                     (v.z*0.76837491-along*0.64)*scale.y,
-                     -(along*0.76837491+v.z*0.64)/4096.0,1.0);
+                     (v.z*0.76837491+along*0.64)*scale.y,
+                     -(-along*0.76837491+v.z*0.64)/4096.0,1.0);
     normal=vec3(rotate2(n0.xy),n0.z);
     texCoord=vec3(uv,layer);
     worldPos=world;
@@ -107,6 +108,10 @@ void main() {
         color=vec4(c*shade,alpha); return;
     }
     if (mode==3) { color=vec4(tint.rgb*shade,tint.a); return; }
+    if (mode==5) {
+        vec4 decal=texture(body,texCoord.xy);
+        color=vec4(decal.rgb*shade,decal.a*tint.a); return;
+    }
     vec4 base=mode==0 ? texture(terrain,texCoord) : texture(body,texCoord.xy);
     if (mode!=0 && base.a<0.3) discard;
     vec3 nn=normalize(normal);
@@ -259,9 +264,9 @@ void Batch::drawRange(uint32_t first,uint32_t n) const {
     glBindVertexArray(vao);
     glDrawElements(GL_TRIANGLES,GLsizei(n),indexType,reinterpret_cast<const void*>(uintptr_t(first)*sizeof(uint16_t)));
 }
-void Batch::uploadSkin(const Model& model) {
+void Batch::uploadSkin(const Model& model,const std::vector<uint32_t>& bones) {
     const auto& rig=model.rig.value();
-    if (rig.parents.size()>64 ||
+    if (bones.empty() || bones.size()>Renderer::maxBones ||
         std::any_of(rig.spans.begin(),rig.spans.end(),[](Span s){ return s.count>4; })) return;
     struct Attributes { std::array<uint16_t,4> joints{}; std::array<float,4> weights{}; };
     std::vector<Attributes> attributes(model.vertices.size());
@@ -269,7 +274,7 @@ void Batch::uploadSkin(const Model& model) {
         auto span=rig.spans.at(model.positionIndex[i]);
         for (size_t j=0;j<span.count;++j) {
             auto w=rig.weights[span.first+j];
-            attributes[i].joints[j]=uint16_t(w.bone);
+            attributes[i].joints[j]=uint16_t(std::lower_bound(bones.begin(),bones.end(),w.bone)-bones.begin());
             attributes[i].weights[j]=w.weight;
         }
     }
@@ -285,42 +290,6 @@ void Batch::uploadSkin(const Model& model) {
 void Batch::clear() {
     glDeleteVertexArrays(1,&vao); glDeleteBuffers(1,&vbo); glDeleteBuffers(1,&ebo);
     glDeleteBuffers(1,&skin);
-}
-
-Vec2 Camera::toScreen(Vec3 p) const {
-    Vec3 v=p-focus;
-    Vec2 R=right(), F=forward();
-    float r=v.x*R.x+v.y*R.y, a=v.x*F.x+v.y*F.y;
-    return {.5f+.5f*r/(half*aspect),.5f-.5f*(v.z*cosPitch-a*sinPitch)/half};
-}
-Vec3 Camera::toGround(Vec2 s,const Map& map) const {
-    float r=(s.x-.5f)*2*half*aspect, u=(.5f-s.y)*2*half;
-    float vz=0;
-    Vec3 p=focus;
-    Vec2 R=right(), F=forward();
-    for (int i=0;i<5;++i) {
-        float a=(vz*cosPitch-u)/sinPitch;
-        p={focus.x+r*R.x+a*F.x,focus.y+r*R.y+a*F.y,0};
-        p.z=map.floor(p.x,p.y);
-        vz=p.z-focus.z;
-    }
-    return p;
-}
-void Camera::pan(Vec2 from,Vec2 to,const Map& map) {
-    Vec2 R=right(), F=forward();
-    auto flat=[&](Vec2 s) {
-        float r=(s.x-.5f)*2*half*aspect, a=-(.5f-s.y)*2*half/sinPitch;
-        return Vec2{r*R.x+a*F.x,r*R.y+a*F.y};
-    };
-    Vec2 a=flat(from), b=flat(to);
-    focus.x+=a.x-b.x; focus.y+=a.y-b.y;
-    clamp(map);
-}
-void Camera::zoom(float factor) { half=std::clamp(half/std::max(.01f,factor),5.f,70.f); }
-void Camera::clamp(const Map& m) {
-    focus.x=std::clamp(focus.x,0.f,(m.width-1)*Map::tileSize);
-    focus.y=std::clamp(focus.y,0.f,(m.height-1)*Map::tileSize);
-    focus.z=m.floor(focus.x,focus.y);
 }
 
 Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models)
@@ -419,31 +388,42 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     for (const auto& [key,m] : models) {
         if (m.vertices.empty()) continue;
         Body b;
-        b.batch.upload(m.vertices,m.indices,false);
-        if (m.rig && m.rig->parents.size()<=maxBones) { b.batch.uploadSkin(m); b.skinned=b.batch.skin!=0; }
+        if (m.rig) {
+            for (auto weight : m.rig->weights) b.bones.push_back(weight.bone);
+            std::sort(b.bones.begin(),b.bones.end());
+            b.bones.erase(std::unique(b.bones.begin(),b.bones.end()),b.bones.end());
+            b.cpuSkin=b.bones.size()>maxBones || std::any_of(m.rig->spans.begin(),m.rig->spans.end(),[](Span s){ return s.count>4; });
+        }
+        b.batch.upload(m.vertices,m.indices,b.cpuSkin);
+        if (m.rig && !b.cpuSkin) { b.batch.uploadSkin(m,b.bones); b.skinned=b.batch.skin!=0; }
         b.texture=imageTexture(m.texture);
         if (validImage(m.damagedTexture)) b.dmgTexture=imageTexture(m.damagedTexture);
         if (validImage(m.mask)) b.mask=imageTexture(m.mask);
         if (validImage(m.damagedMask)) b.dmgMask=imageTexture(m.damagedMask);
         for (const auto& part : m.parts) {
             GLuint dt=validImage(part.damagedTexture) ? imageTexture(part.damagedTexture) : 0;
-            b.parts.push_back({Model::Part{part.first,part.count,{},part.need,part.forbid},imageTexture(part.texture),dt});
+            Model::Part draw{part.first,part.count,{},part.need,part.forbid};
+            draw.animations=part.animations; draw.reveal=part.reveal;
+            b.parts.push_back({std::move(draw),imageTexture(part.texture),dt});
         }
         bodies_.emplace(&m,std::move(b));
     }
     checkGl("models");
-    std::vector<Vertex> ring, solid;
+    GroundRingMesh ring{};
+    std::vector<Vertex> solid;
     for (int i=0;i<40;++i) {
-        for (int j : order) {
-            float angle=twoPi*float(i+(j&1))/40, radius=(j>>1) ? 1.f : .82f;
-            ring.push_back({{radius*std::cos(angle),radius*std::sin(angle),0},{0,0,1},{}});
-        }
         float a0=twoPi*float(i)/40, a1=twoPi*float(i+1)/40;
         solid.push_back({{0,0,0},{0,0,1},{}});
         solid.push_back({{std::cos(a0),std::sin(a0),0},{0,0,1},{}});
         solid.push_back({{std::cos(a1),std::sin(a1),0},{0,0,1},{}});
     }
-    ring_.upload(ring); solid_.upload(solid);
+    ring_.upload(ring,{},true); solid_.upload(solid);
+    // Irregular angular silhouette for procedural wood/stone chips and sparks.
+    const std::array<Vertex,6> shard{{
+        {{-1,0,0},{0,0,1},{}}, {{.15f,-.65f,0},{0,0,1},{}}, {{1,.12f,0},{0,0,1},{}},
+        {{-1,0,0},{0,0,1},{}}, {{1,.12f,0},{0,0,1},{}}, {{-.2f,.8f,0},{0,0,1},{}}
+    }};
+    shard_.upload(shard);
     checkGl("markers");
 }
 
@@ -456,7 +436,8 @@ Renderer::~Renderer() {
         if (b.dmgMask) glDeleteTextures(1,&b.dmgMask);
         for (auto& pt : b.parts) { glDeleteTextures(1,&pt.tex); if (pt.dmgTex) glDeleteTextures(1,&pt.dmgTex); }
     }
-    ring_.clear(); solid_.clear();
+    ring_.clear(); solid_.clear(); shard_.clear(); decalMesh_.clear();
+    if (bloodDecal_) glDeleteTextures(1,&bloodDecal_);
     glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_); glDeleteTextures(1,&whiteTex_);
     glDeleteProgram(shader_);
 }
@@ -494,7 +475,7 @@ void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size) const {
 }
 void Renderer::begin(const Camera& camera,float seconds) {
     cam_=camera; cam_.aspect=float(width_)/float(height_); seconds_=seconds;
-    queue_.clear(); discs_.clear();
+    queue_.clear(); discs_.clear(); decals_.clear();
     glClearColor(.05f,.07f,.07f,1); glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|(stencil_ ? GL_STENCIL_BUFFER_BIT : 0));
     glEnable(GL_DEPTH_TEST); glDisable(GL_BLEND); glUseProgram(shader_);
@@ -517,12 +498,40 @@ void Renderer::structure(DrawModel item,float progress,float integrity,float col
     progress=std::clamp(progress,0.f,1.f);
     collapse=std::clamp(collapse,0.f,1.f);
     item.damaged=integrity<=.5f && progress>=1.f;
-    item.scale.z*= (.35f+.65f*progress)*(1.f-.86f*collapse);
-    if (collapse>0) {
-        item.tint={.22f,.18f,.14f,std::max(item.tint.a,.65f*collapse)};
-        item.shadow=collapse<.9f;
-    } else if (progress<1 && item.tint.a==0) {
-        item.tint={.52f,.40f,.24f,.38f*(1-progress)};
+    if (item.anim==Anim::BldgDestroy || item.anim==Anim::BldgRuins) {
+        bool hasDestruction=item.model->hasClip(Anim::BldgDestroy);
+        if (item.anim==Anim::BldgRuins && !item.model->hasClip(Anim::BldgRuins) && hasDestruction) {
+            item.anim=Anim::BldgDestroy; collapse=1;
+        }
+        item.shadow=false;
+        item.tint={.22f,.18f,.14f,.45f};
+        item.damaged=true;
+        if (item.model->hasClip(item.anim)) {
+            item.phase=item.anim==Anim::BldgRuins ? 1.f : collapse;
+            item.time=item.model->rig->clip(item.anim).duration*item.phase;
+            model(item);
+        } else {
+            // Missing lifecycle geometry: leave a scorched footprint and
+            // irregular rubble, never a vertically compressed idle mesh.
+            float radius=.45f*std::max(item.model->hi.x-item.model->lo.x,item.model->hi.y-item.model->lo.y);
+            disc(item.pos,radius,{.20f,.15f,.12f,.75f},true);
+            for (int i=0;i<11;++i) {
+                float a=float(i)*2.399963f, r=radius*(.2f+.06f*float(i));
+                Vec3 p{item.pos.x+std::cos(a)*r,item.pos.y+std::sin(a)*r,item.pos.z};
+                p.z=map_.floor(p.x,p.y)+.1f;
+                disc(p,radius*(.10f+.025f*float(i%3)),{.35f,.28f,.22f,.83f},true);
+            }
+        }
+        return;
+    }
+    if (item.anim==Anim::BldgConstruct) {
+        if (item.model->hasClip(item.anim)) {
+            item.phase=progress;
+            item.time=item.model->rig->clip(item.anim).duration*progress;
+        } else {
+            item.anim=Anim::Idle;
+            item.tint={.52f,.40f,.24f,.38f*(1-progress)};
+        }
     }
     model(item);
 }
@@ -532,15 +541,72 @@ void Renderer::shockwave(Vec3 at,float radius,float phase) {
     disc(at,radius*(.15f+.85f*phase),{1.f,.48f,.12f,.85f*alpha},false);
     disc(at,radius*(.08f+.45f*phase),{1.f,.8f,.3f,.35f*alpha},true);
 }
+void Renderer::corpse(DrawModel item,float age,float remaining) {
+    item.anim=Anim::Death; item.time=age;
+    item.shadow=false;
+    item.tint={.36f,.31f,.27f,std::min(.7f,.15f+age*.025f)};
+    if (remaining<2.f) item.pos.z-=(2.f-remaining)*.3f;
+    model(item);
+}
+void Renderer::abilityAura(Vec3 at,float radius,Color color,float phase) {
+    phase=std::clamp(phase,0.f,1.f);
+    const float alpha=color.a*(1.f-phase);
+    disc(at,radius*(.5f+phase*.5f),{color.r,color.g,color.b,alpha},false);
+    at.z+=.25f+.65f*phase;
+    disc(at,radius*.6f*(1.f-phase),{color.r,color.g,color.b,alpha*.45f},true);
+}
+void Renderer::setBloodDecal(const Image& img) {
+    if (!validImage(img) || bloodDecal_) return;
+    bloodDecal_=imageTexture(img);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    std::array<Vertex,96> verts{};
+    decalMesh_.upload(verts,{},true);
+}
+void Renderer::bloodPool(Vec2 at,float radius,float angle,float opacity) {
+    if (opacity<=0) return;
+    if (bloodDecal_) { decals_.push_back({at,radius,angle,opacity}); return; }
+    // Procedural, irregular pool if the selected installation has no usable texture.
+    for (int i=0;i<7;++i) {
+        float a=angle+i*2.39996f, d=i==0 ? 0.f : radius*.42f;
+        Vec2 p{at.x+d*std::cos(a),at.y+d*std::sin(a)};
+        disc({p.x,p.y,map_.floor(p.x,p.y)+.025f},radius*(i==0 ? .58f : .23f),{.42f,.009f,.035f,opacity*.7f},true);
+    }
+}
+void Renderer::bloodSplatter(Vec3 at,Vec2 direction,float damage,float phase,uint32_t seed) {
+    float power=std::clamp(damage/30.f,.15f,2.f);
+    int count=std::clamp(int(5+damage*.23f),5,18);
+    float angle=std::atan2(direction.y,direction.x);
+    for (int i=0;i<count;++i) {
+        uint32_t h=seed*1664525u+1013904223u+uint32_t(i)*2654435761u;
+        float spread=(float(h&255)/255.f-.5f)*1.5f;
+        float speed=(.45f+float((h>>8)&255)/255.f)*(.65f+power);
+        float d=speed*phase, a=angle+spread;
+        Vec3 p{at.x+d*std::cos(a),at.y+d*std::sin(a),
+               at.z+(.45f+power*.25f)*4*phase*(1-phase)-.55f*phase};
+        p.z=std::max(p.z,map_.floor(p.x,p.y)+.08f);
+        float radius=(.07f+float((h>>16)&255)/255.f*.11f)*(.8f+power*.3f);
+        disc(p,radius,{.78f,.016f,.055f,.95f*(1-phase)},true);
+    }
+}
 void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
     const auto& body=bodies_.at(item.model);
     const Model& m=*item.model;
     if (body.skinned) {
         static_assert(sizeof(Quat)==4*sizeof(float) && sizeof(Vec3)==3*sizeof(float));
         m.pose(item.time,item.anim,palette_);
-        auto count=GLsizei(palette_.rotations.size());
-        glUniform4fv(rotationsLoc_,count,&palette_.rotations.front().w);
-        glUniform3fv(shiftsLoc_,count,&palette_.shifts.front().x);
+        compactPalette_.rotations.clear(); compactPalette_.shifts.clear();
+        for (auto bone : body.bones) {
+            compactPalette_.rotations.push_back(palette_.rotations[bone]);
+            compactPalette_.shifts.push_back(palette_.shifts[bone]);
+        }
+        auto count=GLsizei(body.bones.size());
+        glUniform4fv(rotationsLoc_,count,&compactPalette_.rotations.front().w);
+        glUniform3fv(shiftsLoc_,count,&compactPalette_.shifts.front().x);
+    } else if (body.cpuSkin) {
+        m.sample(item.time,item.anim,posed_);
+        glBindBuffer(GL_ARRAY_BUFFER,body.batch.vbo);
+        glBufferSubData(GL_ARRAY_BUFFER,0,GLsizeiptr(posed_.size()*sizeof(Vertex)),posed_.data());
     }
     if (!shadowPass) {
         glUniform4f(tintLoc_,item.tint.r,item.tint.g,item.tint.b,item.tint.a);
@@ -555,7 +621,7 @@ void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
         body.batch.draw();
     } else for (size_t pi=0;pi<body.parts.size();++pi) {
         const auto& pt=body.parts[pi];
-        if ((item.show&pt.part.need)!=pt.part.need || (item.show&pt.part.forbid)) continue;
+        if ((item.show&pt.part.need)!=pt.part.need || (item.show&pt.part.forbid) || !pt.part.visible(item.anim,item.phase)) continue;
         // Apply body's team mask to part 0 (main body mesh); attachments with separate texture sheets stay clean.
         glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,pi==0 ? activeMask : whiteTex_);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,(item.damaged && pt.dmgTex) ? pt.dmgTex : pt.tex);
@@ -563,8 +629,36 @@ void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
     }
 }
 void Renderer::disc(Vec3 at,float radius,Color c,bool filled) { discs_.push_back({at,radius,c,filled}); }
+void Renderer::fragment(Vec3 at,float radius,float aspect,float angle,Color color) {
+    discs_.push_back({at,radius,color,true,true,aspect,angle});
+}
 void Renderer::flush() {
     glActiveTexture(GL_TEXTURE1);
+    if (!decals_.empty() && bloodDecal_) {
+        glBindTexture(GL_TEXTURE_2D,bloodDecal_);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE); glUniform1f(fogOnLoc_,1);
+        pose({},0,5);
+        for (const auto& d : decals_) {
+            // Subdivide the decal so it follows slopes rather than floating above them.
+            std::array<Vertex,96> mesh{};
+            size_t n=0;
+            const int tri[]={0,1,2,2,1,3};
+            float c=std::cos(d.angle), s=std::sin(d.angle);
+            for (int y=0;y<4;++y) for (int x=0;x<4;++x) for (int v : tri) {
+                float u=float(x+(v&1))*.25f, w=float(y+(v>>1))*.25f;
+                float lx=(u*2-1)*d.radius, ly=(w*2-1)*d.radius;
+                Vec2 p{d.at.x+lx*c-ly*s,d.at.y+lx*s+ly*c};
+                mesh[n++]={{p.x,p.y,map_.floor(p.x,p.y)+.045f},{0,0,1},{u,w}};
+            }
+            glUniform4f(tintLoc_,1,1,1,d.opacity);
+            glBindBuffer(GL_ARRAY_BUFFER,decalMesh_.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER,0,sizeof(mesh),mesh.data());
+            decalMesh_.draw();
+        }
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        glUniform4f(tintLoc_,0,0,0,0);
+    }
     if (stencil_) {
         // Shadow pass: every caster flattened along the sun onto its ground plane,
         // darkening each pixel at most once.
@@ -581,17 +675,32 @@ void Renderer::flush() {
     glUniform4f(teamLoc_,0,0,0,0);
     if (!discs_.empty()) {
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
         glUniform1f(fogOnLoc_,1);
-        for (const auto& d : discs_) {
+        // Ground outlines are terrain meshes; filled discs stay at their
+        // original altitude for airborne particles and projectiles.
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-2.f,-2.f);
+        pose({},0,3);
+        for (const auto& d : discs_) if (!d.filled) {
+            const auto ring=groundRingMesh(map_,{d.at.x,d.at.y},d.radius);
             glUniform4f(tintLoc_,d.color.r,d.color.g,d.color.b,d.color.a);
-            pose({d.at.x,d.at.y,d.at.z+.06f},0,3,{d.radius,d.radius,d.radius});
-            (d.filled ? solid_ : ring_).draw();
+            glBindBuffer(GL_ARRAY_BUFFER,ring_.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER,0,sizeof(ring),ring.data());
+            ring_.draw();
         }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        for (const auto& d : discs_) if (d.filled) {
+            glUniform4f(tintLoc_,d.color.r,d.color.g,d.color.b,d.color.a);
+            pose({d.at.x,d.at.y,d.at.z+.06f},d.angle,3,{d.radius,d.radius*d.aspect,d.radius});
+            (d.shard ? shard_ : solid_).draw();
+        }
+        glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
     glUniform4f(tintLoc_,0,0,0,0);
     pose({},0,0);
-    queue_.clear(); discs_.clear();
+    queue_.clear(); discs_.clear(); decals_.clear();
 }
 void Renderer::water() {
     flush();

@@ -1,5 +1,5 @@
 #pragma once
-#include "scene.hpp"
+#include "camera.hpp"
 #include <GLES3/gl3.h>
 #include <map>
 
@@ -9,26 +9,13 @@ struct Batch {
     GLsizei count{};
     GLenum indexType{};
     void upload(std::span<const Vertex> vertices,std::span<const uint16_t> indices={},bool dynamic=false);
-    void uploadSkin(const Model& model);
+    void uploadSkin(const Model& model,const std::vector<uint32_t>& bones);
     void draw() const;
     void drawRange(uint32_t first,uint32_t count) const;
     void clear();
 };
 struct Patch { Vec2 minimum,maximum; Batch land, water; };
 
-// Fixed-pitch isometric camera with optional yaw. Screen coordinates are 0..1.
-struct Camera {
-    Vec3 focus{};
-    float half{14}, aspect{1}, yaw{.78539816f};
-    static constexpr float sinPitch=.64f, cosPitch=.76837491f;
-    Vec2 right() const { return {std::cos(yaw),-std::sin(yaw)}; }
-    Vec2 forward() const { return {std::sin(yaw),std::cos(yaw)}; }
-    Vec2 toScreen(Vec3 p) const;
-    Vec3 toGround(Vec2 screen,const Map& map) const;
-    void pan(Vec2 fromScreen,Vec2 toScreen,const Map& map);
-    void zoom(float factor);
-    void clamp(const Map& map);
-};
 struct Color { float r{1},g{1},b{1},a{1}; };
 struct DrawModel {
     const Model* model{};
@@ -42,6 +29,7 @@ struct DrawModel {
     bool shadow{true};     // casts a planar directional shadow
     uint8_t show{};        // Model::Carry bits: which carried attachments (bucket, rice pack) are out
     bool damaged{};        // true for buildings at <= 50% HP (swaps *_Damaged.tga & TeamTextureMaskDamaged)
+    float phase{1.f};      // normalized lifecycle progress for building part visibility
 };
 
 // Frame order: begin (terrain) -> model/disc calls are queued -> water() flushes
@@ -61,12 +49,18 @@ public:
     void model(const DrawModel& item);
     void structure(DrawModel item,float progress,float integrity,float collapse);
     void shockwave(Vec3 at,float radius,float phase);
+    void corpse(DrawModel item,float age,float remaining);
+    void abilityAura(Vec3 at,float radius,Color color,float phase);
+    void setBloodDecal(const Image& image);
+    void bloodPool(Vec2 at,float radius,float angle,float opacity);
+    void bloodSplatter(Vec3 at,Vec2 direction,float damage,float phase,uint32_t seed);
     void disc(Vec3 at,float radius,Color color,bool filled);
+    void fragment(Vec3 at,float radius,float aspect,float angle,Color color);
     void water();
     std::string driver() const;
     // Shadows need a stencil buffer; without one they are skipped rather than double-darkened.
     bool shadows() const { return stencil_; }
-    // The palette upload path falls back to bind pose for rigs beyond the GPU limits.
+    // Only weighted bones occupy the GPU palette; oversized rigs use CPU skinning.
     static constexpr size_t maxBones=64;
 private:
     const Map& map_;
@@ -79,11 +73,17 @@ private:
     GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{},teamLoc_{},timeLoc_{},shadowLoc_{};
     std::vector<Patch> patches_;
     struct PartTex { Model::Part part; GLuint tex{}, dmgTex{}; };
-    struct Body { Batch batch; GLuint texture{}, dmgTexture{}, mask{}, dmgMask{}; std::vector<PartTex> parts; bool skinned{}; };
+    struct Body { Batch batch; GLuint texture{}, dmgTexture{}, mask{}, dmgMask{}; std::vector<PartTex> parts; std::vector<uint32_t> bones; bool skinned{},cpuSkin{}; };
     std::map<const Model*,Body> bodies_;
     BonePalette palette_;
-    Batch ring_, solid_;
-    struct Disc { Vec3 at; float radius; Color color; bool filled; };
+    BonePalette compactPalette_;
+    std::vector<Vertex> posed_;
+    Batch ring_, solid_, shard_;
+    Batch decalMesh_;
+    GLuint bloodDecal_{};
+    struct Decal { Vec2 at; float radius,angle,opacity; };
+    std::vector<Decal> decals_;
+    struct Disc { Vec3 at; float radius; Color color; bool filled; bool shard{}; float aspect{1},angle{}; };
     std::vector<DrawModel> queue_;
     std::vector<Disc> discs_;
     bool visible(const Patch& p) const;

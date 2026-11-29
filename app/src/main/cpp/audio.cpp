@@ -6,8 +6,8 @@ constexpr int rate=44100;
 constexpr size_t cacheLimit=24u<<20;  // samples of decoded effects kept (about 48 MB)
 }
 
-Audio::Audio(const Rules& rules,const OpenAsset& open,std::vector<std::string>& warnings)
-    : bank_(rules), warnings_(warnings) {
+Audio::Audio(const Rules& rules,const OpenAsset& open)
+    : bank_(rules) {
     auto index=[&](const char* path) {
         Library lib;
         try {
@@ -16,16 +16,16 @@ Audio::Audio(const Rules& rules,const OpenAsset& open,std::vector<std::string>& 
                 auto c=canonical(m.path);
                 lib.names.emplace(c.substr(c.find_last_of('/')+1),m.path);
             }
-        } catch (const std::exception& e) { warnings_.push_back(std::string("audio_archive path=")+path+" reason="+e.what()); }
+        } catch (const std::exception& e) { warn(std::string("audio_archive path=")+path+" reason="+e.what()); }
         return lib;
     };
     sfx_=index("Sound/SFX.H2O"); speech_=index("Sound/SpeechFX.H2O"); music_=index("Sound/Music.H2O");
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) { warnings_.push_back(std::string("audio_init ")+SDL_GetError()); return; }
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) { warn(std::string("audio_init ")+SDL_GetError()); return; }
     SDL_AudioSpec want{}, have{};
     want.freq=rate; want.format=AUDIO_S16SYS; want.channels=2; want.samples=1024;
     want.callback=&Audio::mix; want.userdata=this;
     device_=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
-    if (!device_) { warnings_.push_back(std::string("audio_device ")+SDL_GetError()); return; }
+    if (!device_) { warn(std::string("audio_device ")+SDL_GetError()); return; }
     SDL_PauseAudioDevice(device_,0);
 }
 
@@ -34,17 +34,22 @@ Audio::~Audio() {
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
+void Audio::warn(std::string message) {
+    if (std::find(warnings_.begin(),warnings_.end(),message)==warnings_.end())
+        warnings_.push_back(std::move(message));
+}
+
 Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
     if (name.empty() || !lib.archive) return {};
     if (auto it=cache_.find(name); it!=cache_.end()) return it->second;
     auto member=lib.names.find(name);
-    if (member==lib.names.end()) { warnings_.push_back("audio_missing "+name); return {}; }
+    if (member==lib.names.end()) { warn("audio_missing "+name); return {}; }
     try {
         auto bytes=lib.archive->read(member->second);
         SDL_AudioSpec spec{};
         Uint8* raw=nullptr; Uint32 length=0;
         if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(bytes.data(),int(bytes.size())),1,&spec,&raw,&length)) {
-            warnings_.push_back("audio_decode "+name+" "+SDL_GetError()); return {};
+            warn("audio_decode "+name+" "+SDL_GetError()); return {};
         }
         SDL_AudioCVT cvt;
         SDL_BuildAudioCVT(&cvt,spec.format,spec.channels,spec.freq,AUDIO_S16SYS,2,rate);
@@ -52,7 +57,7 @@ Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
         std::memcpy(work.data(),raw,length);
         SDL_FreeWAV(raw);
         cvt.buf=work.data(); cvt.len=int(length);
-        if (cvt.needed && SDL_ConvertAudio(&cvt)!=0) { warnings_.push_back("audio_convert "+name); return {}; }
+        if (cvt.needed && SDL_ConvertAudio(&cvt)!=0) { warn("audio_convert "+name); return {}; }
         size_t out=cvt.needed ? size_t(cvt.len_cvt) : length;
         auto pcm=std::make_shared<std::vector<int16_t>>(out/2);
         ++decoded_;
@@ -62,7 +67,7 @@ Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
             cache_.emplace(name,pcm); cachedSamples_+=pcm->size();
         }
         return pcm;
-    } catch (const std::exception& e) { warnings_.push_back("audio_read "+name+" "+e.what()); return {}; }
+    } catch (const std::exception& e) { warn("audio_read "+name+" "+e.what()); return {}; }
 }
 
 void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music) {
@@ -128,7 +133,7 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
         }
         if (!pick.empty()) play(load(lib,pick,false),1.f,false,true,false);
     } catch (const std::exception& e) {
-        warnings_.push_back("dialogue_audio "+archivePath+" "+e.what());
+        warn("dialogue_audio "+archivePath+" "+e.what());
     }
 }
 void Audio::pause(bool paused) { if (device_) SDL_PauseAudioDevice(device_,paused ? 1 : 0); }

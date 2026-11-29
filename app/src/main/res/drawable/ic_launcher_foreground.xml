@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Original geometric terrain-and-compass mark, centered in the adaptive safe zone. -->
+    <path android:fillColor="#19343B"
+        android:pathData="M54,22 L86,54 L54,86 L22,54 Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#46747A"
+        android:strokeWidth="1.5" android:strokeLineJoin="round"
+        android:pathData="M54,22 L86,54 L54,86 L22,54 Z"/>
+    <path android:fillColor="#57C5B6"
+        android:pathData="M30,65 L48,40 L57,51 L65,39 L80,65 L66,65 L57,55 L49,65 Z"/>
+    <path android:fillColor="#F2D88C"
+        android:pathData="M54,28 L58,35 L54,42 L50,35 Z"/>
+    <path android:fillColor="#BDECE2"
+        android:pathData="M48,40 L53,47 L48,45 L43,48 Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#57C5B6"
+        android:strokeWidth="2" android:strokeLineCap="round"
+        android:pathData="M45,73 L63,73"/>
+</vector>

@@ -10,7 +10,7 @@ namespace br {
 // user's Sound/*.H2O archives and are decoded (Microsoft ADPCM) on first use.
 class Audio {
 public:
-    Audio(const Rules& rules,const OpenAsset& open,std::vector<std::string>& warnings);
+    Audio(const Rules& rules,const OpenAsset& open);
     ~Audio();
     Audio(const Audio&)=delete;
     Audio& operator=(const Audio&)=delete;
@@ -24,6 +24,7 @@ public:
     void pause(bool paused);
     int played() const { return played_; }
     int decoded() const { return decoded_; }
+    const std::vector<std::string>& warnings() const { return warnings_; }
 private:
     using Clip=std::shared_ptr<const std::vector<int16_t>>;  // 44.1 kHz stereo
     struct Voice { Clip clip; size_t at{}; float gain{1}; bool loop{}, speech{}, music{}; };
@@ -37,7 +38,9 @@ private:
     std::string track_;
     int played_{}, decoded_{};
     uint32_t roll_{12345};
-    std::vector<std::string>& warnings_;
+    // Diagnostics may be produced long after the constructor has returned.
+    std::vector<std::string> warnings_;
+    void warn(std::string message);
     uint32_t next() { roll_=roll_*1664525u+1013904223u; return roll_>>8; }
     Clip load(Library& lib,const std::string& name,bool keep=true);
     void play(Clip clip,float gain,bool loop,bool speech,bool music);
