@@ -65,6 +65,7 @@ struct UnitKind {
     bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{}, organic{true};
     int mountType{-1}, defaultGear{-1}, numOwnedWolves{0};
     float companionBonus{.1f}, companionRange{6.f};
+    float mountSpeed{1.55f}, chargeBonus{.5f}, trampleDamage{6.f}, chargeDistance{4.f};
     std::vector<int> gear;     // battle gear types this unit can use (including DefaultBattleGear)
     std::vector<int> innates;  // innate ability types from Data_UnitAndInnateAbilities
     std::array<int,3> needs{-1,-1,-1};
@@ -110,6 +111,7 @@ struct Catalog {
     std::map<int,TechniqueKind> techniques;
     std::map<int,MagicKind> magicObjects;
     int horseWildType{-1}, horseTrainedType{-1}, wolfType{-1};
+    int cropCapacity{60000}, cropGrowPerTick{10}, cropWaterGrowPerTick{30};
     const Rules* rules{};
     std::vector<std::string> warnings;
     std::map<int,std::string> modelOf, buildingModelOf;  // unit/building type -> model cache key
@@ -122,7 +124,7 @@ struct Catalog {
 };
 
 enum class Kind : uint8_t { Unit, Building };
-enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice, Patrol };
+enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice, Patrol, LeadHorse };
 enum class Resource : uint8_t { None, Rice, Water };
 enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
 enum class BuildingStage : uint8_t { Construction, Idle, Damaged, Destruction, Ruins, Removed };
@@ -189,6 +191,9 @@ struct Entity {
     int target{-1}, node{-1}, buildType{-1};
     bool run{}, force{}, exhausted{}, mounted{}, invincible{};
     float horseHp{0};
+    float chargeTravel{}, chargeLeft{};
+    std::set<int> trampled;
+    int escortHandler{-1}, escortStable{-1};
     int garrisonedIn{-1};     // Watchtower entity id when garrisoned
     int masterUnit{-1};       // owner unit id for summoned wolves
     bool companion{};
@@ -218,13 +223,19 @@ struct Entity {
     std::deque<int> queue;     // units waiting inside
     std::vector<int> garrison; // units garrisoned in Watchtower or docked in Monument/Tower/Throne
     int storedHorses{0};       // horses stabled in a Stables
+    std::deque<float> stabledHealth;
     int training{-1}, trainSlot{-1};
     std::deque<int> produce;   // keep summons waiting for a slot
     int gearResearch{-1}; float gearLeft{};
     int techResearch{-1}; float techLeft{};
     Vec2 rally{};
 };
-struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; float wateredUntil{0}; };  // bit per player
+struct RiceNode {
+    Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{};
+    float wateredUntil{0};
+    int stock{}, capacity{60000}; uint64_t lastHarvest{}; bool active{true};
+    float fullness() const { return float(stock)/std::max(1,capacity); }
+};
 struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; };
 
 struct Player {
@@ -240,7 +251,7 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing, Charge, Trample } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
@@ -364,6 +375,9 @@ private:
     void sanitize();
     void think(Entity& u);
     void thinkWildlife(Entity& u);
+    void updateCrops();
+    void resetCharge(Entity& u);
+    int nearestStable(const Entity& u) const;
     void updateZones();
     void updateContagion();
     void updateCompanion(Entity& u);

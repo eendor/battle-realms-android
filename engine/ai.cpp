@@ -37,6 +37,7 @@ void Brain::update(World& w) {
     // Attention span sets how often the planner re-evaluates, scaled by AI Difficulty.
     float pace=difficulty_==Difficulty::Easy ? 2.5f : difficulty_==Difficulty::Normal ? 1.4f : 1.0f;
     next_=w.tick()+uint64_t(TickHz*(3.f-2.f*p_.attention/100.f)*pace);
+    tactics(w);
     economy(w);
     construct(w);
     train(w);
@@ -47,6 +48,16 @@ void Brain::update(World& w) {
 std::optional<Vec2> Brain::site(World& w,int type) const {
     Vec2 home=w.players()[player_].start;
     const auto& k=w.catalog().building(type);
+    if (k.watchtower && p_.cleverness>=35) {
+        // Independent map-authoring convention, not a decoded mission opcode.
+        // A nearby defensive waypoint can guide a valid tower site.
+        float best=30.f; std::optional<Vec2> target;
+        for (const auto& wp:w.map().waypoints) if (canonical(wp.name).starts_with("wp_ai_defend")) {
+            Vec2 at{wp.position.x,wp.position.y}; float d=dist(home,at);
+            if (d<best && w.explored(player_,at) && w.canPlace(player_,type,at)) { best=d; target=at; }
+        }
+        if (target) return target;
+    }
     float step=std::max(k.hi.x-k.lo.x,k.hi.y-k.lo.y)+2.5f;
     for (int ring=1;ring<16;++ring) {
         int around=6+ring*4;
@@ -105,7 +116,8 @@ void Brain::construct(World& w) {
         if (builders<2) {
             std::vector<int> pick;
             for (auto& u : w.entities())
-                if (u.alive && !u.hidden && u.owner==player_ && u.kind==Kind::Unit && cat.unit(u.type).peasant && u.order!=Order::Build && pick.size()<size_t(2-builders))
+                if (u.alive && !u.hidden && u.owner==player_ && u.kind==Kind::Unit && cat.unit(u.type).peasant && u.order!=Order::Build &&
+                    u.order!=Order::TameHorse && u.order!=Order::LeadHorse && u.order!=Order::Enter && pick.size()<size_t(2-builders))
                     pick.push_back(u.id);
             if (!pick.empty()) w.issue({Command::Build,player_,pick,b.pos,b.id,b.type});
         }
@@ -118,7 +130,9 @@ void Brain::construct(World& w) {
     std::vector<const BuildingKind*> plan;
     for (auto& [id,b] : cat.buildings) {
         if (b.clan!=me.clan || b.symbol.find("BURNING")!=std::string::npos || b.symbol.starts_with("ZZ_") || b.aiPriority<0) continue;
-        if (b.symbol.ends_with("_WATCHTOWER") || b.symbol.ends_with("MONUMENT")) continue;
+        if (b.symbol.ends_with("MONUMENT")) continue;
+        if (b.watchtower && (difficulty_==Difficulty::Easy || p_.cleverness<25)) continue;
+        if (b.stables && (p_.horses<25 || difficulty_==Difficulty::Easy)) continue;
         plan.push_back(&b);
     }
     std::sort(plan.begin(),plan.end(),[](auto* a,auto* b){
@@ -135,13 +149,15 @@ void Brain::construct(World& w) {
         int want=b->hut ? 2+pop/10 : std::max(1,std::min(b->aiMax,1+p_.intelligence/60));
         // Rice fields once wild rice no longer employs everyone.
         if (b->riceField) want=idleWorkers>=4 ? 1+idleWorkers/6 : 0;
-        if (b->keep && pop<14) continue;
+        if (b->stables) want=pop>=7 ? 1 : 0;
+        if (b->watchtower) want=pop>=8 ? (difficulty_==Difficulty::Hard ? 2 : 1) : 0;
+        if (b->keep && (pop<10 || p_.heroes<20)) continue;
         if (have>=want || !w.prerequisitesMet(player_,b->type)) continue;
         chosen=b; break;
     }
     if (!chosen) return;
     // Keep training buildings busy before adding more of them.
-    if (!chosen->hut && !chosen->riceField) {
+    if (!chosen->hut && !chosen->riceField && !chosen->stables && !chosen->watchtower) {
         int halls=0, soldiers=0;
         for (auto& b : w.entities())
             if (b.alive && b.owner==player_ && b.kind==Kind::Building && !cat.building(b.type).hut && !cat.building(b.type).slots.empty()) ++halls;
@@ -153,7 +169,8 @@ void Brain::construct(World& w) {
     if (!at) return;
     std::vector<std::pair<float,int>> near;
     for (auto& u : w.entities())
-        if (u.alive && !u.hidden && u.owner==player_ && u.kind==Kind::Unit && cat.unit(u.type).peasant && u.order!=Order::Enter)
+        if (u.alive && !u.hidden && u.owner==player_ && u.kind==Kind::Unit && cat.unit(u.type).peasant && u.order!=Order::Enter &&
+            u.order!=Order::TameHorse && u.order!=Order::LeadHorse)
             near.push_back({dist(u.pos,*at),u.id});
     std::sort(near.begin(),near.end());
     std::vector<int> builders;
@@ -183,7 +200,7 @@ void Brain::train(World& w) {
             }
             continue;
         }
-        if (k.slots.empty() || k.hut || b.training>=0 || !b.queue.empty()) continue;
+        if (k.slots.empty() || k.hut || k.stables || b.training>=0 || !b.queue.empty()) continue;
         // Prefer advancing an existing warrior (tier 2) before converting a peasant.
         const Training* best=nullptr; int candidate=-1; float bd=1e30f;
         for (int pass=0;pass<2 && !best;++pass) for (auto& s : k.slots) {
@@ -194,7 +211,8 @@ void Brain::train(World& w) {
             const auto& out=cat.unit(s.output);
             if (!w.canAfford(player_,out.rice,out.water)) continue;
             for (auto& u : w.entities()) {
-                if (!u.alive || u.hidden || u.kind!=Kind::Unit || u.owner!=player_ || u.type!=s.input || u.order==Order::Enter || u.order==Order::Build) continue;
+                if (!u.alive || u.hidden || u.kind!=Kind::Unit || u.owner!=player_ || u.type!=s.input || u.order==Order::Enter || u.order==Order::Build ||
+                    u.order==Order::TameHorse || u.order==Order::LeadHorse || u.order==Order::MountHorse || u.order==Order::Garrison || u.mounted) continue;
                 if (!fromPeasant && u.order==Order::Attack) continue;
                 float d=dist(u.pos,b.pos);
                 if (d<bd) { bd=d; candidate=u.id; best=&s; }
@@ -206,6 +224,65 @@ void Brain::train(World& w) {
         }
     }
     (void)soldiers;
+}
+
+void Brain::tactics(World& w) {
+    const auto& cat=w.catalog();
+    const auto& me=w.players()[player_];
+    const int threshold=difficulty_==Difficulty::Easy ? 80 : difficulty_==Difficulty::Normal ? 35 : 15;
+    auto available=[](const Entity& u) { return u.order==Order::Idle || u.order==Order::Move || u.order==Order::Gather || u.order==Order::Deliver; };
+    for (auto& b:w.entities()) {
+        if (!b.alive || !b.complete || b.owner!=player_ || b.kind!=Kind::Building) continue;
+        const auto& k=cat.building(b.type);
+        if (p_.intelligence>=threshold && b.techResearch<0) for (int id:k.techniques) {
+            auto it=cat.techniques.find(id); if (it==cat.techniques.end()) continue;
+            const auto& tech=it->second;
+            if (me.techniques.contains(id) || tech.yinyang>me.points || !w.canAfford(player_,tech.rice,tech.water)) continue;
+            if (std::any_of(w.entities().begin(),w.entities().end(),[&](const auto& e){return e.alive && e.owner==player_ && e.techResearch==id;})) continue;
+            w.issue({Command::BuyTechnique,player_,{},b.pos,b.id,id}); break;
+        }
+        if (k.stables && p_.horses>=threshold) {
+            int pendingMounts=0, pendingTames=0;
+            for (const auto& e:w.entities()) if (e.alive && e.owner==player_ && e.kind==Kind::Unit) {
+                if (e.order==Order::MountHorse && e.target==b.id) ++pendingMounts;
+                if (e.order==Order::TameHorse || e.order==Order::LeadHorse) ++pendingTames;
+            }
+            if (b.storedHorses>pendingMounts) {
+                int pick=-1; float best=1e30f;
+                for (const auto& e:w.entities()) if (e.alive && !e.hidden && e.owner==player_ && e.kind==Kind::Unit &&
+                    !e.mounted && cat.unit(e.type).mountType>=0 && !cat.unit(e.type).peasant && available(e)) {
+                    float d=dist(e.pos,b.pos); if (d<best) { best=d; pick=e.id; }
+                }
+                if (pick>=0) w.issue({Command::MountHorse,player_,{pick},{},b.id});
+            }
+            if (b.storedHorses+pendingTames+int(b.produce.size())<4 && pendingTames==0) {
+                int worker=-1, horse=-1; float best=1e30f;
+                for (const auto& h:w.entities()) if (h.alive && !h.hidden && h.owner<0 && h.kind==Kind::Unit &&
+                    h.type==cat.horseWildType && w.sees(player_,h) && dist(h.pos,b.pos)<45)
+                    for (const auto& u:w.entities()) if (u.alive && !u.hidden && u.owner==player_ && u.kind==Kind::Unit &&
+                        cat.unit(u.type).peasant && available(u)) {
+                        float d=dist(u.pos,h.pos); if (d<best) { best=d; worker=u.id; horse=h.id; }
+                    }
+                if (worker>=0) w.issue({Command::TameHorse,player_,{worker},{},horse});
+                else if (b.storedHorses==0 && b.produce.empty() && cat.units.contains(cat.horseTrainedType)) {
+                    const auto& mount=cat.unit(cat.horseTrainedType);
+                    if (w.canAfford(player_,mount.rice+60,mount.water+40)) w.issue({Command::Summon,player_,{},b.pos,b.id,cat.horseTrainedType});
+                }
+            }
+        }
+        if (k.watchtower && p_.cleverness>=threshold && b.garrison.size()<2) {
+            int incoming=0, pick=-1; float best=1e30f;
+            for (const auto& e:w.entities()) {
+                if (!e.alive || e.hidden || e.owner!=player_ || e.kind!=Kind::Unit) continue;
+                if (e.order==Order::Garrison && e.target==b.id) ++incoming;
+                if (!e.mounted && !cat.unit(e.type).peasant && cat.unit(e.type).canEnterWatchtower && available(e)) {
+                    float d=dist(e.pos,b.pos); if (d<best) { best=d; pick=e.id; }
+                }
+            }
+            if (pick>=0 && int(b.garrison.size())+incoming<(difficulty_==Difficulty::Hard ? 2 : 1))
+                w.issue({Command::Garrison,player_,{pick},{},b.id});
+        }
+    }
 }
 
 void Brain::gear(World& w) {
@@ -234,7 +311,8 @@ void Brain::army(World& w) {
     for (auto& u : w.entities()) {
         if (!u.alive || u.hidden || u.owner!=player_ || u.kind!=Kind::Unit) continue;
         const auto& k=cat.unit(u.type);
-        if (k.peasant || !k.attacks) continue;
+        if (k.peasant || !k.attacks || u.order==Order::MountHorse || u.order==Order::Garrison ||
+            u.order==Order::TameHorse || u.order==Order::LeadHorse) continue;
         force.push_back(u.id); center.x+=u.pos.x; center.y+=u.pos.y;
     }
     // Battle gear toggles stay on while the unit has stamina in a fight.
@@ -277,13 +355,26 @@ void Brain::army(World& w) {
         std::vector<int> idle;
         for (int id : force) if (auto* u=w.get(id); u->order==Order::Idle || u->order==Order::Move) idle.push_back(id);
         if (idle.empty()) return;
-        // Next target: the nearest known enemy building, else their start.
+        // Known enemy buildings, objective waypoints and scouting are independent
+        // tactical choices, with profile weights affecting actual target scores.
         std::optional<Vec2> goal;
         float bd=1e30f;
         Vec2 from=force.empty() ? w.players()[player_].start : Vec2{center.x/force.size(),center.y/force.size()};
+        if (p_.exploration>=35) {
+            for (size_t i=0;i<w.map().waypoints.size();++i) {
+                const auto& wp=w.map().waypoints[i];
+                if (!canonical(wp.name).starts_with("wp_ai_attack") || visitedGoals_.contains(i)) continue;
+                Vec2 at{wp.position.x,wp.position.y};
+                if (dist(from,at)<4.f) { visitedGoals_.insert(i); continue; }
+                if (!w.grid().open(at)) continue;
+                float d=dist(from,at)*(1.f-p_.exploration*.006f);
+                if (d<bd) { bd=d; goal=at; }
+            }
+        }
         for (auto& b : w.entities())
             if (b.alive && b.kind==Kind::Building && w.isEnemy(player_,b.owner) && w.explored(player_,b.pos))
-                if (float d=dist(from,b.pos); d<bd) { bd=d; goal=b.pos; }
+                if (float d=dist(from,b.pos)*(w.sees(player_,b) ? 1.f : 1.6f-p_.memory*.006f) *
+                    (cat.building(b.type).dropOff ? 1.f-p_.harassment*.004f : 1.f); d<bd) { bd=d; goal=b.pos; }
         if (!goal) {
             // Pick the nearest alive enemy player (multi-player 2-8P safe) rather than the first in the list.
             float bestP=1e30f;

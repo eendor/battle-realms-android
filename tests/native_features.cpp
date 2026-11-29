@@ -7,6 +7,7 @@
 #include "visual_fx.hpp"
 #include "event_feedback.hpp"
 #include "audio_mix.hpp"
+#include "audio_stream.hpp"
 #include "sound.hpp"
 #include "interface.hpp"
 #include <limits>
@@ -30,6 +31,34 @@ int main(int argc, char** argv) {
 
     Rules rules(open("Battle Realms.xlsx"));
     {
+        // Authored mono MS ADPCM block: two initial samples, two signed nibbles.
+        Bytes wav;
+        auto text4=[&](const char* s){wav.insert(wav.end(),s,s+4);};
+        auto u16=[&](uint16_t v){wav.push_back(uint8_t(v)); wav.push_back(uint8_t(v>>8));};
+        auto u32=[&](uint32_t v){u16(uint16_t(v)); u16(uint16_t(v>>16));};
+        text4("RIFF"); u32(0); text4("WAVE"); text4("fmt "); u32(26);
+        u16(2); u16(1); u32(44100); u32(88200); u16(8); u16(4);
+        u16(8); u16(4); u16(1); u16(256); u16(0);
+        text4("fact"); u32(4); u32(4); text4("data"); u32(8);
+        wav.push_back(0); u16(16); u16(1000); u16(900); wav.push_back(0x11);
+        uint32_t length=uint32_t(wav.size()-8); std::memcpy(wav.data()+4,&length,4);
+        auto reader=[&](uint64_t at,size_t n){ require(at<=wav.size() && n<=wav.size()-at && n<=65536,"Invalid bounded read");
+            return Bytes(wav.begin()+size_t(at),wav.begin()+size_t(at)+n); };
+        WaveStream stream(reader,wav.size());
+        require(stream.read(4)==std::vector<int16_t>({900,900,1000,1000}),"Initial ADPCM samples did not stream");
+        require(stream.read(4)==std::vector<int16_t>({1016,1016,1032,1032}) && stream.eof(),"Incremental ADPCM data mismatch");
+        require(stream.read(4).empty() && stream.read(4,true)==std::vector<int16_t>({900,900,1000,1000}),"Stream EOF/loop transition failed");
+        Archive music(open("Sound/Music.H2O")); int checked=0;
+        for (const auto& e:music.list()) {
+            if (!canonical(e.path).ends_with(".wav") || e.raw!=e.stored) continue;
+            WaveStream song([&](uint64_t at,size_t n){return music.readSlice(e.path,at,n);},e.raw);
+            require(song.read(8192).size()==8192 && song.read(8192).size()==8192,"Local music chunk playback failed");
+            if (++checked==3) break;
+        }
+        require(checked==3,"No three directly streamable local music tracks");
+        std::cout<<"bounded_audio_stream_ok local_tracks="<<checked<<"\n";
+    }
+    {
         Bytes sample;
         auto word=[&](uint32_t v){for (int i=0;i<4;++i) sample.push_back(uint8_t(v>>(i*8)));};
         auto wide=[&](const std::string& s){sample.push_back(0); word(uint32_t(s.size()+1));
@@ -38,6 +67,13 @@ int main(int argc, char** argv) {
         auto parsed=parseLfx(sample);
         require(parsed.emitters==1 && parsed.spriteLayers.size()==1 && parsed.spriteLayers[0]=="fixture.uva","LFX tagged layer decode failed");
         sample.pop_back(); require(parseLfx(sample).spriteLayers.empty(),"Truncated LFX string accepted");
+        EmitterSpec motion; motion.rate=4; motion.lifetime=1; motion.speed=2; motion.gravity=-1;
+        motion.startScale=.5f; motion.endScale=1.5f;
+        auto initial=sampleEmitter(motion,0,17), moving=sampleEmitter(motion,.6f,17);
+        require(initial.size()==1 && moving.size()==3 && moving.back().age>.59f &&
+                moving.back().offset.z>0 && moving.back().scale>initial[0].scale &&
+                moving.back().alpha<initial[0].alpha,"Emitter rate, motion and curves did not change over lifetime");
+        motion.rate=0; require(sampleEmitter(motion,1,9).empty(),"Disabled emitter produced particles");
         EffectLibrary effects(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
         int loaded=0, animated=0;
         for (const auto& [id,row]:rules.effects) {
@@ -872,6 +908,110 @@ int main(int argc, char** argv) {
         check(shrine.zones().size()==1 && shrine.zones()[0].style==ZoneStyle::Poison &&
               shrine.get(hostile)->hp<50 && shrine.get(ally)->hp==allyHp,"Hostile DoT zone failed distinct classification and target filtering");
         std::cout<<"generic_pack3_behavior_checked\n";
+        }
+
+        // Pack 4: behavioral tests for independently authored economy and mounts.
+        {
+        constexpr int farmerType=10200, horseType=10201, wildType=10202, riderType=10203, stableType=10204, fieldType=10205, towerType=10206, techId=10207;
+        auto farmer=fighter; farmer.type=farmerType; farmer.peasant=true; farmer.attacks=false;
+        auto horse=fighter; horse.type=horseType; horse.hp=90; horse.attacks=false;
+        auto wild=horse; wild.type=wildType;
+        auto rider=fighter; rider.type=riderType; rider.mountType=horseType; rider.run=6; rider.walk=3; rider.stamina=100;
+        auto stable=structure; stable.type=stableType; stable.stables=true; stable.clan=0;
+        auto field=structure; field.type=fieldType; field.riceField=true;
+        auto tower=structure; tower.type=towerType; tower.watchtower=true; tower.clan=0;
+        rider.canEnterWatchtower=true;
+        Catalog eco=testCatalog;
+        eco.units[farmerType]=farmer; eco.units[horseType]=horse; eco.units[wildType]=wild; eco.units[riderType]=rider;
+        eco.horseTrainedType=horseType; eco.horseWildType=wildType;
+        eco.buildings[stableType]=stable; eco.buildings[fieldType]=field; eco.buildings[towerType]=tower;
+        Map farmMap=arena; farmMap.rice.push_back({{60,60,0},{60,61,0},0});
+        World farm(eco,farmMap,ms);
+        int worker=spawn(farm,0,farmerType,{60,61},true);
+        farm.issue({Command::Gather,0,{worker},{},0,int(Resource::Rice)});
+        int harvested=0;
+        for (int i=0;i<100*TickHz;++i) {
+            farm.step(); harvested+=farm.get(worker)->carryRice; farm.get(worker)->carryRice=0;
+        }
+        check(harvested>0 && harvested<80000,"A single crop did not deplete under sustained harvesting");
+        check(harvested+farm.rice()[0].stock<=eco.cropCapacity+eco.cropGrowPerTick*100*TickHz,"Crop stock conservation failed");
+        farm.issue({Command::Stop,0,{worker}});
+        int stock=farm.rice()[0].stock;
+        advance(farm,20*TickHz);
+        check(farm.rice()[0].stock>stock && farm.rice()[0].stock<=farm.rice()[0].capacity,"Depleted crop did not regrow in bounds");
+        World dry(eco,farmMap,ms), wet(eco,farmMap,ms);
+        int dryWorker=spawn(dry,0,farmerType,{60,61},true), wetWorker=spawn(wet,0,farmerType,{60,61},true);
+        for (auto [world,id]:std::vector<std::pair<World*,int>>{{&dry,dryWorker},{&wet,wetWorker}}) {
+            world->issue({Command::Gather,0,{id},{},0,int(Resource::Rice)});
+            for (int t=0;t<30*TickHz;++t) {world->step(); world->get(id)->carryRice=0;}
+            world->issue({Command::Stop,0,{id}});
+        }
+        wet.get(wetWorker)->carryWater=3000;
+        wet.issue({Command::WaterRice,0,{wetWorker},{60,60},0}); advance(wet,22);
+        wet.issue({Command::Stop,0,{wetWorker}}); advance(dry,22);
+        check(wet.rice()[0].wateredUntil>wet.seconds(),"Worker failed to irrigate crop");
+        advance(dry,20*TickHz); advance(wet,20*TickHz);
+        check(wet.rice()[0].stock>dry.rice()[0].stock,"Watered crop did not regrow faster");
+        int fieldId=farm.placeBuilding(0,fieldType,{75,60},true);
+        size_t nodes=farm.rice().size(); farm.destroy(fieldId);
+        check(farm.rice().size()==nodes,"Field destruction invalidated stable crop indices");
+
+        World cavalry(eco,arena,ms);
+        int mount=spawn(cavalry,0,horseType,{60,60},true);
+        int mounted=spawn(cavalry,0,riderType,{61,60},true);
+        cavalry.get(mount)->hp=45;
+        cavalry.issue({Command::MountHorse,0,{mounted},{},mount}); advance(cavalry,5);
+        check(cavalry.get(mounted)->mounted && !cavalry.get(mount) && std::abs(cavalry.get(mounted)->horseHp-45)<.01f,
+              "Mounting did not preserve the horse's health");
+        cavalry.issue({Command::Dismount,0,{mounted}});
+        bool preserved=false;
+        for (const auto& e:cavalry.entities()) if (e.alive && e.owner==0 && e.type==horseType && std::abs(e.hp-45)<.01f) preserved=true;
+        check(!cavalry.get(mounted)->mounted && preserved,"Dismount failed to return one horse with conserved HP");
+        int enemyStable=cavalry.placeBuilding(1,stableType,{66,60},true);
+        cavalry.get(enemyStable)->storedHorses=1;
+        cavalry.issue({Command::MountHorse,0,{mounted},{},enemyStable});
+        advance(cavalry,100);
+        check(!cavalry.get(mounted)->mounted && cavalry.get(enemyStable)->storedHorses==1,"Enemy stable allowed mount theft");
+
+        World charge(eco,arena,ms);
+        int charger=spawn(charge,0,riderType,{50,60},true);
+        int victim=spawn(charge,1,fighterType,{62,60},true);
+        int bystander=spawn(charge,1,fighterType,{57,60.8f},true);
+        charge.get(charger)->mounted=true; charge.get(charger)->horseHp=90;
+        charge.get(victim)->facing=3.14159265f;
+        charge.issue({Command::SetRun,0,{charger},{},-1,-1,false,true});
+        charge.issue({Command::Attack,0,{charger},{},victim});
+        for (int t=0;t<240 && charge.get(victim)->hp==100;++t) charge.step();
+        check(charge.get(victim)->hp<87,"Running cavalry did not earn a charge damage bonus");
+        check(charge.get(bystander)->hp<100,"Mounted charge failed to trample a nearby hostile unit");
+        check(std::any_of(charge.events.begin(),charge.events.end(),[](const auto& e){return e.type==Event::Charge;}) &&
+              std::any_of(charge.events.begin(),charge.events.end(),[](const auto& e){return e.type==Event::Trample;}),"Cavalry feedback events missing");
+
+        World escort(eco,arena,ms);
+        int st=escort.placeBuilding(0,stableType,{62,62},true);
+        int handler=spawn(escort,0,farmerType,{45,45},true);
+        int wildHorse=spawn(escort,-1,wildType,{46,45});
+        escort.issue({Command::TameHorse,0,{handler},{},wildHorse}); advance(escort,60);
+        check(escort.get(st)->storedHorses==0 && escort.get(wildHorse),"Tamed horse teleported into distant storage");
+        advance(escort,600);
+        check(escort.get(st)->storedHorses==1 && !escort.get(wildHorse),"Horse escort failed to reach friendly storage");
+
+        TechniqueKind tech; tech.type=techId; tech.clan=0; tech.building=stableType; tech.rice=1; tech.seconds=.2f; tech.damageBonus=.1f;
+        eco.techniques[techId]=tech; eco.buildings[stableType].techniques.push_back(techId);
+        World planner(eco,arena,ms);
+        int aiStable=planner.placeBuilding(0,stableType,{60,60},true);
+        int aiTower=planner.placeBuilding(0,towerType,{66,60},true);
+        planner.get(aiStable)->storedHorses=1;
+        int scout=spawn(planner,0,riderType,{62,60},true);
+        int guard=spawn(planner,0,riderType,{65,60},true);
+        planner.players()[0].rice=500; planner.players()[0].water=500;
+        Profile profile; profile.horses=100; profile.intelligence=100; profile.cleverness=100; profile.gearUsage=100;
+        Brain brain(0,profile,Difficulty::Hard);
+        brain.update(planner);
+        check(planner.get(aiStable)->techResearch==techId,"Tactical AI did not start affordable technique research");
+        check(planner.get(scout)->order==Order::MountHorse || planner.get(guard)->order==Order::MountHorse,"Tactical AI did not use a stored mount");
+        check(planner.get(scout)->order==Order::Garrison || planner.get(guard)->order==Order::Garrison,"Tactical AI did not garrison a tower");
+        std::cout<<"generic_pack4_behavior_checked\n";
         }
 
         // Recipe-specific call-in must select the nearest idle, eligible input.

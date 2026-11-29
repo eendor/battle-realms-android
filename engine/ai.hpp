@@ -27,9 +27,11 @@ private:
     uint64_t next_{};
     int waves_{};
     bool attacking_{};
+    std::set<size_t> visitedGoals_;
     void economy(World& w);
     void construct(World& w);
     void train(World& w);
+    void tactics(World& w);
     void gear(World& w);
     void army(World& w);
     std::optional<Vec2> site(World& w,int type) const;

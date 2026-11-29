@@ -58,11 +58,15 @@ public:
     explicit Archive(File file);
     const std::vector<Member>& list() const { return entries_; }
     Bytes read(const std::string& name);
+    const Member& member(const std::string& name) const;
+    void verifyStream(const std::string& name);
+    Bytes readSlice(const std::string& name,uint64_t offset,size_t size);
 private:
     File file_;
     uint64_t length_;
     Bytes range(uint64_t offset, size_t n);
     std::vector<Member> entries_;
     std::unordered_map<std::string, size_t> lookup_;
+    std::unordered_map<std::string,bool> verifiedStreams_;
 };
 }

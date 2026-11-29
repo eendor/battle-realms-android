@@ -8,7 +8,7 @@ set_target_properties(br_ooxml PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(br_ooxml PUBLIC ${vendor}/miniz ${vendor}/pugixml)
 target_compile_definitions(br_ooxml PUBLIC MINIZ_NO_DEFLATE_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES PUGIXML_NO_XPATH)
 add_library(br_assets STATIC archive.cpp landscape.cpp models.cpp scene.cpp camera.cpp workbook.cpp rules.cpp
-    nav.cpp catalog.cpp sim.cpp ai.cpp sound.cpp interface.cpp campaign.cpp net.cpp
+    nav.cpp catalog.cpp sim.cpp ai.cpp sound.cpp audio_stream.cpp interface.cpp campaign.cpp net.cpp
     ../tools/blast_buffer.c ../tools/vendor/blast/blast.c)
 if(WIN32)
     target_link_libraries(br_assets PUBLIC ws2_32)

@@ -29,6 +29,14 @@ struct Lfx {
     size_t emitters{};
 };
 Lfx parseLfx(View bytes);
+// Independently authored emitter controls. The numeric channels of the
+// proprietary LFX binary are not interpreted as these values.
+struct EmitterSpec {
+    float rate{3}, lifetime{.8f}, speed{.5f}, gravity{0};
+    float startScale{.8f}, endScale{1.2f}, startAlpha{1}, endAlpha{0};
+};
+struct ParticleSample { Vec3 offset; float age{}, scale{1}, alpha{1}; uint32_t phase{}; };
+std::vector<ParticleSample> sampleEmitter(const EmitterSpec& spec,float age,uint32_t seed,size_t limit=4);
 struct WorldSprite {
     Uva atlas;
     std::shared_ptr<const Image> image;

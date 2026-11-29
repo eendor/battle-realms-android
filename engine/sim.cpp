@@ -80,7 +80,10 @@ World::World(const Catalog& catalog,const Map& map,const MatchSetup& setup)
         if (cap_<=0) cap_=setup.cap>0 ? setup.cap : clan.integer("NormalUnitCap");
     }
     fog_.assign(players_.size(),std::vector<uint8_t>(size_t(fogW_)*fogH_,fogEnabled_ ? 0 : 2));
-    for (const auto& r : map.rice) rice_.push_back({{r.position.x,r.position.y}});
+    for (const auto& r : map.rice) {
+        RiceNode node; node.pos={r.position.x,r.position.y}; node.capacity=node.stock=cat_.cropCapacity;
+        rice_.push_back(node);
+    }
     for (auto& p : players_) {
         int row=clanRow(p.clan)*3+std::clamp(setup.town,0,2);
         const auto& town=rules.startingTowns.at(row);
@@ -147,6 +150,11 @@ uint64_t World::stateHash() const {
         mix(uint64_t(int(e.corpseLeft*100)));
         mix(e.masterUnit+1); mix(e.raised); mix(e.companion); mix(uint64_t(int(e.summonLeft*100)));
         mix(uint64_t(int(e.companionLeft*100)));
+        mix(e.mounted); mix(uint64_t(int(e.horseHp*100))); mix(e.storedHorses);
+        mix(e.escortHandler+1); mix(e.escortStable+1);
+        mix(uint64_t(int(e.chargeTravel*100))); mix(uint64_t(int(e.chargeLeft*100)));
+        for (float hp:e.stabledHealth) mix(uint64_t(int(hp*100)));
+        for (auto id:e.trampled) mix(id+1);
         mix(uint64_t(int(e.summonRiceUpkeep*100)));
         mix(uint64_t(int(e.dockLeft*100))); mix(e.dockAimed);
         mix(uint64_t(int(e.dockTarget.x*10))); mix(uint64_t(int(e.dockTarget.y*10)));
@@ -159,6 +167,7 @@ uint64_t World::stateHash() const {
             mix(uint64_t(int(effect.spreadLeft*1000))); mix(uint64_t(int(effect.reactiveLeft*1000))); mix(effect.feral);
         }
     }
+    for (const auto& r:rice_) { mix(r.active); mix(r.stock); mix(r.lastHarvest); mix(r.user+1); mix(uint64_t(int(r.wateredUntil*100))); }
     for (const auto& c:corpses_) { mix(c.entity+1); mix(uint64_t(int(c.left*100))); }
     for (const auto& z:zones_) { mix(z.owner+1); mix(z.magicType+1); mix(z.ability+1); mix(uint64_t(int(z.left*100)));
         mix(uint64_t(int(z.pos.x*100))); mix(uint64_t(int(z.pos.y*100))); mix(uint64_t(int(z.tickAccum*100))); }
@@ -212,8 +221,12 @@ int World::placeBuilding(int player,int type,Vec2 at,bool complete) {
     e.rally=add(at,{k.hi.x+2,k.lo.y-2});
     ents_.push_back(std::move(e));
     block(ents_.back(),true);
-    if (k.riceField) for (int i=0;i<4;++i)
-        rice_.push_back({add(at,{(i&1?.5f:-.5f)*(k.hi.x-k.lo.x)*.5f,(i&2?.5f:-.5f)*(k.hi.y-k.lo.y)*.5f}),player,ents_.back().id});
+    if (k.riceField) for (int i=0;i<4;++i) {
+        RiceNode node; node.pos=add(at,{(i&1?.5f:-.5f)*(k.hi.x-k.lo.x)*.5f,(i&2?.5f:-.5f)*(k.hi.y-k.lo.y)*.5f});
+        node.owner=player; node.field=ents_.back().id; node.capacity=cat_.cropCapacity;
+        node.stock=complete ? node.capacity : node.capacity/4;
+        rice_.push_back(node);
+    }
     return ents_.back().id;
 }
 
@@ -414,7 +427,10 @@ void World::issue(const Command& c) {
         float ox=(float(int(i)%side)-(side-1)*.5f)*spacing, oy=(float(int(i)/side)-(side-1)*.5f)*spacing;
         return grid_.nearestOpen(add(c.point,{ox,oy}),6);
     };
-    auto reset=[&](Entity& u) { u.target=-1; u.node=-1; u.path.clear(); u.stuck=0; u.repath=0; u.force=false; u.guardReturning=false; u.patrolReturning=false; };
+    auto reset=[&](Entity& u) {
+        if (u.node>=0 && size_t(u.node)<rice_.size() && rice_[u.node].user==u.id) rice_[u.node].user=-1;
+        u.target=-1; u.node=-1; u.path.clear(); u.stuck=0; u.repath=0; u.force=false; u.guardReturning=false; u.patrolReturning=false; u.work=0; resetCharge(u);
+    };
     switch (c.type) {
     case Command::Move: case Command::AttackMove: case Command::Patrol:
         for (size_t i=0;i<group.size();++i) {
@@ -474,13 +490,14 @@ void World::issue(const Command& c) {
             u->order=Order::WaterRice;
             u->job=Resource::Water;
             int targetNode=-1;
-            if (c.target>=0 && size_t(c.target)<rice_.size()) {
+            if (c.target>=0 && size_t(c.target)<rice_.size() && rice_[c.target].active &&
+                (rice_[c.target].owner<0 || rice_[c.target].owner==c.player)) {
                 targetNode=c.target;
             } else {
                 Vec2 ref=(c.point.x>0.1f || c.point.y>0.1f) ? c.point : u->pos;
                 float best=1e30f;
                 for (size_t i=0;i<rice_.size();++i) {
-                    if (rice_[i].owner>=0 && rice_[i].owner!=c.player) continue;
+                    if (!rice_[i].active || (rice_[i].owner>=0 && rice_[i].owner!=c.player)) continue;
                     float penalty=(rice_[i].wateredUntil>seconds()+10.f) ? 35.f : 0.f;
                     float d=dist(ref,rice_[i].pos)+penalty;
                     if (d<best) { best=d; targetNode=int(i); }
@@ -507,26 +524,30 @@ void World::issue(const Command& c) {
     }
     case Command::TameHorse: {
         auto* h=get(c.target);
-        if (!h || h->kind!=Kind::Unit || h->type!=cat_.horseWildType) break;
+        if (!h || h->kind!=Kind::Unit || h->type!=cat_.horseWildType || h->owner>=0) break;
         for (auto* u : group) if (cat_.unit(u->type).peasant) { reset(*u); u->order=Order::TameHorse; u->target=h->id; u->job=Resource::None; }
         break;
     }
     case Command::MountHorse: {
         auto* t=get(c.target);
-        if (!t) break;
+        if (!t || t->owner!=c.player || t->hidden) break;
+        if (t->kind==Kind::Building ? (!t->complete || !cat_.building(t->type).stables || t->storedHorses<=0) :
+            (t->type!=cat_.horseTrainedType || t->escortHandler>=0)) break;
         for (auto* u : group) if (cat_.unit(u->type).mountType>=0 && !u->mounted) {
             reset(*u); u->order=Order::MountHorse; u->target=t->id; u->job=Resource::None;
         }
         break;
     }
     case Command::Dismount:
-        for (auto* u : group) if (u->mounted) {
-            u->mounted=false; u->horseHp=0;
-            if (cat_.horseTrainedType>=0) {
-                Vec2 at=grid_.nearestOpen(add(u->pos,{1.f,0.f}),4);
-                spawnUnit(c.player,cat_.horseTrainedType,at);
+        // Spawning can reallocate entities; reacquire each rider by ID.
+        for (int id:c.units) if (auto* u=mine(id); u && u->kind==Kind::Unit && !u->hidden && u->mounted) {
+            const float hp=u->horseHp; const Vec2 pos=u->pos;
+            u->mounted=false; u->horseHp=0; u->anim=Anim::Idle; resetCharge(*u);
+            events.push_back({Event::Mount,c.player,id,pos,0});
+            if (hp>0 && cat_.units.contains(cat_.horseTrainedType)) {
+                int horse=spawnUnit(c.player,cat_.horseTrainedType,grid_.nearestOpen(add(pos,{1.f,0.f}),4));
+                auto& h=ents_[horse]; h.hp=std::min(h.maxHp,hp);
             }
-            events.push_back({Event::Mount,c.player,u->id,u->pos,0});
         }
         break;
     case Command::Garrison: {
@@ -685,7 +706,9 @@ void World::issue(const Command& c) {
         break;
     case Command::Summon: {
         auto* b=get(c.target);
-        if (!b || b->owner!=c.player || !b->complete || !cat_.units.contains(c.value)) break;
+        if (!b || b->kind!=Kind::Building || b->owner!=c.player || !b->complete || !cat_.units.contains(c.value)) break;
+        if (cat_.building(b->type).stables && c.value==cat_.horseTrainedType &&
+            b->storedHorses+int(b->produce.size())>=4) break;
         const auto& slots=cat_.building(b->type).slots;
         if (std::none_of(slots.begin(),slots.end(),[&](auto& s){ return s.input<0 && s.output==c.value; })) break;
         const auto& u=cat_.unit(c.value);
@@ -732,6 +755,7 @@ void World::stepBody() {
     spawnPeasants();
     updateBuildingStages();
     updateCorpsesAndSummons();
+    updateCrops();
     size_t count=ents_.size();
     for (size_t i=0;i<count;++i) if (ents_[i].alive && ents_[i].kind==Kind::Building) updateBuilding(ents_[i]);
     count=ents_.size();
@@ -769,6 +793,41 @@ void World::stepBody() {
     updateProjectiles();
     if (tick_%int(fogEvery)==0) updateFog();
     if (tick_%TickHz==0) checkVictory();
+}
+
+void World::updateCrops() {
+    for (auto& r:rice_) {
+        if (!r.active) continue;
+        if (r.field>=0) {
+            const auto* f=get(r.field);
+            if (!f) { r.active=false; r.user=-1; continue; }
+            if (!f->complete) continue;
+        }
+        if (r.user>=0) {
+            auto* u=get(r.user);
+            if (!u || u->hidden || u->node<0 || size_t(u->node)>=rice_.size() || &rice_[u->node]!=&r ||
+                (u->order!=Order::Gather && u->order!=Order::Deliver)) r.user=-1;
+        }
+        if (r.stock>=r.capacity || tick_-r.lastHarvest<3*TickHz) continue;
+        const int rate=r.wateredUntil>seconds() ? cat_.cropWaterGrowPerTick : cat_.cropGrowPerTick;
+        // New shoots grow fast, then slow continuously as the node approaches capacity.
+        const int growth=std::max(1,int(int64_t(rate)*(r.capacity+3LL*(r.capacity-r.stock))/(4LL*std::max(1,r.capacity))));
+        r.stock=std::min(r.capacity,r.stock+growth);
+    }
+}
+
+void World::resetCharge(Entity& u) {
+    u.chargeTravel=u.chargeLeft=0; u.trampled.clear();
+}
+
+int World::nearestStable(const Entity& u) const {
+    int best=-1; float distance=1e30f;
+    for (const auto& b:ents_) if (b.alive && b.complete && b.owner==u.owner && b.kind==Kind::Building &&
+        cat_.building(b.type).stables && b.storedHorses+int(b.produce.size())<4) {
+        float d=dist(u.pos,b.pos);
+        if (d<distance) { distance=d; best=b.id; }
+    }
+    return best;
 }
 
 void World::thinkWildlife(Entity& u) {
@@ -1028,7 +1087,7 @@ void World::spawnPeasants() {
 float World::speedOf(const Entity& u) const {
     const auto& k=cat_.unit(u.type);
     float s=(u.run && !u.exhausted ? k.run : k.walk)*k.ground[size_t(ground(u.pos))];
-    if (u.mounted) s*=1.55f;
+    if (u.mounted) s*=k.mountSpeed;
     if (u.owner>=0 && size_t(u.owner)<players_.size()) s*=(1.f+players_[u.owner].speedBonus);
     for (const auto& ef : u.effects) {
         if (ef.stunned) return 0;
@@ -1073,6 +1132,31 @@ void World::moveUnit(Entity& u,float speed) {
         u.facing=std::atan2(d.y,d.x);
     }
     u.z=map_.floor(u.pos.x,u.pos.y);
+    // Charge is earned by real running displacement, not merely a Run toggle.
+    if (u.mounted && u.run && !u.exhausted && (u.order==Order::Attack || u.order==Order::AttackMove)) {
+        const auto& k=cat_.unit(u.type);
+        const Vec2 travelDelta=sub(u.pos,before); const float traveled=len(travelDelta);
+        if (traveled>.001f && k.melee.valid()) {
+            u.chargeTravel=std::min(k.chargeDistance*2.f,u.chargeTravel+traveled); u.chargeLeft=.65f;
+            if (u.chargeTravel>=k.chargeDistance*.65f && k.trampleDamage>0) {
+                for (auto& target:ents_) {
+                    if (!target.alive || target.hidden || target.kind!=Kind::Unit || !isEnemy(u.owner,target.owner) ||
+                        target.id==u.target || target.garrisonedIn>=0 || u.trampled.contains(target.id)) continue;
+                    Vec2 rel=sub(target.pos,before);
+                    float t=std::clamp((rel.x*travelDelta.x+rel.y*travelDelta.y)/(traveled*traveled),0.f,1.f);
+                    Vec2 at=add(before,mul(travelDelta,t));
+                    if (dist(at,target.pos)>radius(target)+1.f) continue;
+                    u.trampled.insert(target.id);
+                    float hp=target.hp; Vec2 pos=target.pos;
+                    damage(target,k.trampleDamage,0,u.owner,u.id);
+                    if (target.hp<hp) {
+                        knockback(target,at,before,.45f);
+                        events.push_back({Event::Trample,u.owner,target.id,pos,0,hp-target.hp,mul(travelDelta,1.f/traveled)});
+                    }
+                }
+            }
+        }
+    } else if (u.chargeTravel>0) resetCharge(u);
     u.anim=u.mounted ? (u.run && !u.exhausted ? Anim::MntRun : Anim::MntWalk)
                      : (u.run && !u.exhausted ? Anim::Run : Anim::Walk);
     if (!u.mounted && cat_.unit(u.type).peasant) {
@@ -1187,7 +1271,7 @@ void World::attack(Entity& u,Entity& t) {
     u.facing=std::atan2(t.pos.y-u.pos.y,t.pos.x-u.pos.x);
     if (u.cooldown>0) return;
     u.cooldown=w.recovery;
-    u.anim=w.cls==2 ? Anim::Missile : Anim::Melee; u.animTime=0;
+    u.anim=u.mounted ? (w.cls==2 ? Anim::MntMissile : Anim::MntMelee) : (w.cls==2 ? Anim::Missile : Anim::Melee); u.animTime=0;
     if (ability && ability->setWeapon==w.type) {
         u.stamina-=ability->staminaCost;
         if (ability->autoOff || u.stamina<ability->staminaMin) u.abilityOn=false;
@@ -1202,7 +1286,19 @@ void World::attack(Entity& u,Entity& t) {
         float flight=w.cls==0 ? 0.f : std::max(.05f,dist(u.pos,t.pos)/w.projectileSpeed);
         shots_.push_back({u.owner,u.id,t.id,w,from,to,0,flight});
     } else {
-        impact(u,t.id,t.pos,w,w.aoe>0);
+        const auto& k=cat_.unit(u.type);
+        bool charge=u.mounted && u.chargeTravel>=k.chargeDistance && u.chargeLeft>0;
+        Weapon strike=w;
+        if (charge) strike.damage*=1.f+k.chargeBonus;
+        const float hp=t.hp; const Vec2 point=t.pos;
+        impact(u,t.id,point,strike,strike.aoe>0);
+        if (charge) {
+            if (t.hp<hp) {
+                knockback(t,u.pos,u.pos,.7f);
+                events.push_back({Event::Charge,u.owner,t.id,point,w.type,hp-t.hp});
+            }
+            resetCharge(u);
+        }
     }
 }
 
@@ -1301,7 +1397,7 @@ void World::damage(Entity& t,float amount,int damageClass,int sourcePlayer,int s
     if (t.kind==Kind::Unit && t.mounted && t.horseHp>0) {
         float absorbed=std::min(t.horseHp,amount*0.5f);
         t.horseHp-=absorbed; amount-=absorbed;
-        if (t.horseHp<=0) { t.mounted=false; events.push_back({Event::Mount,t.owner,t.id,t.pos,0}); }
+        if (t.horseHp<=0) { t.mounted=false; t.horseHp=0; resetCharge(t); t.anim=Anim::Idle; events.push_back({Event::Mount,t.owner,t.id,t.pos,0}); }
     }
     t.hp-=amount; t.lastHit=seconds();
     const auto& w=cat_.rules->world;
@@ -1353,7 +1449,7 @@ void World::killed(Entity& e,int byPlayer) {
     } else {
         e.buildingStage=BuildingStage::Destruction; e.stageLeft=cat_.building(e.type).destroyTime;
         block(e,false);
-        std::erase_if(rice_,[&](auto& r){ return r.field==e.id; });
+        for (auto& r:rice_) if (r.field==e.id) { r.active=false; r.stock=0; r.user=-1; }
         auto release=[&](int id,bool fallDamage) {
             if (auto* u=get(id)) {
                 u->hidden=false; u->garrisonedIn=-1;
@@ -1456,7 +1552,7 @@ int World::findRice(const Entity& u) {
     int best=-1; float bd=1e30f;
     for (size_t i=0;i<rice_.size();++i) {
         auto& r=rice_[i];
-        if (r.user>=0 && r.user!=u.id && get(r.user)) continue;
+        if (!r.active || r.stock<1000 || (r.user>=0 && r.user!=u.id && get(r.user))) continue;
         if ((r.owner>=0 && r.owner!=u.owner) || (r.unreachable>>u.owner&1)) continue;
         if (r.field>=0) { auto* f=get(r.field); if (!f || !f->complete) continue; }
         float d=dist(u.pos,r.pos)+(r.field>=0 ? -6.f : 0.f);
@@ -1856,10 +1952,12 @@ void World::updateBuilding(Entity& b) {
     }
     if (!b.produce.empty() && (b.trainLeft-=Dt)<=0) {
         int type=b.produce.front(); b.produce.pop_front();
-        // Stables producing a horse adds to storedHorses AND spawns a mountable horse if space.
+        // Stables store one trained mount; no duplicated physical horse.
         if (k.stables && type==cat_.horseTrainedType) {
-            b.storedHorses=std::min(4,b.storedHorses+1);
-            events.push_back({Event::Mount,b.owner,b.id,b.pos,1});
+            if (b.storedHorses<4) {
+                ++b.storedHorses; b.stabledHealth.push_back(cat_.unit(type).hp);
+                events.push_back({Event::Mount,b.owner,b.id,b.pos,1});
+            }
             if (!b.produce.empty())
                 for (auto& s : k.slots) if (s.output==b.produce.front()) b.trainLeft=float(s.seconds/std::max(.01,s.rate));
             return;
@@ -1912,6 +2010,18 @@ void World::think(Entity& u) {
     const auto& k=cat_.unit(u.type);
     updateEffects(u);
     if (!u.alive) return;
+    if (u.chargeLeft>0 && (u.chargeLeft-=Dt)<=0) resetCharge(u);
+    if (u.escortHandler>=0) {
+        auto* handler=get(u.escortHandler);
+        if (!handler || handler->owner!=u.owner || handler->order!=Order::LeadHorse || handler->target!=u.id) {
+            u.escortHandler=-1; u.order=Order::Idle; u.path.clear();
+        } else {
+            u.animTime+=Dt; u.run=false;
+            if (dist(u.pos,handler->pos)>1.5f) travel(u,handler->pos,1.3f);
+            else u.anim=Anim::Idle;
+            return;
+        }
+    }
     float atkScale=1.f;
     bool stunned=false, disarmed=false;
     for (const auto& ef : u.effects) {
@@ -2031,22 +2141,33 @@ void World::think(Entity& u) {
         int capRice=1000*clan.integer("PeasantMaxRiceCapacity"), capWater=1000*clan.integer("PeasantMaxWaterCapacity");
         if (u.job==Resource::Rice ? u.carryRice>=capRice : u.carryWater>=capWater) { u.order=Order::Deliver; u.path.clear(); break; }
         if (u.job==Resource::Rice) {
-            if (u.node<0 || size_t(u.node)>=rice_.size() || (rice_[u.node].user>=0 && rice_[u.node].user!=u.id)) {
+            auto usable=[&](int node) {
+                if (node<0 || size_t(node)>=rice_.size()) return false;
+                const auto& r=rice_[node];
+                return r.active && r.stock>0 && (r.owner<0 || r.owner==u.owner) &&
+                    (r.user<0 || r.user==u.id) && (r.field<0 || (get(r.field) && get(r.field)->complete));
+            };
+            if (!usable(u.node)) {
+                if (u.node>=0 && size_t(u.node)<rice_.size() && rice_[u.node].user==u.id) rice_[u.node].user=-1;
                 u.node=findRice(u);
-                if (u.node<0) { u.order=Order::Idle; break; }
+                if (u.node<0) { if (u.carryRice>0) u.order=Order::Deliver; break; }
             }
-            rice_[u.node].user=u.id;
-            if (!travel(u,rice_[u.node].pos,1.2f)) { moving=true; break; }
-            if (dist(u.pos,rice_[u.node].pos)>2.5f) {
+            auto& crop=rice_[u.node]; crop.user=u.id;
+            Vec2 workAt=crop.field>=0 ? edgeTowards(*get(crop.field),u.pos) : crop.pos;
+            if (!travel(u,workAt,1.2f)) { moving=true; break; }
+            if (dist(u.pos,workAt)>2.5f) {
                 rice_[u.node].unreachable|=1u<<u.owner; rice_[u.node].user=-1; u.node=-1; break;
             }
             u.anim=Anim::Harvest;
             float swing=std::max(.3f,fallbackSwing);
             if ((u.work+=Dt)>=swing) {
                 u.work=0;
-                int yield=rice_[u.node].wateredUntil>seconds() ? (milliPerSwing*3/2) : milliPerSwing;
-                u.carryRice=std::min(capRice,u.carryRice+yield);
-                events.push_back({Event::Harvest,u.owner,u.id,u.pos,1});
+                int yield=crop.wateredUntil>seconds() ? (milliPerSwing*3/2) : milliPerSwing;
+                int taken=std::min({yield,crop.stock,capRice-u.carryRice});
+                if (taken>0) {
+                    crop.stock-=taken; crop.lastHarvest=tick_; u.carryRice+=taken;
+                    events.push_back({Event::Harvest,u.owner,u.id,u.pos,1});
+                }
             }
         } else {
             if (u.node!=-2) { u.goal=waterPoint(u); u.node=-2; }
@@ -2117,7 +2238,8 @@ void World::think(Entity& u) {
         break;
     }
     case Order::WaterRice: {
-        if (u.node<0 || size_t(u.node)>=rice_.size()) { u.order=Order::Idle; break; }
+        if (u.node<0 || size_t(u.node)>=rice_.size() || !rice_[u.node].active ||
+            (rice_[u.node].owner>=0 && rice_[u.node].owner!=u.owner)) { u.order=Order::Idle; break; }
         const auto& clan=cat_.rules->clans.at(players_[u.owner].clan);
         int capWater=std::max(milliPerSwing,1000*clan.integer("PeasantMaxWaterCapacity"));
         if (u.carryWater<milliPerSwing) {
@@ -2142,13 +2264,13 @@ void World::think(Entity& u) {
             u.carryWater=std::max(0,u.carryWater-milliPerSwing);
             // Irrigate this rice plant and nearby crops within 4.0 units for 45 seconds (+50% harvest yield).
             for (auto& r : rice_) {
-                if (dist(r.pos,rpos)<=4.0f) r.wateredUntil=seconds()+45.f;
+                if (r.active && (r.owner<0 || r.owner==u.owner) && dist(r.pos,rpos)<=4.0f) r.wateredUntil=seconds()+45.f;
             }
             events.push_back({Event::Harvest,u.owner,u.id,rpos,3});
             // Find next nearest dry rice plant within 14 units; otherwise cycle back to water again.
             int nextNode=-1; float best=14.f;
             for (size_t i=0;i<rice_.size();++i) {
-                if (rice_[i].owner>=0 && rice_[i].owner!=u.owner) continue;
+                if (!rice_[i].active || (rice_[i].owner>=0 && rice_[i].owner!=u.owner)) continue;
                 if (rice_[i].wateredUntil>seconds()+15.f) continue;
                 float d=dist(rpos,rice_[i].pos);
                 if (d<best) { best=d; nextNode=int(i); }
@@ -2176,38 +2298,54 @@ void World::think(Entity& u) {
     }
     case Order::TameHorse: {
         auto* h=get(u.target);
-        if (!h || h->type!=cat_.horseWildType) { u.order=Order::Idle; break; }
-        if (!travel(u,h->pos,1.6f)) { moving=true; break; }
+        if (!h || h->type!=cat_.horseWildType || h->owner>=0 || !cat_.units.contains(cat_.horseTrainedType)) { u.order=Order::Idle; break; }
+        if (!travel(u,h->pos,1.6f) || dist(u.pos,h->pos)>1.8f) { moving=true; u.work=0; break; }
         u.anim=Anim::Harvest;
         if ((u.work+=Dt)>=2.5f) {
             u.work=0;
-            // Tamed horse: deliver to Stables if player has one, else becomes player's trained horse.
-            Entity* stables=nullptr;
-            for (auto& b : ents_) if (b.alive && b.complete && b.owner==u.owner && b.kind==Kind::Building && cat_.building(b.type).stables && b.storedHorses<4) { stables=&b; break; }
-            if (stables) {
-                h->alive=false;
-                stables->storedHorses++;
-            } else {
-                h->owner=u.owner;
-                if (cat_.horseTrainedType>=0) h->type=cat_.horseTrainedType;
-            }
+            h->owner=u.owner; h->type=cat_.horseTrainedType; h->maxHp=cat_.unit(h->type).hp;
+            h->hp=std::min(h->hp,h->maxHp); h->path.clear(); h->order=Order::Idle; h->run=false;
+            u.escortStable=nearestStable(u);
+            if (u.escortStable>=0) { h->escortHandler=u.id; u.order=Order::LeadHorse; }
+            else { u.order=Order::Idle; u.target=-1; }
             events.push_back({Event::Mount,u.owner,u.id,u.pos,1});
-            u.order=Order::Idle; u.target=-1;
+        }
+        break;
+    }
+    case Order::LeadHorse: {
+        auto* h=get(u.target);
+        if (!h || h->owner!=u.owner || h->escortHandler!=u.id) { u.order=Order::Idle; break; }
+        auto* b=get(u.escortStable);
+        if (!b || !b->complete || b->owner!=u.owner || b->storedHorses+int(b->produce.size())>=4) {
+            u.escortStable=nearestStable(u); b=get(u.escortStable);
+        }
+        if (!b) { h->escortHandler=-1; u.order=Order::Idle; u.target=-1; break; }
+        Vec2 door=edgeTowards(*b,u.pos);
+        // Let the horse catch up before continuing the escort.
+        if (dist(u.pos,h->pos)<3.f) moving=!travel(u,door,.8f);
+        if (dist(u.pos,door)<=1.5f && dist(h->pos,door)<=2.5f) {
+            ++b->storedHorses; b->stabledHealth.push_back(h->hp);
+            h->alive=false; h->escortHandler=-1;
+            events.push_back({Event::Mount,u.owner,b->id,b->pos,1});
+            u.order=Order::Idle; u.target=-1; u.escortStable=-1;
         }
         break;
     }
     case Order::MountHorse: {
         auto* t=get(u.target);
-        if (!t || u.mounted || k.mountType<0) { u.order=Order::Idle; break; }
+        if (!t || t->owner!=u.owner || t->hidden || u.mounted || k.mountType<0) { u.order=Order::Idle; break; }
         Vec2 at=t->kind==Kind::Building ? edgeTowards(*t,u.pos) : t->pos;
         if (!travel(u,at,1.6f)) { moving=true; break; }
-        if (t->kind==Kind::Building && cat_.building(t->type).stables && t->storedHorses>0) {
+        if (dist(u.pos,at)>2.f) { u.order=Order::Idle; break; }
+        if (t->kind==Kind::Building && t->complete && cat_.building(t->type).stables && t->storedHorses>0 && cat_.units.contains(cat_.horseTrainedType)) {
             t->storedHorses--;
-            u.mounted=true; u.horseHp=120.f;
+            u.mounted=true; u.horseHp=t->stabledHealth.empty() ? cat_.unit(cat_.horseTrainedType).hp : t->stabledHealth.front();
+            if (!t->stabledHealth.empty()) t->stabledHealth.pop_front();
+            u.abilityOn=false; resetCharge(u);
             events.push_back({Event::Mount,u.owner,u.id,u.pos,1});
-        } else if (t->kind==Kind::Unit && t->owner==u.owner && t->type==cat_.horseTrainedType) {
+        } else if (t->kind==Kind::Unit && t->escortHandler<0 && t->type==cat_.horseTrainedType) {
             t->alive=false;
-            u.mounted=true; u.horseHp=120.f;
+            u.mounted=true; u.horseHp=t->hp; u.abilityOn=false; resetCharge(u);
             events.push_back({Event::Mount,u.owner,u.id,u.pos,1});
         }
         u.order=Order::Idle; u.target=-1;

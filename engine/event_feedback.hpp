@@ -22,6 +22,7 @@ inline const char* eventName(Event::Type type) {
     case Event::GearSacrifice: return "GearSacrifice"; case Event::Contagion: return "Contagion";
     case Event::Companion: return "Companion"; case Event::Feral: return "Feral";
     case Event::Armor: return "Armor"; case Event::Blessing: return "Blessing";
+    case Event::Charge: return "Charge"; case Event::Trample: return "Trample";
     }
     return "Unknown";
 }
@@ -98,9 +99,10 @@ inline EventFeedback inspectEventFeedback(const World& world,const Map& terrain,
     case Event::SweepStarted: case Event::SweepHit: case Event::SummonExpired:
     case Event::GearSacrifice: case Event::Contagion: case Event::Companion:
     case Event::Feral: case Event::Armor: case Event::Blessing:
+    case Event::Charge: case Event::Trample: case Event::Mount:
         fog=floor=true; break;
     case Event::Attack: fog=true; break;
-    case Event::Ignite: case Event::Spawn: case Event::Defeat: case Event::Mount:
+    case Event::Ignite: case Event::Spawn: case Event::Defeat:
     case Event::Garrison: case Event::Upgrade: break;
     default: return fail("unknown event type");
     }

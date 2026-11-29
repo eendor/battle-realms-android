@@ -29,7 +29,7 @@ std::string utf8(View bytes) {
     return out;
 }
 
-uint32_t checksum(View bytes) {
+uint32_t crcUpdate(uint32_t value,View bytes) {
     static const auto table = [] {
         std::array<uint32_t, 256> crc{};
         for (uint32_t i = 0; i < crc.size(); ++i) {
@@ -39,10 +39,10 @@ uint32_t checksum(View bytes) {
         }
         return crc;
     }();
-    uint32_t value = ~0u;
     for (auto byte : bytes) value = table[(value ^ byte) & 255] ^ (value >> 8);
-    return ~value;
+    return value;
 }
+uint32_t checksum(View bytes) { return ~crcUpdate(~0u,bytes); }
 }
 
 std::string Reader::string() {
@@ -159,11 +159,42 @@ Archive::Archive(File file) : file_(std::move(file)) {
     }
 }
 
-Bytes Archive::read(const std::string& name) {
+const Member& Archive::member(const std::string& name) const {
     auto found = lookup_.find(canonical(name));
     require(found != lookup_.end(), "Missing archive member: " + name);
     require(found->second < entries_.size(), "Archive member index out of range: " + name);
-    const auto& e = entries_[found->second];
+    return entries_[found->second];
+}
+
+void Archive::verifyStream(const std::string& name) {
+    auto key=canonical(name);
+    if (verifiedStreams_.contains(key)) return;
+    const auto& e=member(name);
+    require(e.raw==e.stored,"Compressed archive member is not directly seekable");
+    uint64_t base=e.offset+(e.framed ? 12 : 0);
+    if (e.framed) {
+        auto header=range(e.offset,12); Reader h(header);
+        require(h.get<uint32_t>()==e.stored && h.get<uint32_t>()==e.raw && h.get<uint32_t>()==e.crc,
+                "Inconsistent stream member header");
+    }
+    uint32_t crc=~0u;
+    for (uint64_t at=0;at<e.raw;) {
+        size_t n=size_t(std::min<uint64_t>(65536,e.raw-at));
+        auto data=range(base+at,n); crc=crcUpdate(crc,data); at+=n;
+    }
+    require(~crc==e.crc,"Stream member checksum mismatch");
+    verifiedStreams_.emplace(key,true);
+}
+
+Bytes Archive::readSlice(const std::string& name,uint64_t offset,size_t size) {
+    const auto& e=member(name);
+    require(offset<=e.raw && size<=e.raw-offset && size<=65536,"Invalid stream member slice");
+    verifyStream(name);
+    return range(e.offset+(e.framed ? 12 : 0)+offset,size);
+}
+
+Bytes Archive::read(const std::string& name) {
+    const auto& e=member(name);
     auto bytes = range(e.offset, size_t(e.stored) + (e.framed ? 12 : 0));
     if (e.framed) {
         Reader h(bytes);

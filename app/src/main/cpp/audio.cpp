@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "audio_mix.hpp"
+#include "platform.hpp"
 #include <limits>
 
 namespace br {
@@ -13,7 +14,7 @@ Audio::Audio(const Rules& rules,const OpenAsset& open)
     auto index=[&](const char* path) {
         Library lib;
         try {
-            lib.archive=std::make_unique<Archive>(open(path));
+            lib.archive=std::make_shared<Archive>(open(path));
             for (auto& m : lib.archive->list()) {
                 auto c=canonical(m.path);
                 lib.names.emplace(c.substr(c.find_last_of('/')+1),m.path);
@@ -87,7 +88,7 @@ void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music) {
     SDL_LockAudioDevice(device_);
     struct Unlock { SDL_AudioDeviceID device; ~Unlock() { SDL_UnlockAudioDevice(device); } } unlock{device_};
     if (speech) std::erase_if(voices_,[](auto& v){ return v.speech; });  // one voice reply at a time
-    if (music) std::erase_if(voices_,[](auto& v){ return v.music; });
+    if (music) { std::erase_if(voices_,[](auto& v){ return v.music; }); musicStream_.reset(); }
     if (voices_.size()>=24) voices_.erase(voices_.begin()+(voices_.front().music ? 1 : 0));
     voices_.push_back({std::move(clip),0,gain,loop,speech,music});
     ++played_;
@@ -110,6 +111,14 @@ void Audio::mix(void* self,Uint8* out,int bytes) {
             for (size_t i=0;i<count && nextPcmSample(*v.clip,v.at,v.loop,sample);++i)
                 acc[i]+=sample*v.gain;
         }
+        auto streamMix=[&](auto& s,float duck) {
+            if (!s) return;
+            int16_t sample{};
+            for (size_t i=0;i<count && s->next(sample);++i) acc[i]+=sample*s->gain*duck;
+        };
+        bool speaking=a.dialogueStream_ && a.dialogueStream_->count>0;
+        streamMix(a.musicStream_,speaking ? .4f : 1.f);
+        streamMix(a.dialogueStream_,1.f);
         for (size_t i=0;i<count;++i) dst[offset+i]=int16_t(std::clamp(acc[i],-32768.f,32767.f));
         offset+=count;
     }
@@ -117,13 +126,78 @@ void Audio::mix(void* self,Uint8* out,int bytes) {
     if (bytes%2) out[bytes-1]=0;
 }
 
+bool Audio::stream(Library& lib,const std::string& name,float gain,bool loop,bool music) {
+    if (!device_ || !lib.archive || name.empty()) return false;
+    auto it=lib.names.find(name);
+    if (it==lib.names.end()) return false;
+    try {
+        auto archive=lib.archive; auto path=it->second;
+        const auto& member=archive->member(path);
+        WaveStream::Source source;
+        if (member.raw==member.stored) {
+            archive->verifyStream(path);
+            source=[archive,path](uint64_t at,size_t n){return archive->readSlice(path,at,n);};
+        } else {
+            // A compressed H2O member must be expanded as an encoded WAV first;
+            // PCM decoding still happens incrementally, never as a full track.
+            auto encoded=std::make_shared<Bytes>(archive->read(path));
+            source=[encoded](uint64_t at,size_t n) {
+                require(at<=encoded->size() && n<=encoded->size()-at && n<=65536,"Invalid encoded audio slice");
+                return Bytes(encoded->begin()+size_t(at),encoded->begin()+size_t(at)+n);
+            };
+        }
+        auto v=std::make_unique<StreamVoice>();
+        v->decoder=std::make_unique<WaveStream>(std::move(source),member.raw); v->gain=gain; v->loop=loop;
+        auto initial=v->decoder->read(v->pcm.size(),loop);
+        if (initial.empty()) { warn("audio_stream_empty "+name); return false; }
+        std::copy(initial.begin(),initial.end(),v->pcm.begin()); v->count=initial.size();
+        v->done=!loop && v->decoder->eof();
+        SDL_LockAudioDevice(device_);
+        if (music) {
+            std::erase_if(voices_,[](auto& voice){return voice.music;});
+            musicStream_=std::move(v);
+        } else {
+            std::erase_if(voices_,[](auto& voice){return voice.speech;});
+            dialogueStream_=std::move(v);
+        }
+        SDL_UnlockAudioDevice(device_);
+        ++decoded_; ++played_;
+        logInfo("audio_streamed kind=%s member=%s direct=%d",music ? "music" : "dialogue",name.c_str(),int(member.raw==member.stored));
+        return true;
+    } catch (const std::exception& e) { warn("audio_stream "+name+" "+e.what()); return false; }
+}
+
+void Audio::pump() {
+    if (!device_) return;
+    // Disk IO/decoding stays on the game thread. The SDL callback only consumes
+    // the fixed-capacity PCM queues. Hold the lock only while copying samples.
+    auto fill=[&](std::unique_ptr<StreamVoice>& v) {
+        if (!v || v->done) return;
+        SDL_LockAudioDevice(device_);
+        size_t space=v->pcm.size()-v->count;
+        SDL_UnlockAudioDevice(device_);
+        if (space<8192) return;
+        try {
+            auto pcm=v->decoder->read(std::min<size_t>(space,16384),v->loop);
+            SDL_LockAudioDevice(device_);
+            size_t tail=(v->head+v->count)%v->pcm.size();
+            for (int16_t s:pcm) { v->pcm[tail]=s; tail=(tail+1)%v->pcm.size(); }
+            v->count+=pcm.size();
+            SDL_UnlockAudioDevice(device_);
+            v->done=pcm.empty() || (!v->loop && v->decoder->eof());
+        } catch (const std::exception& e) { warn(std::string("audio_stream_decode ")+e.what()); v->done=true; }
+    };
+    fill(musicStream_); fill(dialogueStream_);
+}
+
 void Audio::music(int clan,bool combat) {
+    pump();
     auto tracks=bank_.music(clan);
     if (tracks.empty()) return;
     auto name=canonical(tracks[size_t(clan)%tracks.size()]+(combat ? "_Combat.wav" : "_Normal.wav"));
     if (name==track_) return;
     track_=name;
-    play(load(music_,name,false),.45f,true,false,true);
+    if (!stream(music_,name,.45f,true,true)) play(load(music_,name,false),.45f,true,false,true);
 }
 void Audio::speech(int unitType,SoundBank::Voice voice,float volume) {
     play(load(speech_,bank_.speech(unitType,voice,next())),volume,false,true,false);
@@ -178,7 +252,7 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
     if (!device_ || archivePath.empty()) return;
     try {
         Library lib;
-        lib.archive=std::make_unique<Archive>(open(archivePath));
+        lib.archive=std::make_shared<Archive>(open(archivePath));
         std::string hint=canonical(wavHint), pick;
         for (const auto& m : lib.archive->list()) {
             auto c=canonical(m.path);
@@ -187,7 +261,12 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
             if (pick.empty()) pick=c;
             if (!hint.empty() && c.find(hint)!=c.npos) { pick=c; break; }
         }
-        if (!pick.empty()) play(load(lib,pick,false),1.f,false,true,false);
+        if (!pick.empty() && !stream(lib,pick,1.f,false,false)) {
+            SDL_LockAudioDevice(device_);
+            dialogueStream_.reset();
+            SDL_UnlockAudioDevice(device_);
+            play(load(lib,pick,false),1.f,false,true,false);
+        }
     } catch (const std::exception& e) {
         warn("dialogue_audio "+archivePath+" "+e.what());
     }

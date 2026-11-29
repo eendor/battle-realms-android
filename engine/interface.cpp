@@ -56,6 +56,35 @@ Lfx parseLfx(View bytes) {
     return fx;
 }
 
+std::vector<ParticleSample> sampleEmitter(const EmitterSpec& raw,float age,uint32_t seed,size_t limit) {
+    if (!std::isfinite(age) || age<0 || !limit) return {};
+    auto bound=[](float v,float fallback,float lo,float hi) {
+        return std::isfinite(v) ? std::clamp(v,lo,hi) : fallback;
+    };
+    const float rate=bound(raw.rate,3,0,50), life=bound(raw.lifetime,.8f,.02f,10);
+    if (rate<=0) return {};
+    const float velocity=bound(raw.speed,.5f,0,20);
+    const float gravity=bound(raw.gravity,0,-20,20);
+    const double count=std::floor(double(age)*rate);
+    double newest=count/rate;
+    size_t slots=std::min<size_t>(limit,64);
+    std::vector<ParticleSample> out; out.reserve(slots);
+    for (size_t i=0;i<slots && newest>=0;++i,newest-=1./rate) {
+        float t=float(double(age)-newest);
+        if (t>=life) break;
+        float f=std::clamp(t/life,0.f,1.f);
+        uint32_t roll=seed*1664525u+uint32_t(std::fmod(std::max(0.,count-double(i)),4294967296.))*1013904223u;
+        float angle=float(roll%6283)*.001f;
+        ParticleSample s;
+        s.offset={std::cos(angle)*velocity*t,std::sin(angle)*velocity*t,velocity*t+gravity*t*t*.5f};
+        s.age=t; s.phase=roll;
+        s.scale=std::lerp(bound(raw.startScale,.8f,.05f,5),bound(raw.endScale,1.2f,.05f,5),f);
+        s.alpha=std::lerp(bound(raw.startAlpha,1,0,1),bound(raw.endAlpha,0,0,1),f);
+        out.push_back(s);
+    }
+    return out;
+}
+
 std::array<float,4> WorldSprite::frame(float seconds,uint32_t phase) const {
     if (frames.empty()) return {0,0,1,1};
     double elapsed=std::isfinite(seconds) ? std::max(0.f,seconds) : 0.f;

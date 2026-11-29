@@ -43,6 +43,9 @@ Weapon Catalog::weapon(int type) const {
 Catalog Catalog::build(const Rules& rules) {
     Catalog c;
     c.rules=&rules;
+    c.cropCapacity=int(std::clamp(num(rules.world,"CropStock",60),5.,10000.)*1000);
+    c.cropGrowPerTick=int(std::clamp(num(rules.world,"CropRegrowPerSecond",.2),.02,10.)*1000/TickHz);
+    c.cropWaterGrowPerTick=int(std::clamp(num(rules.world,"WateredCropRegrowPerSecond",.6),.02,20.)*1000/TickHz);
     auto descriptor=[&](int model) -> std::string {
         if (model<0 || !rules.models.contains(model)) return {};
         return rules.models.at(model).text("FileName");
@@ -246,6 +249,10 @@ Catalog Catalog::build(const Rules& rules) {
         u.attacks=whole(r,"AttackCapable",1)!=0 && (u.melee.valid() || u.missile.valid());
         u.peasant=u.cls==rules.peasantClass; u.hero=heroes.contains(id);
         u.mountType=whole(r,"Mount",-1);
+        u.mountSpeed=std::clamp(float(num(r,"MountedSpeedMultiplier",1.55)),1.f,3.f);
+        u.chargeBonus=std::clamp(float(num(r,"MountedChargeBonus",.5)),0.f,3.f);
+        u.chargeDistance=std::clamp(float(num(r,"MountedChargeDistance",4)),1.f,20.f);
+        u.trampleDamage=std::clamp(float(num(r,"MountedTrampleDamage",6)),0.f,100.f);
         u.canEnterWatchtower=whole(r,"CanEnterWatchtower",0)!=0;
         u.spooksHorses=whole(r,"SpooksHorses",0)!=0;
         u.numOwnedWolves=whole(r,"NumOwnedWolves",0);

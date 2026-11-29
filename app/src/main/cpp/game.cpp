@@ -290,12 +290,26 @@ private:
             name=fallback;
             layers=&effects_->effect(name);
         }
+        EmitterSpec emitter;
+        if (auto it=m_.rules.effects.find(id); it!=m_.rules.effects.end()) {
+            const auto& row=it->second;
+            auto value=[&](const char* key,float fallback){return row.contains(key) ? float(row.number(key)) : fallback;};
+            emitter.rate=value("EmitterRate",emitter.rate);
+            emitter.lifetime=value("EmitterLifetime",emitter.lifetime);
+            emitter.speed=value("EmitterSpeed",emitter.speed);
+            emitter.gravity=value("EmitterGravity",emitter.gravity);
+            emitter.startScale=value("EmitterStartScale",emitter.startScale);
+            emitter.endScale=value("EmitterEndScale",emitter.endScale);
+            emitter.startAlpha=value("EmitterStartAlpha",emitter.startAlpha);
+            emitter.endAlpha=value("EmitterEndAlpha",emitter.endAlpha);
+        }
         bool drawn=false; size_t i=0;
         for (const auto* asset:*layers) {
             if (i>=8) break;
-            float a=float(i)*2.39996f;
-            Vec3 p{at.x+std::cos(a)*width*.10f,at.y+std::sin(a)*width*.10f,at.z+.25f+float(i)*.13f};
-            drawn=renderer_->sprite(*asset,p,width,age,{1,1,1,alpha},false,uint32_t(i)) || drawn;
+            for (auto& particle:sampleEmitter(emitter,age,uint32_t(i+1),3)) {
+                Vec3 p=at+particle.offset*width+Vec3{0,0,.25f+float(i)*.13f};
+                drawn=renderer_->sprite(*asset,p,width*particle.scale,particle.age,{1,1,1,alpha*particle.alpha},false,particle.phase) || drawn;
+            }
             ++i;
         }
         if (drawn && loggedFx_.insert(name).second)
@@ -304,7 +318,7 @@ private:
             const auto& warning=effects_->warnings[effectWarningsLogged_++];
             if (effectWarningsLogged_<=25) logWarn("world_effect_warning %s",warning.c_str());
         }
-        return drawn;
+        return drawn || (!layers->empty() && emitter.rate==0);
     }
     std::unique_ptr<Audio> audio_;
     size_t audioWarningsLogged_{};
@@ -884,15 +898,19 @@ void Game::drawWorld() {
     // Rice crops: the game's Rice.UVA sprite on crossed alpha-tested quads, turned per plant.
     for (size_t i=0;i<world.rice().size();++i) {
         const auto& r=world.rice()[i];
-        if (!world.explored(me(),r.pos)) continue;
+        if (!r.active || !world.explored(me(),r.pos)) continue;
         Vec3 at{r.pos.x,r.pos.y,m_.terrain.map.floor(r.pos.x,r.pos.y)};
         if (r.wateredUntil>world.seconds()) {
             float pulse=0.7f+0.3f*std::sin(t*4.f+float(i));
             if (!worldSprite("Water_Ripple.uva",at,1.6f,t,{1,1,1,.7f*pulse},true,uint32_t(i)))
                 renderer_->disc({at.x,at.y,at.z+0.08f},0.72f,{.22f,.72f,1.f,.32f*pulse},true);
         }
-        if (riceModel_) renderer_->model({riceModel_,at,float(i*2654435761u%628)*.01f,0,Anim::Idle});
-        else renderer_->disc(at,.55f,{.62f,.78f,.22f,.85f},true);
+        float growth=std::clamp(r.fullness(),0.f,1.f);
+        if (riceModel_ && growth>.01f) {
+            DrawModel crop{riceModel_,at,float(i*2654435761u%628)*.01f,0,Anim::Idle};
+            crop.scale={.5f+.5f*growth,.5f+.5f*growth,.15f+.85f*growth};
+            renderer_->model(crop);
+        } else if (!riceModel_ && growth>.01f) renderer_->disc(at,.55f*growth,{.62f,.78f,.22f,.85f},true);
     }
     std::set<int> sel(selection_.begin(),selection_.end());
     for (auto& e : world.entities()) {
@@ -1625,6 +1643,13 @@ void Game::drawCard(const Button& b) {
                         if (Sprite p=unitPortrait(gu->type)) { cv.image(p.tex,gx,by,gp,gp,p.uv); gx+=gp+F*.25f; }
                     }
                 }
+            } else if (k.riceField) {
+                int stock=0, capacity=0;
+                for (const auto& r:w().rice()) if (r.active && r.field==e->id) { stock+=r.stock; capacity+=r.capacity; }
+                cardText(tx,by,"Crop stock: "+std::to_string(stock/1000)+"/"+std::to_string(capacity/1000),F*.56f,{.8f,1,.55f,1});
+                by+=F*.76f;
+                drawBar(tx,by,tw,bh,float(stock)/std::max(1,capacity),{.65f,.9f,.4f,1},true);
+                by+=bh*1.18f;
             } else if (k.stables) {
                 cardText(tx,by,"Stabled Horses: "+std::to_string(e->storedHorses)+"/4",F*.6f,{1,.92f,.7f,1});
                 by+=F*.85f;
@@ -1896,7 +1921,7 @@ void Game::command(Vec2 p,int target,bool forced) {
     if (!peasants.empty() && peasants.size()==units.size()) {
         const auto& rice=w().rice();
         bool carryingWater=std::any_of(peasants.begin(),peasants.end(),[&](int id){ auto* e=w().get(id); return e && e->carryWater>0; });
-        for (size_t i=0;i<rice.size();++i) if (std::hypot(rice[i].pos.x-at.x,rice[i].pos.y-at.y)<2.2f) {
+        for (size_t i=0;i<rice.size();++i) if (rice[i].active && (rice[i].owner<0 || rice[i].owner==me()) && std::hypot(rice[i].pos.x-at.x,rice[i].pos.y-at.y)<2.2f) {
             if (carryingWater) {
                 issue({Command::WaterRice,0,peasants,rice[i].pos,int(i)}); mark(p,false,-1); voice(SoundBank::Voice::Walk); return;
             }
@@ -1939,11 +1964,12 @@ void Game::tapWorld(Vec2 p,bool doubleTap) {
                 int node=-1; float best=4.f;
                 const auto& rice=w().rice();
                 for (size_t i=0;i<rice.size();++i) {
+                    if (!rice[i].active || (rice[i].owner>=0 && rice[i].owner!=me())) continue;
                     float d=std::hypot(rice[i].pos.x-g.x,rice[i].pos.y-g.y);
                     if (d<best) { best=d; node=int(i); }
                 }
                 issue({Command::WaterRice,0,peasants,{g.x,g.y},node});
-                toast("Watering rice crops (+50% yield)");
+                toast("Watering crops: faster regrowth, +50% harvest");
             }
             mark(p,false,target); voice(SoundBank::Voice::Walk);
         }
@@ -2570,6 +2596,15 @@ void Game::events() {
             break;
         case Event::Blessing:
             abilityFx(Renderer::AbilityVisual::Cleanse,{.6f,1,.5f,.95f},1.4f,.8f,"Healing_Glow.LFX"); cue(Audio::AbilityCue::Blessing);
+            break;
+        case Event::Charge: case Event::Trample:
+            abilityFx(Renderer::AbilityVisual::Sweep,{.95f,.75f,.42f,.85f},ev.type==Event::Charge ? 2.f : 1.2f,.45f,"smoke.UVA");
+            cue(Audio::AbilityCue::Sweep); combatUntil_=clock_+12;
+            break;
+        case Event::Mount:
+            abilityFx(Renderer::AbilityVisual::Aura,{.85f,.76f,.45f,.8f},1.2f,.6f,"glow.UVA");
+            cue(Audio::AbilityCue::Companion);
+            if (ev.player==viewer) toast(ev.value ? "Horse acquired" : "Dismounted");
             break;
         case Event::Attack:
             if (feedback.visible) {
