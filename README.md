@@ -7,6 +7,7 @@
 [![SDL2](https://img.shields.io/badge/SDL2-2.32.10-17365D)](#build-and-install)
 [![Modes](https://img.shields.io/badge/Modes-Campaign%20%7C%202--8P%20Skirmish%20%7C%20LAN-8B0000)](#milestones)
 [![Download APK](https://img.shields.io/badge/Download-Pre--release%20APK%20(GDrive)-4285F4?logo=googledrive&logoColor=white)](https://drive.google.com/file/d/1zNhE2sGRxV9BQk9jhnwuqktvf2GaNK7x/view?usp=sharing)
+[![Game Files](https://img.shields.io/badge/Download-Game%20Files%20ZIP%20(GDrive)-34A853?logo=googledrive&logoColor=white)](https://drive.google.com/file/d/1h8JFm51IHtbqGuicU9IwBGejsFtgOPKz/view?usp=sharing)
 
 A clean-room, native `arm64-v8a` Android engine for **Battle Realms: Zen Edition** supporting **2–8 player Skirmish**, **Campaign Stories** (Kenji's Journey — Dragon & Serpent paths, Winter of the Wolf, Tutorials), and **LAN Multiplayer**. It does not emulate the Windows game: terrain, models, animation, simulation, AI, networking, audio, and the touch HUD are reimplemented in C++20 on OpenGL ES 3 and SDL2.
 
@@ -14,6 +15,7 @@ A clean-room, native `arm64-v8a` Android engine for **Battle Realms: Zen Edition
 
 Looking to test the latest `v0.5-prerelease` build on an ARM64 Android phone or tablet?
 - **Download APK (Google Drive):** [BattleRealms-debug.apk (`v0.5-prerelease`)](https://drive.google.com/file/d/1zNhE2sGRxV9BQk9jhnwuqktvf2GaNK7x/view?usp=sharing)
+- **Download Game Files (Google Drive):** [BattleRealms-Android-GameFiles.zip](https://drive.google.com/file/d/1h8JFm51IHtbqGuicU9IwBGejsFtgOPKz/view?usp=sharing) *(for lean/source builds or manual folder setup)*
 - **Releases:** See [GitHub Releases](https://github.com/eendor/battle-realms-android/releases) for full pre-release notes and feedback checklist.
 
 *(Requires Android 7.0 / API 24+ on `arm64-v8a` with OpenGL ES 3.0+.)*
