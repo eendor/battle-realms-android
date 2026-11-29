@@ -233,11 +233,19 @@ Vec3 Map::terrainUV(int x,int y,int corner) const {
 float Map::floor(float x, float y) const {
     if (!std::isfinite(x)) x = 0;
     if (!std::isfinite(y)) y = 0;
+    return tryFloor(x,y).value_or(0.f);
+}
+std::optional<float> Map::tryFloor(float x,float y) const {
+    if (!std::isfinite(x) || !std::isfinite(y) || width<2 || height<2 ||
+        size_t(width)>tiles.size()/size_t(height)) return std::nullopt;
     float u = std::clamp(x/tileSize,0.f,float(width-1)), v = std::clamp(y/tileSize,0.f,float(height-1));
     int i = std::min(int(u),width-2), j = std::min(int(v),height-2);
     u -= i; v -= j;
-    float a = at(i,j).z, b = at(i+1,j).z, c = at(i,j+1).z, d = at(i+1,j+1).z;
-    return u+v <= 1 ? a + u*(b-a) + v*(c-a) : d + (1-u)*(c-d) + (1-v)*(b-d);
+    const size_t index=size_t(j)*width+i;
+    float a=tiles[index].z, b=tiles[index+1].z, c=tiles[index+width].z, d=tiles[index+width+1].z;
+    float z=u+v <= 1 ? a + u*(b-a) + v*(c-a) : d + (1-u)*(c-d) + (1-v)*(b-d);
+    if (!std::isfinite(z)) return std::nullopt;
+    return z;
 }
 
 Vec2 Map::villageSite() const {

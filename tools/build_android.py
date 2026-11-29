@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import math
 import os
 import shutil
 import subprocess
@@ -31,30 +32,71 @@ LOCAL_ICON_RES = PORT / "app" / "build" / "generated-res"
 
 def stage_local_icon(source: Path, resources: Path = LOCAL_ICON_RES):
     """Stage original or authorized local artwork only for an opt-in APK."""
-    if source.suffix.lower() not in {".png", ".ico"}:
-        raise ValueError("Local launcher artwork must be a PNG or ICO file")
+    if source.suffix.lower() not in {".jpg", ".jpeg", ".png", ".ico"}:
+        raise ValueError("Local launcher artwork must be a JPEG, PNG or ICO file")
     try:
         from PIL import Image, ImageChops, ImageDraw, ImageOps
     except ImportError as e:
-        raise RuntimeError("Pillow is required for --local-icon") from e
+        raise RuntimeError("Pillow is required for --icon-file (python -m pip install Pillow)") from e
     with Image.open(source) as image:
-        if image.format not in {"PNG", "ICO"}:
-            raise ValueError("The local icon file does not contain PNG or ICO artwork")
-        # Keep the entire supplied image inside the Android xxxhdpi icon.
-        image = ImageOps.contain(image.convert("RGBA"), (192, 192), Image.Resampling.LANCZOS)
-    icon = Image.new("RGBA", (192, 192))
+        if image.format not in {"JPEG", "PNG", "ICO"}:
+            raise ValueError("The local icon file does not contain JPEG, PNG or ICO artwork")
+        is_jpeg = image.format == "JPEG"
+        rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        image = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+        image.alpha_composite(rgba)
+    # Find non-black artwork, ignoring very dark JPEG compression artifacts.
+    # Crop only the surrounding border, retaining all pixels inside the bounds.
+    red, green, blue = image.convert("RGB").split()
+    brightness = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    threshold = 12 if is_jpeg else 0
+    bounds = brightness.point(lambda value: 255 if value > threshold else 0).getbbox()
+    if bounds is None:
+        raise ValueError("The local icon contains no non-black artwork")
+    image = image.crop(bounds)
+    # Fit within the centered 66% zone; additionally respect Android's
+    # 66dp circular safe area inside the 108dp layer (432px at xxxhdpi).
+    foreground = Image.new("RGBA", (432, 432))
+    scale = min(432 * .66 / max(image.size), 264 / math.hypot(*image.size))
+    safe = image.resize(tuple(max(1, int(d * scale)) for d in image.size), Image.Resampling.LANCZOS)
+    foreground.alpha_composite(safe, ((432 - safe.width) // 2, (432 - safe.height) // 2))
+    drawable = resources / "drawable-xxxhdpi"
+    drawable.mkdir(parents=True, exist_ok=True)
+    foreground.save(drawable / "ic_launcher_foreground.png")
+    adaptive = resources / "mipmap-anydpi-v26"
+    adaptive.mkdir(parents=True, exist_ok=True)
+    xml = ('<?xml version="1.0" encoding="utf-8"?>\n'
+           '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+           '    <background android:drawable="@color/ic_launcher_background"/>\n'
+           '    <foreground android:drawable="@drawable/ic_launcher_foreground"/>\n'
+           '</adaptive-icon>\n')
+    for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        (adaptive / name).write_text(xml, encoding="utf-8")
+    values = resources / "values"
+    values.mkdir(parents=True, exist_ok=True)
+    (values / "launcher_colors.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<resources><color name="ic_launcher_background">#000000</color></resources>\n',
+        encoding="utf-8")
+    image = ImageOps.contain(image, (192, 192), Image.Resampling.LANCZOS)
+    icon = Image.new("RGBA", (192, 192), (0, 0, 0, 255))
     icon.alpha_composite(image, ((192 - image.width) // 2, (192 - image.height) // 2))
     output = resources / "mipmap-xxxhdpi"
     output.mkdir(parents=True, exist_ok=True)
-    icon.save(output / "ic_launcher_local.png")
+    icon.save(output / "ic_launcher.png")
     # Antialias the round presentation without changing the source file.
     circle = Image.new("L", (768, 768))
     ImageDraw.Draw(circle).ellipse((0, 0, 767, 767), fill=255)
     round_icon = icon.copy()
     round_icon.putalpha(ImageChops.multiply(icon.getchannel("A"),
                                            circle.resize(icon.size, Image.Resampling.LANCZOS)))
-    round_icon.save(output / "ic_launcher_local_round.png")
-    return output
+    round_icon.save(output / "ic_launcher_round.png")
+    # Clean only the old staging filenames, not any user-supplied source.
+    for name in ("ic_launcher_local.png", "ic_launcher_local_round.png"):
+        stale = output / name
+        if stale.resolve() != source.resolve():
+            stale.unlink(missing_ok=True)
+    return resources
 
 
 def prepare_sdl():
@@ -111,15 +153,18 @@ if __name__ == "__main__":
                      help="bundle the complete Battle Realms game files uncompressed inside the APK")
     cli.add_argument("--game-dir", type=Path, default=GAME,
                      help="path to the Battle Realms installation directory (default: parent of android_port)")
-    cli.add_argument("--local-icon", nargs="?", type=Path, const=PORT / "local-icon.png",
-                     help="opt in to original/authorized local PNG or ICO artwork (default: local-icon.png or local-icon.ico)")
+    icons = cli.add_mutually_exclusive_group()
+    icons.add_argument("--icon-file", type=Path,
+                       help="use a local JPEG, PNG or ICO launcher image instead of the default vector")
+    icons.add_argument("--local-icon", nargs="?", type=Path, const=PORT / "local-icon.png",
+                     help="opt in to original/authorized local JPEG, PNG or ICO artwork (default: local-icon.png or local-icon.ico)")
     args = cli.parse_args()
-    if args.local_icon is not None:
-        source = args.local_icon
-        if source == PORT / "local-icon.png" and not source.is_file():
+    source = args.icon_file if args.icon_file is not None else args.local_icon
+    if source is not None:
+        if args.icon_file is None and source == PORT / "local-icon.png" and not source.is_file():
             source = PORT / "local-icon.ico"
         if not source.is_file():
-            cli.error("--local-icon requires a local PNG or ICO image you are authorized to use")
+            cli.error("--icon-file requires a local JPEG, PNG or ICO image you are authorized to use")
         print(f"Local launcher resources: {stage_local_icon(source)}")
     prepare_sdl()
     if args.bundle:
@@ -135,7 +180,7 @@ if __name__ == "__main__":
     cmd = [str(wrapper), "assembleDebug", "--console=plain"]
     if args.bundle:
         cmd.append("-PbundleGameFiles=true")
-    if args.local_icon is not None:
+    if source is not None:
         cmd.append("-PlocalLauncherIcon=true")
     if args.offline:
         cmd.append("--offline")

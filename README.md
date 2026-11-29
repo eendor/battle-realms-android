@@ -85,11 +85,18 @@ Requirements:
 
 ```sh
 python tools/build_android.py              # lean source-only APK (fetches checksum-verified SDL2 2.32.10)
+python tools/build_android.py --icon-file "C:/path/to/my-icon.jpg" # local JPEG, PNG or ICO (requires Pillow)
 python tools/build_android.py --bundle     # optional local APK with your game files bundled uncompressed
 adb -s <device-serial> install --no-streaming -r app/build/outputs/apk/debug/BattleRealms-debug.apk
 ```
 
 The APK targets `arm64-v8a` with minimum SDK 24 and target SDK 35.
+
+The checked-in original vector launcher is the default. For a personal build,
+`--icon-file` generates adaptive and legacy icons under the ignored
+`app/build/generated-res/` directory. Non-black artwork is fitted to the centered
+adaptive safe zone on solid black, preserving its proportions; the supplied image is not modified.
+Omit the flag to restore the vector launcher, even if generated files remain.
 
 ### Checks against your installation
 

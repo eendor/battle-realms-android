@@ -8,6 +8,7 @@
 #include "platform.hpp"
 #include "renderer.hpp"
 #include "visual_fx.hpp"
+#include "event_feedback.hpp"
 #include "chrome.hpp"
 #include "skin.hpp"
 #include <chrono>
@@ -264,11 +265,15 @@ private:
     std::unique_ptr<Renderer> renderer_;
     std::unique_ptr<Audio> audio_;
     size_t audioWarningsLogged_{};
-    void logAudioWarnings() {
+    void logAudioWarnings(const Event* ev=nullptr) {
         if (!audio_) return;
         const auto& warnings=audio_->warnings();
-        while (audioWarningsLogged_<warnings.size())
-            logWarn("audio_warning %s",warnings[audioWarningsLogged_++].c_str());
+        while (audioWarningsLogged_<warnings.size()) {
+            const auto& warning=warnings[audioWarningsLogged_++];
+            if (ev) logWarn("audio_warning event=%s entity=%d value=%d player=%d %s",
+                            eventName(ev->type),ev->entity,ev->value,ev->player,warning.c_str());
+            else logWarn("audio_warning %s",warning.c_str());
+        }
     }
     std::map<int,const Model*> unitModel_, buildingModel_;
     Camera cam_;
@@ -2251,32 +2256,42 @@ void Game::handle(const SDL_Event& e) {
 // ------------------------------------------------------------ loop
 void Game::events() {
     auto& world=w();
-    const auto& cat=m_.catalog;
-    for (auto& ev : world.events) {
+    const int viewer=me();
+    for (const auto& ev : world.events) {
+        auto report=[&](const char* issue) {
+            logWarn("event_bounds type=%s(%d) entity=%d value=%d player=%d viewer=%d issue=%s",
+                    eventName(ev.type),int(ev.type),ev.entity,ev.value,ev.player,viewer,issue);
+        };
+        const auto feedback=inspectEventFeedback(world,m_.terrain.map,ev,viewer);
+        if (feedback.issue) { report(feedback.issue); continue; }
+        // Feedback is non-authoritative; protect the match from a malformed
+        // notification while retaining an exact diagnostic if a lookup regresses.
+        try {
         switch (ev.type) {
         case Event::Died:
-            if (ev.entity>=0 && size_t(ev.entity)<world.entities().size() && world.entities()[ev.entity].kind==Kind::Unit) {
-                const auto& d=world.entities()[ev.entity];
-                if (d.corpseLeft>0 && cat.unit(d.type).organic && world.visible(me(),d.pos)) {
+            if (feedback.unit && feedback.visible) {
+                const auto& d=*feedback.subject;
+                if (d.corpseLeft>0 && feedback.unit->organic) {
                     if (++bloodPools_<=3) logInfo("blood_pool entity=%d lifetime=%.1f",d.id,d.corpseLeft);
                 }
-                if (audio_ && world.visible(me(),d.pos) && d.id%3==0) audio_->speech(d.type,SoundBank::Voice::Death,.7f);
+                if (audio_ && d.id%3==0) audio_->speech(d.type,SoundBank::Voice::Death,.7f);
             }
             break;
         case Event::Hit:
-            if (world.visible(me(),ev.pos)) {
+            if (feedback.visible) {
                 combatUntil_=clock_+12;
-                const Entity* victim=ev.entity>=0 && size_t(ev.entity)<world.entities().size() ? &world.entities()[ev.entity] : nullptr;
-                Vec3 point{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+1.1f};
-                if (victim && victim->kind==Kind::Unit && cat.unit(victim->type).organic && ev.damage>0) {
+                Vec3 point{ev.pos.x,ev.pos.y,feedback.ground+1.1f};
+                if (feedback.unit && feedback.unit->organic && ev.damage>0) {
                     if (bloodBursts_.size()<64) bloodBursts_.push_back({point,ev.direction,ev.damage,clock_,uint32_t(ev.entity)^uint32_t(world.tick())});
                     if (++bloodHits_<=3) logInfo("blood_hit entity=%d damage=%.2f direction=%.2f,%.2f",ev.entity,ev.damage,ev.direction.x,ev.direction.y);
-                } else if (victim && victim->kind==Kind::Building && ev.damage>0) {
-                    const auto& k=cat.building(victim->type);
+                } else if (feedback.building && ev.damage>0) {
+                    const auto& k=*feedback.building;
                     float r=std::max(.5f,.5f*std::max(k.hi.x-k.lo.x,k.hi.y-k.lo.y));
                     point.x-=ev.direction.x*r*.73f;
                     point.y-=ev.direction.y*r*.73f;
-                    point.z=m_.terrain.map.floor(point.x,point.y)+std::clamp(r*.65f,.8f,2.5f);
+                    const auto z=m_.terrain.map.tryFloor(point.x,point.y);
+                    if (!z) { report("building hit terrain sample invalid"); break; }
+                    point.z=*z+std::clamp(r*.65f,.8f,2.5f);
                     if (buildingHits_.size()>=64) buildingHits_.erase(buildingHits_.begin());
                     buildingHits_.push_back({ev.entity,point,ev.direction,ev.damage,clock_,r,
                                              uint32_t(ev.entity)^uint32_t(world.tick())});
@@ -2284,50 +2299,67 @@ void Game::events() {
                 if (audio_) {
                     Vec2 s=norm(project({ev.pos.x,ev.pos.y,0}));
                     float vol=(s.x>-.2f && s.x<1.2f && s.y>-.2f && s.y<1.2f) ? 1.f : .35f;
-                    audio_->impact(ev.value,victim && victim->kind==Kind::Building,vol);
+                    audio_->impact(ev.value,feedback.building!=nullptr,vol);
                 }
             }
             break;
         case Event::Explosion:
-            if (world.visible(me(),ev.pos) && fx_.size()<48) {
+            if (feedback.visible && fx_.size()<48) {
                 combatUntil_=clock_+12;
-                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+.12f},clock_,.65f,float(ev.value)/100.f,{1.f,.5f,.1f,1.f},true});
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,.65f,float(ev.value)/100.f,{1.f,.5f,.1f,1.f},true});
             }
             break;
         case Event::Ignite:
             if (ev.player==me()) toast("Fire is spreading!");
             break;
         case Event::Harvest:
-            if (ev.value==3 && world.visible(me(),ev.pos) && fx_.size()<48) {
-                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+0.25f},clock_,0.75f,1.5f,{.28f,.78f,1.f,.9f}});
+            if (ev.value==3 && feedback.visible && fx_.size()<48) {
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+0.25f},clock_,0.75f,1.5f,{.28f,.78f,1.f,.9f}});
             }
             break;
         case Event::Magic:
-            if (world.visible(me(),ev.pos) && fx_.size()<48) {
+            if (feedback.visible && fx_.size()<48) {
                 Color mc=ev.value==0 ? Color{.35f,1.f,.55f,.9f} : Color{.72f,.45f,1.f,.9f};
-                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+0.9f},clock_,0.85f,1.8f,mc});
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+0.9f},clock_,0.85f,1.8f,mc});
             }
             break;
         case Event::Heal: case Event::Cleanse: case Event::Raise:
-            if (world.visible(me(),ev.pos) && fx_.size()<48) {
+            if (feedback.visible && fx_.size()<48) {
                 Color c=ev.type==Event::Heal ? Color{.25f,1.f,.45f,.95f}
                         : ev.type==Event::Cleanse ? Color{.25f,.9f,1.f,.95f}
                         : Color{.75f,.35f,1.f,.95f};
-                fx_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)+.12f},clock_,1.f,1.6f,c});
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,1.f,1.6f,c});
             }
             break;
         case Event::Attack:
-            if (world.visible(me(),ev.pos)) {
+            if (feedback.visible) {
                 combatUntil_=clock_+12;
             }
             break;
-        case Event::Birds: if (world.explored(me(),ev.pos)) birds_.push_back({{ev.pos.x,ev.pos.y,m_.terrain.map.floor(ev.pos.x,ev.pos.y)},clock_}); break;
-        case Event::Built: if (ev.player==me() && audio_) { audio_->clanEffect(world.players()[me()].clan,"SFXBuildingComplete"); toast(shortName(cat.building(ev.value).name)+" complete"); } break;
-        case Event::Trained: if (ev.player==me()) toast(shortName(cat.unit(ev.value).name)+" trained"); break;
-        case Event::Summon: if (ev.player==me()) toast(shortName(cat.unit(ev.value).name)+" has arrived"); break;
-        case Event::Gear: if (ev.player==me() && world.get(ev.entity) && world.get(ev.entity)->kind==Kind::Building) toast("Battle gear ready"); break;
+        case Event::Birds: if (feedback.explored && birds_.size()<128) birds_.push_back({{ev.pos.x,ev.pos.y,feedback.ground},clock_}); break;
+        case Event::Built:
+            if (ev.player==viewer) {
+                if (audio_) audio_->clanEffect(feedback.viewer->clan,"SFXBuildingComplete");
+                toast(shortName(feedback.building->name)+" complete");
+            }
+            break;
+        case Event::Trained:
+            if (ev.player==viewer) {
+                logInfo("event_trained player=%d entity=%d value=%d name=%s",ev.player,ev.entity,ev.value,feedback.unit->name.c_str());
+                toast(shortName(feedback.unit->name)+" trained");
+            }
+            break;
+        case Event::Summon: if (ev.player==viewer) toast(shortName(feedback.unit->name)+" has arrived"); break;
+        case Event::Gear: if (ev.player==viewer && feedback.subject->alive && feedback.subject->kind==Kind::Building) toast("Battle gear ready"); break;
         default: break;
         }
+        } catch (const std::out_of_range& e) {
+            report(e.what());
+        } catch (const std::exception& e) {
+            report(e.what());
+            throw;
+        }
+        logAudioWarnings(&ev);
     }
     world.events.clear();
     logAudioWarnings();

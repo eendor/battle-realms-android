@@ -5,6 +5,10 @@
 #include "net.hpp"
 #include "camera.hpp"
 #include "visual_fx.hpp"
+#include "event_feedback.hpp"
+#include "audio_mix.hpp"
+#include "sound.hpp"
+#include <limits>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -201,6 +205,78 @@ int main(int argc, char** argv) {
     setup.seed = 42;
     World w(catalog, terrain.map, setup);
     require(w.players().size() == 4, "Expected 4 players");
+    // A notification must never read a nonexistent viewer's fog buffer.
+    require(!w.visible(-1,{20,20}) && !w.explored(-1,{20,20}),
+            "Negative viewer accessed fog storage");
+    require(!w.visible(1000000,{20,20}) && !w.explored(1000000,{20,20}),
+            "Oversized viewer accessed fog storage");
+    {
+        auto unit=std::find_if(w.entities().begin(),w.entities().end(),[](const Entity& e) {
+            return e.kind==Kind::Unit && e.owner==0 && e.alive;
+        });
+        require(unit!=w.entities().end(),"No unit for event feedback regression");
+        Event event{Event::Trained,0,unit->id,unit->pos,unit->type};
+        auto inspect=[&](const Event& e,int viewer=0) {
+            return inspectEventFeedback(w,terrain.map,e,viewer);
+        };
+        auto valid=inspect(event);
+        require(!valid.issue && valid.unit && valid.unit->type==unit->type && valid.subject==&*unit,
+                "Valid training feedback rejected");
+        // Exercise every reported training output ID with two accumulated
+        // points, including the output mentioned in the intermittent report.
+        const int previousPoints=w.players()[0].points;
+        w.players()[0].points=2;
+        for (const auto& [id,kind] : catalog.units) {
+            Event trained{Event::Trained,0,unit->id,unit->pos,id};
+            auto result=inspect(trained);
+            require(!result.issue && result.unit==&kind && result.viewer->points==2,
+                    "Training feedback rejected catalog output "+std::to_string(id));
+        }
+        w.players()[0].points=previousPoints;
+        auto invalid=event;
+        invalid.entity=-1;
+        require(inspect(invalid).issue,"Negative event entity accepted");
+        invalid.entity=1000000;
+        require(inspect(invalid).issue,"Oversized event entity accepted");
+        invalid=event; invalid.value=1000000;
+        require(inspect(invalid).issue,"Invalid training output accepted");
+        invalid=event; invalid.player=1000000;
+        require(inspect(invalid).issue && inspect(event,-1).issue &&
+                inspect(event,1000000).issue,"Out-of-bounds event/viewer player accepted");
+        // Same-tick deaths must retain their original record for hit/death FX.
+        unit->alive=false;
+        Event death{Event::Died,0,unit->id,unit->pos,unit->type};
+        require(!inspect(death).issue && inspect(death).subject==&*unit,
+                "Dead entity record was lost");
+        Event hit{Event::Hit,0,unit->id,unit->pos,0,10.f,{1,0}};
+        require(!inspect(hit).issue,"Valid hit feedback rejected");
+        hit.pos={std::numeric_limits<float>::quiet_NaN(),0};
+        require(inspect(hit).issue,"Nonfinite hit position accepted");
+        hit.pos=unit->pos; hit.damage=std::numeric_limits<float>::infinity();
+        require(inspect(hit).issue,"Nonfinite hit damage accepted");
+        unit->alive=true;
+        Map broken; broken.width=broken.height=4; broken.tiles.resize(1);
+        require(!broken.tryFloor(1,1) && broken.floor(1,1)==0,
+                "Truncated terrain storage was accessed");
+        require(!broken.tryFloor(std::numeric_limits<float>::infinity(),0),
+                "Nonfinite terrain coordinate accepted");
+        require(terrain.map.tryFloor(unit->pos.x,unit->pos.y).has_value(),
+                "Valid terrain sample rejected");
+        SoundBank bank(rules);
+        require(bank.speech(1000000,SoundBank::Voice::Death,0).empty() &&
+                bank.impact(1000000,true,0).empty() &&
+                bank.clanEffect(1000000,"SFXBuildingComplete",0).empty(),
+                "Absent audio identifiers were not handled safely");
+        size_t cursor=0; int16_t sample=0;
+        require(!nextPcmSample({},cursor,true,sample),"Empty looping PCM was read");
+        const std::array<int16_t,2> pcm{17,-31};
+        require(nextPcmSample(pcm,cursor,false,sample) && sample==17 &&
+                nextPcmSample(pcm,cursor,false,sample) && sample==-31 &&
+                !nextPcmSample(pcm,cursor,false,sample) &&
+                nextPcmSample(pcm,cursor,true,sample) && sample==17,
+                "PCM cursor bounds/loop regression");
+        std::cout<<"event_feedback_bounds_ok\n";
+    }
     require(!w.isEnemy(0, 1) && w.isEnemy(0, 2) && w.isEnemy(0, 3), "Team hostility mismatch");
     int wildHorses = 0;
     for (const auto& e : w.entities()) if (e.alive && e.owner < 0 && e.type == catalog.horseWildType) ++wildHorses;

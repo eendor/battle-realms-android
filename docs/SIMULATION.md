@@ -4,6 +4,8 @@
 
 ## Verified sources
 
+Event feedback is non-authoritative and must not crash a running simulation. `engine/event_feedback.hpp` validates record indices (including dead subjects), catalog IDs, viewer/player indices and fog/terrain access before Android dispatch. Invalid feedback is discarded with an `event_bounds` diagnostic containing the event type/entity/value/player/viewer and reason. Valid training, combat and corpse effects retain their normal behavior. `World::visible/explored` reject invalid viewers and cells, `Map::tryFloor` rejects incomplete terrain and nonfinite samples, and audio uses checked catalog/decoder/cursor access; the mixer does not index empty looping clips. The native `event_feedback_bounds_ok` regression exercises these cases.
+
 | Rule | Source |
 | --- | --- |
 | Unit health, stamina (`MaxFatigue`, `FatigueRecovery`, `StaminaWhenRunning`), LOS, `LOSForestMult`, armor (`AM*`), terrain speed multipliers, hill multipliers, train costs, `DeathYinYangAwarded`, Battle Gear lists | Data_Units |

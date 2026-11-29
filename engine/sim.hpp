@@ -251,6 +251,10 @@ public:
     uint64_t stateHash() const;
     Entity* get(int id) { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
     const Entity* get(int id) const { return id>=0 && size_t(id)<ents_.size() && ents_[id].alive ? &ents_[id] : nullptr; }
+    // Feedback events can refer to a dead entity in the same simulation tick.
+    const Entity* entityRecord(int id) const {
+        return id>=0 && size_t(id)<ents_.size() && ents_[id].id==id ? &ents_[id] : nullptr;
+    }
     int population(int player) const;
     int cap(int player) const;
     int riceCap(int player) const;
@@ -262,6 +266,7 @@ public:
     int count(int player,int buildingType,bool completeOnly) const;
     bool visible(int player,Vec2 p) const;
     bool explored(int player,Vec2 p) const;
+    std::optional<uint8_t> fogState(int player,Vec2 p) const;
     bool sees(int player,const Entity& e) const;
     Ground ground(Vec2 p) const;
     float radius(const Entity& e) const;

@@ -1,4 +1,6 @@
 #include "audio.hpp"
+#include "audio_mix.hpp"
+#include <limits>
 
 namespace br {
 namespace {
@@ -26,6 +28,7 @@ Audio::Audio(const Rules& rules,const OpenAsset& open)
     want.callback=&Audio::mix; want.userdata=this;
     device_=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
     if (!device_) { warn(std::string("audio_device ")+SDL_GetError()); return; }
+    voices_.reserve(24);
     SDL_PauseAudioDevice(device_,0);
 }
 
@@ -46,19 +49,28 @@ Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
     if (member==lib.names.end()) { warn("audio_missing "+name); return {}; }
     try {
         auto bytes=lib.archive->read(member->second);
+        constexpr size_t maxLen=std::numeric_limits<int>::max();
+        if (bytes.empty() || bytes.size()>maxLen) { warn("audio_clip_size "+name); return {}; }
         SDL_AudioSpec spec{};
         Uint8* raw=nullptr; Uint32 length=0;
-        if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(bytes.data(),int(bytes.size())),1,&spec,&raw,&length)) {
+        auto* rw=SDL_RWFromConstMem(bytes.data(),int(bytes.size()));
+        if (!rw || !SDL_LoadWAV_RW(rw,1,&spec,&raw,&length)) {
             warn("audio_decode "+name+" "+SDL_GetError()); return {};
         }
-        SDL_AudioCVT cvt;
-        SDL_BuildAudioCVT(&cvt,spec.format,spec.channels,spec.freq,AUDIO_S16SYS,2,rate);
-        std::vector<Uint8> work(size_t(length)*std::max(1,cvt.len_mult));
+        std::unique_ptr<Uint8,decltype(&SDL_FreeWAV)> wav(raw,SDL_FreeWAV);
+        SDL_AudioCVT cvt{};
+        if (!raw || !length || length>maxLen ||
+            SDL_BuildAudioCVT(&cvt,spec.format,spec.channels,spec.freq,AUDIO_S16SYS,2,rate)<0 ||
+            cvt.len_mult<1 || size_t(length)>maxLen/size_t(cvt.len_mult)) {
+            warn("audio_convert_size "+name); return {};
+        }
+        std::vector<Uint8> work(size_t(length)*cvt.len_mult);
         std::memcpy(work.data(),raw,length);
-        SDL_FreeWAV(raw);
+        wav.reset();
         cvt.buf=work.data(); cvt.len=int(length);
         if (cvt.needed && SDL_ConvertAudio(&cvt)!=0) { warn("audio_convert "+name); return {}; }
         size_t out=cvt.needed ? size_t(cvt.len_cvt) : length;
+        if (!out || out>work.size() || out%4) { warn("audio_pcm_size "+name); return {}; }
         auto pcm=std::make_shared<std::vector<int16_t>>(out/2);
         ++decoded_;
         std::memcpy(pcm->data(),work.data(),pcm->size()*2);
@@ -71,31 +83,38 @@ Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
 }
 
 void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music) {
-    if (!clip || !device_) return;
+    if (!clip || clip->empty() || !device_ || !std::isfinite(gain)) return;
     SDL_LockAudioDevice(device_);
+    struct Unlock { SDL_AudioDeviceID device; ~Unlock() { SDL_UnlockAudioDevice(device); } } unlock{device_};
     if (speech) std::erase_if(voices_,[](auto& v){ return v.speech; });  // one voice reply at a time
     if (music) std::erase_if(voices_,[](auto& v){ return v.music; });
     if (voices_.size()>=24) voices_.erase(voices_.begin()+(voices_.front().music ? 1 : 0));
     voices_.push_back({std::move(clip),0,gain,loop,speech,music});
-    SDL_UnlockAudioDevice(device_);
     ++played_;
 }
 
 void Audio::mix(void* self,Uint8* out,int bytes) {
+    if (!self || !out || bytes<=0) return;
     auto& a=*static_cast<Audio*>(self);
     auto* dst=reinterpret_cast<int16_t*>(out);
     size_t n=size_t(bytes)/2;
-    static thread_local std::vector<float> acc;
-    acc.assign(n,0.f);
-    for (auto& v : a.voices_) {
-        const auto& pcm=*v.clip;
-        for (size_t i=0;i<n && (v.at<pcm.size() || v.loop);++i) {
-            if (v.at>=pcm.size()) v.at=0;
-            acc[i]+=pcm[v.at++]*v.gain;
+    std::array<float,2048> acc{};
+    // SDL can request a different callback size. Mix in bounded chunks rather
+    // than allocating or reading an empty looping clip on the audio thread.
+    for (size_t offset=0;offset<n;) {
+        size_t count=std::min(acc.size(),n-offset);
+        std::fill_n(acc.begin(),count,0.f);
+        for (auto& v : a.voices_) {
+            if (!v.clip || v.clip->empty()) continue;
+            int16_t sample{};
+            for (size_t i=0;i<count && nextPcmSample(*v.clip,v.at,v.loop,sample);++i)
+                acc[i]+=sample*v.gain;
         }
+        for (size_t i=0;i<count;++i) dst[offset+i]=int16_t(std::clamp(acc[i],-32768.f,32767.f));
+        offset+=count;
     }
-    std::erase_if(a.voices_,[](auto& v){ return !v.loop && v.at>=v.clip->size(); });
-    for (size_t i=0;i<n;++i) dst[i]=int16_t(std::clamp(acc[i],-32768.f,32767.f));
+    std::erase_if(a.voices_,[](auto& v){ return !v.clip || v.clip->empty() || (!v.loop && v.at>=v.clip->size()); });
+    if (bytes%2) out[bytes-1]=0;
 }
 
 void Audio::music(int clan,bool combat) {

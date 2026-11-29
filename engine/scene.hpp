@@ -55,6 +55,7 @@ struct Map {
         return tiles[size_t(y)*width+x];
     }
     float floor(float x, float y) const;
+    std::optional<float> tryFloor(float x,float y) const;
     Vec3 terrainUV(int x,int y,int corner) const;
     Vec2 villageSite() const;
 };

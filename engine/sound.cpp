@@ -1,35 +1,43 @@
 #include "sound.hpp"
-#include <cstdlib>
+#include <charconv>
 
 namespace br {
 namespace {
 int field(const DataRow& r,const std::string& column,int fallback=-1) {
     auto it=r.find(column);
     if (it==r.end() || it->second.empty()) return fallback;
-    return std::atoi(it->second.c_str());
+    int value{};
+    const auto& s=it->second;
+    const auto parsed=std::from_chars(s.data(),s.data()+s.size(),value);
+    return parsed.ec==std::errc{} ? value : fallback;
 }
 // Weighted pick over numbered columns: <prefix>01..10 with Weight01..10.
 template<class Valid> int weighted(const DataRow& r,const std::string& prefix,uint32_t roll,Valid valid) {
     std::vector<std::pair<int,int>> options;
-    int total=0;
+    uint64_t total=0;
     for (int i=1;i<=10;++i) {
         char n[3]={char('0'+i/10),char('0'+i%10),0};
         int id=field(r,prefix+n), w=std::max(1,field(r,std::string("Weight")+n,1));
         if (id>=0 && valid(id)) { options.push_back({id,w}); total+=w; }
     }
     if (options.empty()) return -1;
-    int pick=int(roll%uint32_t(total));
-    for (auto [id,w] : options) { if (pick<w) return id; pick-=w; }
+    uint64_t pick=roll%total;
+    for (auto [id,w] : options) { if (pick<uint64_t(w)) return id; pick-=uint64_t(w); }
     return options.back().first;
 }
 std::string lower(std::string s) { return canonical(std::move(s)); }
+std::string filename(const DataRow& row) {
+    auto field=row.find("FileName");
+    return field==row.end() ? "" : lower(field->second);
+}
 }
 
 std::string SoundBank::speechEvent(int id,uint32_t roll) const {
     auto it=rules_.speechEvents.find(id);
     if (it==rules_.speechEvents.end()) return {};
     int file=weighted(it->second,"SpeechFX",roll,[&](int f){ return rules_.speech.contains(f); });
-    return file<0 ? "" : lower(rules_.speech.at(file).text("FileName"));
+    auto found=rules_.speech.find(file);
+    return found==rules_.speech.end() ? "" : filename(found->second);
 }
 
 std::string SoundBank::speech(int unitType,Voice voice,uint32_t roll) const {
@@ -52,7 +60,8 @@ std::string SoundBank::event(int id,uint32_t roll) const {
     auto it=rules_.soundEvents.find(id);
     if (it==rules_.soundEvents.end()) return {};
     int sound=weighted(it->second,"SoundType",roll,[&](int s){ return rules_.sounds.contains(s); });
-    return sound<0 ? "" : lower(rules_.sounds.at(sound).text("FileName"));
+    auto found=rules_.sounds.find(sound);
+    return found==rules_.sounds.end() ? "" : filename(found->second);
 }
 
 std::string SoundBank::impact(int weaponType,bool building,uint32_t roll) const {
@@ -72,7 +81,8 @@ std::string SoundBank::clanSpeech(int clan,const std::string& column) const {
     auto it=rules_.clanSfx.find(clan);
     if (it==rules_.clanSfx.end()) return {};
     int id=field(it->second,column);
-    return rules_.speech.contains(id) ? lower(rules_.speech.at(id).text("FileName")) : "";
+    auto found=rules_.speech.find(id);
+    return found==rules_.speech.end() ? "" : filename(found->second);
 }
 
 std::vector<std::string> SoundBank::music(int clan) const {

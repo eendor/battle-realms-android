@@ -287,15 +287,20 @@ Vec2 World::edgeTowards(const Entity& b,Vec2 from) const {
     return grid_.nearestOpen(p,6);
 }
 
-bool World::visible(int player,Vec2 p) const {
+std::optional<uint8_t> World::fogState(int player,Vec2 p) const {
     int x=tileOf(p.x), y=tileOf(p.y);
-    if (x<0 || y<0 || x>=fogW_ || y>=fogH_) return false;
-    return fog_[player][size_t(y)*fogW_+x]==2;
+    if (player<0 || size_t(player)>=players_.size() || size_t(player)>=fog_.size() ||
+        x<0 || y<0 || x>=fogW_ || y>=fogH_) return std::nullopt;
+    const auto& cells=fog_[player];
+    const size_t index=size_t(y)*fogW_+x;
+    if (index>=cells.size()) return std::nullopt;
+    return cells[index];
+}
+bool World::visible(int player,Vec2 p) const {
+    return fogState(player,p).value_or(0)==2;
 }
 bool World::explored(int player,Vec2 p) const {
-    int x=tileOf(p.x), y=tileOf(p.y);
-    if (x<0 || y<0 || x>=fogW_ || y>=fogH_) return false;
-    return fog_[player][size_t(y)*fogW_+x]>=1;
+    return fogState(player,p).value_or(0)>=1;
 }
 bool World::sees(int player,const Entity& e) const {
     if (!e.alive || e.hidden) return false;

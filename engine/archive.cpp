@@ -162,6 +162,7 @@ Archive::Archive(File file) : file_(std::move(file)) {
 Bytes Archive::read(const std::string& name) {
     auto found = lookup_.find(canonical(name));
     require(found != lookup_.end(), "Missing archive member: " + name);
+    require(found->second < entries_.size(), "Archive member index out of range: " + name);
     const auto& e = entries_[found->second];
     auto bytes = range(e.offset, size_t(e.stored) + (e.framed ? 12 : 0));
     if (e.framed) {
