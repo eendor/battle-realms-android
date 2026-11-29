@@ -59,6 +59,8 @@ public:
     void fog(const std::vector<uint8_t>& cells,int w,int h);
     void begin(const Camera& camera,float seconds=0);
     void model(const DrawModel& item);
+    void structure(DrawModel item,float progress,float integrity,float collapse);
+    void shockwave(Vec3 at,float radius,float phase);
     void disc(Vec3 at,float radius,Color color,bool filled);
     void water();
     std::string driver() const;

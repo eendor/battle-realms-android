@@ -18,6 +18,7 @@ void fitText(Canvas& cv,float x,float y,float maxW,float boxH,const std::string&
     float fs=boxH>0 ? std::min(maxFs,boxH*0.64f) : maxFs;
     float minFs=std::max(8.f,maxFs*0.42f);
     while (fs>minFs && cv.measure(s,fs)>maxW) fs*=0.92f;
+    fs*=std::min(1.f,maxW/std::max(1.f,cv.measure(s,fs)));
     float tw=cv.measure(s,fs);
     float tx=center ? x+(maxW-tw)*0.5f : x;
     float ty=boxH>0 ? y+(boxH-fs*1.15f)*0.5f : y;
@@ -106,24 +107,26 @@ void Menu::drawTitle() {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float topSafe=std::max(float(insets_[1]),10.f*density_), botSafe=std::max(float(insets_[3]),10.f*density_);
+    float topSafe=safeT(), botSafe=H-safeB();
     float logoH=std::min(H*0.26f,U*3.1f);
-    chrome_.logo(cv,W*.16f,topSafe+H*.02f,W*.68f,logoH);
+    float L=safeL(), R=safeR();
+    float sw=R-L, cx=(L+R)*.5f;
+    chrome_.logo(cv,L+sw*.16f,topSafe+H*.02f,sw*.68f,logoH);
     const char* items[]={"Campaign","Skirmish","LAN Multiplayer","Options","Quit"};
     const char* ids[]={"title.campaign","title.skirmish","title.lan","title.options","title.quit"};
     float startY=topSafe+logoH+H*.05f;
     float footFs=std::min(U*.25f,H*.028f);
-    float availH=std::max(U*3.f,H-botSafe-footFs*2.2f-startY);
-    float bw=std::min(W*.38f,U*7.4f), bh=std::min(U*.96f,availH/5.85f), gap=bh*.18f;
+    float availH=std::max(1.f,H-botSafe-footFs*2.2f-startY);
+    float bw=std::min(sw*.38f,U*7.4f), bh=std::min(U*.96f,availH/5.85f), gap=bh*.18f;
     float totalH=5*bh+4*gap;
-    float x=(W-bw)/2, y=startY+(availH-totalH)*0.4f;
+    float x=cx-bw/2, y=startY+(availH-totalH)*0.4f;
     for (int i=0;i<5;++i) {
         hits_.push_back({ids[i],x,y,bw,bh});
         chrome_.plate(cv,x,y,bw,bh,items[i],std::min(U*.44f,bh*.46f),pressed_==ids[i],true,i==0 || i==1);
         y+=bh+gap;
     }
     std::string foot="Battle Realms: Zen Edition  -  Native ARM64 Port";
-    fitText(cv,W*.08f,H-botSafe-footFs*1.6f,W*.84f,footFs*1.4f,foot,footFs,{.88f,.8f,.64f,.85f},true);
+    fitText(cv,L+sw*.08f,H-botSafe-footFs*1.6f,sw*.84f,footFs*1.4f,foot,footFs,{.88f,.8f,.64f,.85f},true);
 }
 
 void Menu::drawSetup(const MenuChoice& c) {
@@ -131,15 +134,12 @@ void Menu::drawSetup(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
-    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
-    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
-    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
     fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Skirmish (2-8 Players)",U*.48f,gold);
     float top=T+headH+U*.18f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.18f;
-    float gap=U*.22f, colW=(R-L-2*gap);
+    float gap=U*.32f, colW=(R-L-2*gap);
     float listW=colW*.28f, prevW=colW*.26f, optW=colW-listW-prevW;
     float x0=L, x1=x0+listW+gap, x2=x1+prevW+gap, ph=bottom-top;
     // --- Map list
@@ -156,7 +156,7 @@ void Menu::drawSetup(const MenuChoice& c) {
         float vis0=std::max(ry,ly), vis1=std::min(ry+rowH,ly+lh);
         if (sel) cv.rect(lx,vis0,lw,vis1-vis0,{.62f,.42f,.12f,.55f});
         else if (i%2) cv.rect(lx,vis0,lw,vis1-vis0,{0,0,0,.16f});
-        if (ry+rowH*.5f>=ly && ry+rowH*.5f<=ly+lh) {
+        if (ry>=ly && ry+rowH<=ly+lh) {
             fitText(cv,lx+U*.1f,ry,lw-U*.2f,rowH,mapTitle(maps_[i]),U*.32f,sel ? gold : parchment);
         }
     }
@@ -285,10 +285,7 @@ void Menu::drawCampaign(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
-    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
-    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
-    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
     fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Story Campaigns",U*.48f,gold);
@@ -369,10 +366,7 @@ void Menu::drawLan(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
-    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
-    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
-    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
     fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"LAN Multiplayer (Wi-Fi / Hotspot)",U*.44f,gold);
@@ -436,10 +430,7 @@ void Menu::drawLanLobby(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
-    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
-    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
-    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
     bool isHost=lan_ && lan_->role()==net::LanSession::Role::Host;
@@ -487,10 +478,7 @@ void Menu::drawOptions(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
     chrome_.background(cv,W,H,clock_);
-    float L=std::max(float(insets_[0]),10.f*density_)+U*.25f;
-    float R=W-std::max(float(insets_[2]),10.f*density_)-U*.25f;
-    float T=std::max(float(insets_[1]),10.f*density_)+U*.16f;
-    float B=H-std::max(float(insets_[3]),8.f*density_)-U*.16f;
+    float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f, barH=std::min(U*.96f,(B-T)*.13f);
     chrome_.logo(cv,L,T,U*3.6f,headH);
     fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Options",U*.48f,gold);
@@ -680,20 +668,20 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
     return false;
 }
 
-void Menu::logLayout() {
-    std::string sig=std::to_string(int(screen_));
-    for (auto& h : hits_) sig+=h.id+std::to_string(int(h.x))+","+std::to_string(int(h.y))+";";
+void Menu::logLayout(int hud) {
+    std::string sig=std::to_string(int(screen_))+":"+std::to_string(hud);
+    for (auto& h : hits_) sig+=h.id+":"+std::to_string(int(h.x))+","+std::to_string(int(h.y))+","+std::to_string(int(h.w))+","+std::to_string(int(h.h))+";";
     if (sig==signature_) return;
     signature_=sig;
     const char* names[]={"title","setup","campaign","lan","lobby","options"};
-    logInfo("menu_layout screen=%s hits=%zu",names[int(screen_)],hits_.size());
+    logInfo("menu_layout screen=%s hits=%zu viewport=%dx%d insets=%d,%d,%d,%d hud=%d",names[int(screen_)],hits_.size(),w_,h_,insets_[0],insets_[1],insets_[2],insets_[3],hud);
     for (auto& h : hits_) logInfo("menu_hit id=%s x=%.0f y=%.0f w=%.0f h=%.0f",h.id.c_str(),h.x,h.y,h.w,h.h);
 }
 
 bool Menu::run(MenuChoice& c,bool atSetup) {
     screen_=atSetup ? Screen::Setup : Screen::Title;
     if (std::find(maps_.begin(),maps_.end(),c.map)==maps_.end() && !maps_.empty()) c.map=maps_.front();
-    if (auto it=std::find(maps_.begin(),maps_.end(),c.map); it!=maps_.end()) scroll_=std::max(0.f,float(it-maps_.begin()-2)*u()*.76f);
+    if (auto it=std::find(maps_.begin(),maps_.end(),c.map); it!=maps_.end()) scroll_=std::max(0.f,float(it-maps_.begin()-2)*u()*.72f);
     os_.text("showStatus","");
     auto previous=std::chrono::steady_clock::now();
     struct Touch { float x,y; bool moved; std::string hit; };
@@ -703,6 +691,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) return false;
+            if (e.type==SDL_APP_DIDENTERFOREGROUND) { insets_=os_.insets(); signature_.clear(); }
             if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { SDL_GL_GetDrawableSize(window_,&w_,&h_); insets_=os_.insets(); }
             if (e.type==SDL_KEYDOWN && (e.key.keysym.sym==SDLK_AC_BACK || e.key.keysym.sym==SDLK_ESCAPE)) {
                 if (screen_==Screen::LanLobby) { if (lan_) lan_->close(); lan_.reset(); screen_=Screen::Lan; }
@@ -742,7 +731,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 if (t.moved) continue;
                 if (t.hit=="list") {
                     for (auto& h : hits_) if (h.id=="list" && h.contains(px,py)) {
-                        int row=int((py-h.y+scroll_)/(u()*.76f));
+                        int row=int((py-h.y+scroll_)/(u()*.72f));
                         if (row>=0 && row<int(maps_.size())) { c.map=maps_[size_t(row)]; logInfo("menu_tap id=map value=%s",c.map.c_str()); }
                     }
                 } else if (t.hit=="camp.list") {
@@ -803,7 +792,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         else drawOptions(c);
         canvas_->end();
         SDL_GL_SwapWindow(window_);
-        logLayout();
+        logLayout(c.hud);
     }
 }
 

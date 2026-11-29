@@ -73,21 +73,22 @@ void Chrome::panel(Canvas& cv,float x,float y,float w,float h,float density,floa
     const auto& cn=(clanStyle && clanCorner[0]) ? clanCorner : corner;
     const Sprite& hl=(clanStyle && clanHLink) ? clanHLink : horizLink;
     const Sprite& vl=(clanStyle && clanVLink) ? clanVLink : vertLink;
-    float edge=std::max(3.f,3.2f*density);
+    float edge=std::min(std::max(3.f,3.2f*density),std::min(w,h)*.25f);
     if (hl && vl) {
-        cv.image(hl.tex,x,y-edge*.35f,w,edge,hl.uv,{1,1,1,alpha});
-        cv.image(hl.tex,x,y+h-edge*.65f,w,edge,hl.uv,{1,1,1,alpha});
-        cv.image(vl.tex,x-edge*.35f,y,edge,h,vl.uv,{1,1,1,alpha});
-        cv.image(vl.tex,x+w-edge*.65f,y,edge,h,vl.uv,{1,1,1,alpha});
+        cv.image(hl.tex,x,y,w,edge,hl.uv,{1,1,1,alpha});
+        cv.image(hl.tex,x,y+h-edge,w,edge,hl.uv,{1,1,1,alpha});
+        cv.image(vl.tex,x,y,edge,h,vl.uv,{1,1,1,alpha});
+        cv.image(vl.tex,x+w-edge,y,edge,h,vl.uv,{1,1,1,alpha});
     } else {
         cv.frame(x,y,w,h,std::max(1.5f,1.6f*density),{.8f,.62f,.3f,.9f*alpha});
     }
-    float c=std::clamp(std::min(w,h)*.14f,12.f*density,26.f*density);
+    // Decorations stay inside the border footprint, leaving the content padding clear.
+    float c=std::min(edge*1.75f,std::min(w,h)*.5f);
     if (cn[0]) {
-        cv.image(cn[0].tex,x-c*.18f,y-c*.18f,c,c,cn[0].uv,{1,1,1,alpha});
-        cv.image(cn[1].tex,x+w-c*.82f,y-c*.18f,c,c,cn[1].uv,{1,1,1,alpha});
-        cv.image(cn[2].tex,x-c*.18f,y+h-c*.82f,c,c,cn[2].uv,{1,1,1,alpha});
-        cv.image(cn[3].tex,x+w-c*.82f,y+h-c*.82f,c,c,cn[3].uv,{1,1,1,alpha});
+        cv.image(cn[0].tex,x,y,c,c,cn[0].uv,{1,1,1,alpha});
+        cv.image(cn[1].tex,x+w-c,y,c,c,cn[1].uv,{1,1,1,alpha});
+        cv.image(cn[2].tex,x,y+h-c,c,c,cn[2].uv,{1,1,1,alpha});
+        cv.image(cn[3].tex,x+w-c,y+h-c,c,c,cn[3].uv,{1,1,1,alpha});
     }
 }
 
@@ -99,7 +100,7 @@ void Chrome::plate(Canvas& cv,float x,float y,float w,float h,const std::string&
     if (s) cv.image(s.tex,x,y,w,h,s.uv,tint);
     else { cv.rect(x,y,w,h,{.1f,.08f,.06f,.92f}); cv.frame(x,y,w,h,2,{.86f,.7f,.38f,.9f}); }
     float fs=std::min(font,h*.42f);
-    while (fs>font*.45f && cv.measure(label,fs)>w*.82f) fs*=.92f;
+    fs*=std::min(1.f,w*.82f/std::max(1.f,cv.measure(label,fs)));
     float tw=cv.measure(label,fs), ty=y+(h-fs*1.2f)*.5f+(down ? h*.03f : 0);
     cv.text(x+(w-tw)/2+1.5f,ty+1.5f,label,fs,{ink.r,ink.g,ink.b,.85f});
     cv.text(x+(w-tw)/2,ty,label,fs,enabled ? gold : Rgba{.7f,.66f,.58f,1});

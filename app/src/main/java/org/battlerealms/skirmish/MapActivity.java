@@ -35,8 +35,11 @@ public final class MapActivity extends SDLActivity {
         try { folder = GameFolder.from(this, source); }
         catch (IOException missing) { folder = new GameFolder(this, Uri.parse("content://missing")); }
         super.onCreate(saved);
-        if (Build.VERSION.SDK_INT >= 28)
-            getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams params = getWindow().getAttributes();
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(params);
+        }
         if (mLayout == null) return;
         status = new TextView(this);
         status.setTextColor(0xfff7eed5); status.setBackgroundColor(0xc028302b);
@@ -74,7 +77,7 @@ public final class MapActivity extends SDLActivity {
 
     public float density() { return getResources().getDisplayMetrics().density; }
 
-    /** Safe area in pixels: left, top, right, bottom (display cutout and gesture insets). */
+    /** Physical display cutout only: the immersive landscape surface already hides system bars. */
     public int[] safeInsets() {
         int[] out = new int[4];
         View decor = getWindow().getDecorView();
@@ -82,23 +85,14 @@ public final class MapActivity extends SDLActivity {
             WindowInsets insets = decor.getRootWindowInsets();
             if (insets != null) {
                 if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets cut = insets.getInsetsIgnoringVisibility(
-                        WindowInsets.Type.displayCutout() | WindowInsets.Type.statusBars());
-                    out[0] = Math.max(out[0], cut.left);
-                    out[1] = Math.max(out[1], cut.top);
-                    out[2] = Math.max(out[2], cut.right);
-                    out[3] = Math.max(out[3], cut.bottom);
+                    android.graphics.Insets cut = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+                    out[0] = cut.left; out[1] = cut.top; out[2] = cut.right; out[3] = cut.bottom;
                 } else if (Build.VERSION.SDK_INT >= 28) {
                     DisplayCutout cut = insets.getDisplayCutout();
                     if (cut != null) {
                         out[0] = cut.getSafeInsetLeft(); out[1] = cut.getSafeInsetTop();
                         out[2] = cut.getSafeInsetRight(); out[3] = cut.getSafeInsetBottom();
                     }
-                }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    android.graphics.Insets g = insets.getSystemGestureInsets();
-                    out[0] = Math.max(out[0], g.left); out[1] = Math.max(out[1], g.top);
-                    out[2] = Math.max(out[2], g.right); out[3] = Math.max(out[3], g.bottom);
                 }
             }
         }

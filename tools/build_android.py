@@ -88,8 +88,10 @@ if __name__ == "__main__":
         stage_game_files(args.game_dir.resolve())
     app = PORT / "app"
     apk = app / "build/outputs/apk/debug/BattleRealms-debug.apk"
-    if args.bundle and apk.is_file():
-        # AGP's incremental zip updater overflows 32-bit offsets when patching an existing >2 GiB APK in place.
+    if apk.is_file():
+        # AGP's incremental zip updater can retain gigabytes of orphaned asset
+        # bytes when switching from a local bundled build to an asset-free APK.
+        # Repack from an empty output to guarantee that removed archives are gone.
         apk.unlink()
     wrapper = app / ("gradlew.bat" if os.name == "nt" else "gradlew")
     cmd = [str(wrapper), "assembleDebug", "--console=plain"]

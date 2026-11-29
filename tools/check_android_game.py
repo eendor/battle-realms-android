@@ -14,10 +14,11 @@ from pathlib import Path
 
 PACKAGE = "org.battlerealms.skirmish"
 ACT = {name: i for i, name in enumerate(
-    "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army Minimap "
-    "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build BuildPick Confirm CancelMode "
-    "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait".split())}
-COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9}
+    "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army BoxSelect Minimap "
+    "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build WaterRice BuildPick Confirm CancelMode "
+    "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait Dismount Ungarrison TowerPower "
+    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol".split())}
+COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9, "Patrol": 27}
 
 
 class Device:
@@ -31,7 +32,12 @@ class Device:
                               errors="replace", check=check).stdout
 
     def log(self):
-        return self.run("logcat", "-d", "-v", "brief", "-s", "BRSkirmish", "SDL", "AndroidRuntime:E", "DEBUG")
+        return self.run("logcat", "-d", "-v", "epoch", "-s", "BRSkirmish", "SDL", "AndroidRuntime:E", "DEBUG")
+
+    @staticmethod
+    def stamp(line):
+        match = re.match(r"\s*(\d+\.\d+)\s+", line)
+        return float(match.group(1)) if match else 0.0
 
     def wait(self, pattern, timeout, fail=r"game_failed|FATAL EXCEPTION"):
         end = time.time() + timeout
@@ -107,16 +113,17 @@ class Device:
         return x, y
 
     def mark(self):
-        self.seen = len(self.log())
+        self.seen = max((self.stamp(line) for line in self.log().splitlines()), default=0)
 
     def expect(self, pattern, what, timeout=20):
         # Only lines logged after the last mark count; the emulator can lag the injected input.
         end = time.time() + timeout
         while True:
             text = self.log()
-            if re.search(pattern, text[self.seen:]):
+            recent = "\n".join(line for line in text.splitlines() if self.stamp(line) > self.seen)
+            if re.search(pattern, recent):
                 print(f"  ok  {what}")
-                self.seen = len(text)
+                self.seen = max((self.stamp(line) for line in text.splitlines()), default=self.seen)
                 return text
             if time.time() > end:
                 raise SystemExit(f"{what}: no '{pattern}' in the native log")
@@ -134,10 +141,39 @@ class Device:
         time.sleep(1.0)
 
     def shot(self, name):
+        self.verify_layout(name)
         path = self.out / f"{name}.png"
         with open(path, "wb") as f:
             subprocess.run(self.adb + ["exec-out", "screencap", "-p"], stdout=f, check=True)
         print(f"  screenshot {path.name}")
+
+    def verify_layout(self, name):
+        # Check the same live geometry used for rendering and touch picking.
+        log = self.log()
+        blocks = list(re.finditer(r"(hud|menu)_layout [^\n]*viewport=(\d+)x(\d+) insets=(\d+),(\d+),(\d+),(\d+)", log))
+        if not blocks:
+            raise SystemExit(f"{name}: no live viewport/inset layout record")
+        m = blocks[-1]
+        kind = m.group(1)
+        width, height, left, top, right, bottom = map(int, m.groups()[1:])
+        rects = []
+        pattern = (r"hud_button act=(\d+) value=(-?\d+) x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)"
+                   if kind == "hud" else r"menu_hit id=(\S+) x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)")
+        for hit in re.finditer(pattern, log[m.end():]):
+            fields = hit.groups()
+            ident = fields[0]
+            x, y, w, h = map(int, fields[-4:])
+            if x < left - 1 or y < top - 1 or x + w > width - right + 1 or y + h > height - bottom + 1:
+                raise SystemExit(f"{name}: {ident} outside safe insets: {(x, y, w, h)}")
+            for other, ox, oy, ow, oh in rects:
+                if kind == "hud" and {ident, other} == {str(ACT["Selection"]), str(ACT["Portrait"])}:
+                    continue  # the card intentionally contains individually tappable portraits
+                if min(x + w, ox + ow) - max(x, ox) > 1 and min(y + h, oy + oh) - max(y, oy) > 1:
+                    raise SystemExit(f"{name}: overlapping controls {ident} and {other}")
+            rects.append((ident, x, y, w, h))
+        if not rects:
+            raise SystemExit(f"{name}: no live {kind} controls")
+        print(f"  geometry {name}: {len(rects)} controls within {width}x{height}, insets={left},{top},{right},{bottom}")
 
 
 def count(text, pattern):
@@ -151,7 +187,10 @@ def main():
     cli.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "generated/hud-v2")
     cli.add_argument("--map", default="[ZE] Crescent Island.bre")
     cli.add_argument("--speed", type=int, default=6, help="simulation ticks per real tick during the unattended match")
+    cli.add_argument("--hud-scale", type=int, choices=range(80, 131, 10), default=100,
+                     help="HUD percentage selected through the actual Setup UI during audit")
     cli.add_argument("--match-only", action="store_true", help="skip the touch phase")
+    cli.add_argument("--resume-match", action="store_true", help="monitor an already launched gate match without reinstalling or restarting it")
     cli.add_argument("--timeout", type=int, default=2400, help="seconds to wait for the match to finish")
     cli.add_argument("--audit", type=Path, default=Path(__file__).resolve().parents[1] / "generated/visual-audit",
                      help="where the menu and HUD audit screenshots go")
@@ -164,7 +203,8 @@ def main():
     boot = d.run("shell", "getprop", "sys.boot_completed").strip()
     if abi != "arm64-v8a" or boot != "1":
         raise SystemExit(f"Device not ready: abi={abi!r} boot_completed={boot!r}")
-    print("install:", d.run("install", "--no-streaming", "-r", str(args.apk)).strip().splitlines()[-1])
+    if not args.resume_match:
+        print("install:", d.run("install", "--no-streaming", "-r", str(args.apk)).strip().splitlines()[-1])
     def launch(autoplay, speed):
         d.run("shell", "am", "force-stop", PACKAGE)
         d.run("logcat", "-c")
@@ -179,6 +219,8 @@ def main():
         m, text = d.wait(r"match_loaded seconds=([\d.]+) models=(\d+) units=(\d+)", 600)
         print(f"match loaded on ARM64 in {m.group(1)} s with {m.group(2)} models")
         d.wait(r"hud_ready buttons=(\d+)", 120)
+        if not args.skip_audit:
+            d.wait(rf"game_args [^\n]*hud={args.hud_scale} ", 10)
         time.sleep(4)
         d.clear_dialogs()
         d.shot("01-hud")
@@ -188,7 +230,8 @@ def main():
         size = d.run("shell", "wm", "size").split()[-1]
         width, height = map(int, size.split("x"))
         width, height = max(width, height), min(width, height)
-        # One-finger drag on open ground draws the marquee directly (no Box mode).
+        # Box mode is explicit and resets to pan after each completed drag.
+        d.press("BoxSelect")
         d.clear_dialogs()
         d.mark()
         d.run("shell", "input", "swipe", str(int(width * .32)), str(int(height * .3)), str(int(width * .72)), str(int(height * .62)), "600")
@@ -198,6 +241,8 @@ def main():
         if ACT["Portrait"] in d.buttons():
             d.press("Portrait", 0); d.expect(r"selection count=1", "Portrait grid tap focused one unit")
             d.shot("03-unit-card")
+        else:
+            raise SystemExit("Multi-unit selection did not show a portrait grid")
         d.snap_tap(width * .58, height * .42, "04-order-ripple")
         d.expect(rf"command type=({COMMAND['Move']}|{COMMAND['Gather']}|{COMMAND['Attack']}) ", "Smart context tap issued a command")
         d.press("Stop"); d.expect(rf"command type={COMMAND['Stop']} ", "Stop")
@@ -205,7 +250,10 @@ def main():
         d.press("Stances"); d.expect(rf"hud_tap act={ACT['Stances']} ", "Stance drawer opened")
         d.shot("05-stance-drawer")
         d.press("Guard"); d.expect(rf"command type={COMMAND['SetStance']} ", "Guard stance")
-        d.press("Stances")
+        d.press("Patrol"); d.snap_tap(width * .45, height * .5, "05-patrol")
+        d.expect(rf"command type={COMMAND['Patrol']} ", "Patrol waypoint command")
+        if ACT["Patrol"] in d.buttons():
+            d.press("Stances")
         d.press("AttackMove"); d.snap_tap(width * .45, height * .5, "06-attack-move")
         d.expect(rf"command type={COMMAND['AttackMove']} ", "Attack-Move")
         d.press("Group", 0, hold_ms=800); d.expect(rf"hud_tap act={ACT['Group']} value=0 double=0 long=1", "Control group 1 assigned by long-press")
@@ -213,6 +261,7 @@ def main():
         d.press("Idle"); d.expect(rf"hud_tap act={ACT['Idle']} ", "Idle Peasant finder")
         if ACT["Build"] not in d.buttons():
             # Reselect the starting peasants: marquee the village, then take the Peasants filter chip if shown.
+            d.press("BoxSelect")
             d.clear_dialogs()
             d.run("shell", "input", "swipe", str(int(width * .32)), str(int(height * .3)), str(int(width * .72)), str(int(height * .62)), "600")
             time.sleep(1.5)
@@ -252,12 +301,25 @@ def main():
         d.tap(x, y)
         d.wait(r"menu_layout screen=setup", 30)
         time.sleep(2)
+        # Exercise the real settings control and persist the requested thumb-friendly scale.
+        for _ in range(7):
+            log = d.log()
+            scales = re.findall(r"menu_layout screen=setup[^\n]* hud=(\d+)", log)
+            if not scales:
+                raise SystemExit("Missing Setup HUD scale record")
+            scale = int(scales[-1])
+            if scale == args.hud_scale:
+                break
+            d.tap(*d.menu_hits()["hud.next" if scale < args.hud_scale else "hud.prev"])
+        else:
+            raise SystemExit("Could not select requested HUD scale")
         d.shot("02-skirmish-setup")
         x, y = d.menu_hits()["setup.start"]
         d.tap(x, y)
         m, _ = d.wait(r"match_loaded seconds=([\d.]+) models=(\d+)", 300)
         print(f"  match loaded from the menu in {m.group(1)} s with {m.group(2)} models")
         d.wait(r"hud_ready", 120)
+        d.wait(rf"game_args [^\n]*hud={args.hud_scale} ", 10)
         time.sleep(4)
         d.shot("03-ingame-hud")
         # Close-up: the idle-peasant finder selects and centres a unit, then the keyboard zoom keys.
@@ -311,17 +373,18 @@ def main():
         d.press("Resume"); d.expect(rf"hud_tap act={ACT['Resume']} ", "Pause menu resumes")
         d.out = keep
 
-    if args.audit_only or not args.skip_audit:
+    if not args.resume_match and (args.audit_only or not args.skip_audit):
         visual_audit(d)
         if args.audit_only:
             print("VISUAL AUDIT CAPTURED")
             return
     # Phase 1: the player's side waits for touch commands while the AI opponent plays.
-    if not args.match_only:
+    if not args.resume_match and not args.match_only:
         touch_phase(d, launch)
     # Phase 2: a fresh match with the AI commanding both sides, played to the end.
     print("unattended 1v1 until victory:")
-    launch(True, args.speed)
+    if not args.resume_match:
+        launch(True, args.speed)
     d.wait(r"hud_ready", 600)
     end = time.time() + args.timeout
     last = ""
@@ -329,14 +392,14 @@ def main():
         text = d.log()
         if re.search(r"game_failed|FATAL EXCEPTION", text):
             raise SystemExit("App failure during the match:\n" + "\n".join(text.splitlines()[-40:]))
-        progress = re.findall(r"match t=(\d+) pop=(\d+),(\d+) .* kills=(\d+),(\d+)", text)
+        progress = re.findall(r"match t=(\d+)(?: players=\d+)? pop=(\d+),(\d+) .* kills=(\d+),(\d+)", text)
         if progress and progress[-1] != last:
             last = progress[-1]
             t, p0, p1, k0, k1 = last
             print(f"  sim {int(t) // 60:3d} min  pop {p0} vs {p1}  kills {k0} vs {k1}")
             if int(t) % 300 == 0:
                 d.shot(f"11-match-{int(t) // 60:02d}min")
-        over = re.search(r"match_over winner=(-?\d+) clan=(-?\d+) seconds=(\d+) kills=(\d+),(\d+) sounds_played=(\d+) sounds_decoded=(\d+) audio_device=(\d)", text)
+        over = re.search(r"match_over winner=(-?\d+)(?: team=-?\d+)? clan=(-?\d+) seconds=(\d+) kills=(\d+),(\d+) sounds_played=(\d+) sounds_decoded=(\d+) audio_device=(\d)", text)
         if over:
             break
         time.sleep(10)

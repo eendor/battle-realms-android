@@ -6,6 +6,7 @@
 #include "net.hpp"
 #include "platform.hpp"
 #include "scene.hpp"
+#include <algorithm>
 #include <map>
 #include <memory>
 
@@ -64,6 +65,11 @@ private:
     std::string lanStatus_;
 
     float u() const { return std::max(24.f*density_,std::min(42.f*density_,float(h_)*0.085f)); }
+    float edge(float fraction) const { return std::clamp(float(h_)*fraction,7.f,18.f); }
+    float safeL() const { return insets_[0]+edge(.013f); }
+    float safeT() const { return insets_[1]+edge(.011f); }
+    float safeR() const { return float(w_-insets_[2])-edge(.013f); }
+    float safeB() const { return float(h_-insets_[3])-edge(.015f); }
     Sprite preview(const std::string& map,bool singlePlayer=false);
     void ensureSlots(const MenuChoice& c);
     void drawTitle();
@@ -73,7 +79,7 @@ private:
     void drawLanLobby(const MenuChoice& c);
     void drawOptions(const MenuChoice& c);
     bool tap(const std::string& id,MenuChoice& c,bool& start,bool& quit);
-    void logLayout();
+    void logLayout(int hud);
 };
 std::string mapTitle(std::string file);
 }

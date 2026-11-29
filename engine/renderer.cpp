@@ -513,6 +513,25 @@ void Renderer::begin(const Camera& camera,float seconds) {
 void Renderer::model(const DrawModel& item) {
     if (bodies_.contains(item.model)) queue_.push_back(item);
 }
+void Renderer::structure(DrawModel item,float progress,float integrity,float collapse) {
+    progress=std::clamp(progress,0.f,1.f);
+    collapse=std::clamp(collapse,0.f,1.f);
+    item.damaged=integrity<=.5f && progress>=1.f;
+    item.scale.z*= (.35f+.65f*progress)*(1.f-.86f*collapse);
+    if (collapse>0) {
+        item.tint={.22f,.18f,.14f,std::max(item.tint.a,.65f*collapse)};
+        item.shadow=collapse<.9f;
+    } else if (progress<1 && item.tint.a==0) {
+        item.tint={.52f,.40f,.24f,.38f*(1-progress)};
+    }
+    model(item);
+}
+void Renderer::shockwave(Vec3 at,float radius,float phase) {
+    phase=std::clamp(phase,0.f,1.f);
+    float alpha=1-phase;
+    disc(at,radius*(.15f+.85f*phase),{1.f,.48f,.12f,.85f*alpha},false);
+    disc(at,radius*(.08f+.45f*phase),{1.f,.8f,.3f,.35f*alpha},true);
+}
 void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
     const auto& body=bodies_.at(item.model);
     const Model& m=*item.model;

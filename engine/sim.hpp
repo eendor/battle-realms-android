@@ -103,9 +103,10 @@ struct Catalog {
 };
 
 enum class Kind : uint8_t { Unit, Building };
-enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice };
+enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice, Patrol };
 enum class Resource : uint8_t { None, Rice, Water };
 enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
+enum class BuildingStage : uint8_t { Construction, Idle, Damaged, Destruction, Ruins, Removed };
 
 struct StatusEffect {
     int ability{-1};
@@ -135,6 +136,9 @@ struct Entity {
     // Units
     Order order{Order::Idle};
     Stance stance{Stance::Default};
+    Vec2 orderPoint{}, patrolOrigin{}, guardPost{}; // independent of the transient path goal
+    bool patrolReturning{}, guardReturning{};
+    float stagger{};
     Resource job{Resource::None};
     int target{-1}, node{-1}, buildType{-1};
     bool run{}, force{}, exhausted{}, mounted{}, invincible{};
@@ -155,6 +159,8 @@ struct Entity {
     // Buildings
     float progress{1}, fire{}, trainLeft{}, towerCharge{1.f};
     bool complete{true};
+    BuildingStage buildingStage{BuildingStage::Idle};
+    float stageLeft{};
     std::deque<int> queue;     // units waiting inside
     std::vector<int> garrison; // units garrisoned in Watchtower or docked in Monument/Tower/Throne
     int storedHorses{0};       // horses stabled in a Stables
@@ -165,7 +171,7 @@ struct Entity {
     Vec2 rally{};
 };
 struct RiceNode { Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{}; float wateredUntil{0}; };  // bit per player
-struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; float mult; };
+struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; };
 
 struct Player {
     int id{}, clan{}, team{}, colorIndex{};
@@ -180,13 +186,13 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade } type; int player; int entity; Vec2 pos; int value{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite } type; int player; int entity; Vec2 pos; int value{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
                 ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish,
                 TameHorse, MountHorse, Dismount, Garrison, Ungarrison, TowerPower,
-                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility, WaterRice } type{Move};
+                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility, WaterRice, Patrol } type{Move};
     int player{};
     std::vector<int> units;
     Vec2 point{};
@@ -296,6 +302,9 @@ private:
     bool travel(Entity& u,Vec2 to,float reach);
     void setPath(Entity& u,Vec2 to);
     void attack(Entity& u,Entity& t);
+    void impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool splash);
+    void knockback(Entity& target,Vec2 at,Vec2 fallback,float strength);
+    void updateBuildingStages();
     void damage(Entity& t,float amount,int damageClass,int sourcePlayer,int sourceEntity);
     const Weapon& weaponFor(const Entity& u,float distance) const;
     int nearestEnemy(const Entity& u,float range) const;

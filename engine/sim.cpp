@@ -130,9 +130,15 @@ uint64_t World::stateHash() const {
         mix(uint64_t(p.points)); mix(uint64_t(p.kills));
     }
     for (const auto& e : ents_) {
-        if (!e.alive) continue;
+        if (!e.alive && (e.kind!=Kind::Building || e.buildingStage==BuildingStage::Removed)) continue;
         mix(uint64_t(e.id)); mix(uint64_t(e.owner+2)); mix(uint64_t(e.type));
         mix(uint64_t(int(e.pos.x*10))); mix(uint64_t(int(e.pos.y*10))); mix(uint64_t(int(e.hp)));
+        mix(uint64_t(e.order)); mix(uint64_t(e.stance)); mix(uint64_t(e.target+1));
+        mix(uint64_t(int(e.orderPoint.x*10))); mix(uint64_t(int(e.orderPoint.y*10)));
+        mix(uint64_t(int(e.patrolOrigin.x*10))); mix(uint64_t(int(e.patrolOrigin.y*10)));
+        mix(uint64_t(int(e.guardPost.x*10))); mix(uint64_t(int(e.guardPost.y*10)));
+        mix(e.patrolReturning); mix(e.guardReturning); mix(uint64_t(int(e.stagger*100)));
+        mix(uint64_t(e.buildingStage)); mix(uint64_t(int(e.stageLeft*100))); mix(uint64_t(int(e.fire*1000)));
     }
     return h;
 }
@@ -158,7 +164,7 @@ void World::initUnitAbilities(Entity& u) {
 int World::spawnUnit(int player,int type,Vec2 at) {
     const auto& k=cat_.unit(type);
     Entity e; e.id=int(ents_.size()); e.owner=player; e.type=type; e.kind=Kind::Unit;
-    e.pos=grid_.nearestOpen(at); e.goal=e.pos; e.z=map_.floor(e.pos.x,e.pos.y);
+    e.pos=grid_.nearestOpen(at); e.goal=e.pos; e.orderPoint=e.guardPost=e.patrolOrigin=e.pos; e.z=map_.floor(e.pos.x,e.pos.y);
     float hpScale=(player>=0 && size_t(player)<players_.size()) ? (1.f+players_[player].hpBonus) : 1.f;
     e.hp=e.maxHp=k.hp*hpScale; e.stamina=k.stamina; e.facing=float(random()%628)/100.f;
     initUnitAbilities(e);
@@ -172,6 +178,7 @@ int World::placeBuilding(int player,int type,Vec2 at,bool complete) {
     Entity e; e.id=int(ents_.size()); e.owner=player; e.type=type; e.kind=Kind::Building;
     e.pos=at; e.z=map_.floor(at.x,at.y); e.maxHp=k.hp;
     e.complete=complete; e.progress=complete ? 1.f : 0.f; e.hp=complete ? k.hp : k.hp*.1f;
+    e.buildingStage=complete ? BuildingStage::Idle : BuildingStage::Construction;
     e.rally=add(at,{k.hi.x+2,k.lo.y-2});
     ents_.push_back(std::move(e));
     block(ents_.back(),true);
@@ -333,14 +340,15 @@ void World::issue(const Command& c) {
         float ox=(float(int(i)%side)-(side-1)*.5f)*spacing, oy=(float(int(i)/side)-(side-1)*.5f)*spacing;
         return grid_.nearestOpen(add(c.point,{ox,oy}),6);
     };
-    auto reset=[&](Entity& u) { u.target=-1; u.node=-1; u.path.clear(); u.stuck=0; u.repath=0; u.force=false; };
+    auto reset=[&](Entity& u) { u.target=-1; u.node=-1; u.path.clear(); u.stuck=0; u.repath=0; u.force=false; u.guardReturning=false; u.patrolReturning=false; };
     switch (c.type) {
-    case Command::Move: case Command::AttackMove:
+    case Command::Move: case Command::AttackMove: case Command::Patrol:
         for (size_t i=0;i<group.size();++i) {
             auto& u=*group[i];
             if (u.order==Order::Gather || u.order==Order::Deliver) for (auto& r : rice_) if (r.user==u.id) r.user=-1;
-            reset(u); u.order=c.type==Command::Move ? Order::Move : Order::AttackMove;
-            u.goal=slot(i); u.force=c.force; u.job=Resource::None;
+            reset(u); u.order=c.type==Command::Move ? Order::Move : c.type==Command::Patrol ? Order::Patrol : Order::AttackMove;
+            u.goal=u.orderPoint=slot(i); u.patrolOrigin=u.pos;
+            u.force=c.force; u.job=Resource::None;
         }
         break;
     case Command::Attack: {
@@ -546,10 +554,16 @@ void World::issue(const Command& c) {
         break;
     }
     case Command::Stop:
-        for (auto* u : group) { for (auto& r : rice_) if (r.user==u->id) r.user=-1; reset(*u); u->order=Order::Idle; u->job=Resource::None; u->goal=u->pos; }
+        for (auto* u : group) { for (auto& r : rice_) if (r.user==u->id) r.user=-1; reset(*u); u->order=Order::Idle; u->job=Resource::None; u->goal=u->guardPost=u->pos; }
         break;
     case Command::SetStance:
-        for (auto* u : group) { u->stance=Stance(std::clamp(c.value,0,3)); if (u->stance==Stance::Guard) u->goal=u->pos; }
+        for (auto* u : group) {
+            u->stance=Stance(std::clamp(c.value,0,3));
+            if (u->stance==Stance::Guard || u->stance==Stance::StandGround) {
+                reset(*u); u->guardPost=u->goal=u->pos; u->order=Order::Idle; u->job=Resource::None;
+                for (auto& r : rice_) if (r.user==u->id) r.user=-1;
+            }
+        }
         break;
     case Command::SetRun:
         for (auto* u : group) if (!u->exhausted) u->run=c.flag;
@@ -621,6 +635,7 @@ void World::sanitize() {
 
 void World::stepBody() {
     spawnPeasants();
+    updateBuildingStages();
     size_t count=ents_.size();
     for (size_t i=0;i<count;++i) if (ents_[i].alive && ents_[i].kind==Kind::Building) updateBuilding(ents_[i]);
     count=ents_.size();
@@ -844,6 +859,16 @@ float World::multiplier(const Entity& a,const Entity& t,const Weapon& w) const {
     if (a.owner>=0 && size_t(a.owner)<players_.size()) m*=(1.f+players_[a.owner].damageBonus);
     for (const auto& ef : a.effects) m*=ef.damageMult;
     if (t.kind==Kind::Building) m*=w.siege;
+    else {
+        Vec2 approach=sub(a.pos,t.pos);
+        float distance=len(approach);
+        if (distance>1e-4f) {
+            float alignment=(approach.x*std::cos(t.facing)+approach.y*std::sin(t.facing))/distance;
+            // 90-degree rear cone, two 90-degree side cones, and front cone.
+            if (alignment<-.70710678f) m*=1.30f;
+            else if (alignment<.70710678f) m*=1.15f;
+        }
+    }
     return m;
 }
 
@@ -867,7 +892,7 @@ void World::attack(Entity& u,Entity& t) {
         if (travel(u,at,building ? (w.cls==2 ? reach*.8f+.6f : .3f) : reach*.8f+radius(u)+radius(t)) &&
             gap(*this,u,t)>reach+slack+1.f) {
             u.ignore=t.id; u.ignoreUntil=seconds()+8; u.target=-1;
-            if (u.order==Order::Attack) u.order=Order::Idle;
+            if (u.order==Order::Attack) { u.order=Order::Idle; u.guardReturning=u.stance==Stance::Guard; }
         }
         return;
     }
@@ -876,7 +901,6 @@ void World::attack(Entity& u,Entity& t) {
     if (u.cooldown>0) return;
     u.cooldown=w.recovery;
     u.anim=w.cls==2 ? Anim::Missile : Anim::Melee; u.animTime=0;
-    float m=multiplier(u,t,w);
     if (ability && ability->setWeapon==w.type) {
         u.stamina-=ability->staminaCost;
         if (ability->autoOff || u.stamina<ability->staminaMin) u.abilityOn=false;
@@ -886,11 +910,46 @@ void World::attack(Entity& u,Entity& t) {
     if (w.cls==2 || w.cls==0) {
         Vec3 from{u.pos.x,u.pos.y,u.z+1.5f}, to{t.pos.x,t.pos.y,t.z+1.f};
         float flight=w.cls==0 ? 0.f : std::max(.05f,dist(u.pos,t.pos)/w.projectileSpeed);
-        shots_.push_back({u.owner,u.id,t.id,w,from,to,0,flight,m});
+        shots_.push_back({u.owner,u.id,t.id,w,from,to,0,flight});
     } else {
-        damage(t,w.damage*m,w.damageClass,u.owner,u.id);
-        if (w.fire>0 && t.kind==Kind::Building) t.fire=std::min(1.f,t.fire+w.fire/100.f*cat_.building(t.type).flammability);
+        impact(u,t.id,t.pos,w,w.aoe>0);
     }
+}
+
+void World::knockback(Entity& target,Vec2 at,Vec2 fallback,float strength) {
+    if (!target.alive || target.kind!=Kind::Unit || target.garrisonedIn>=0 || strength<=0) return;
+    Vec2 away=sub(target.pos,at);
+    if (len(away)<1e-4f) away=sub(at,fallback);
+    if (len(away)<1e-4f) away={1,0};
+    away=mul(away,1.f/len(away));
+    float remaining=2.5f*strength;
+    while (remaining>0) {
+        float step=std::min(.2f,remaining); Vec2 next=add(target.pos,mul(away,step));
+        if (!grid_.clear(target.pos,next)) break;
+        target.pos=next; remaining-=step;
+    }
+    target.z=map_.floor(target.pos.x,target.pos.y);
+    target.stagger=std::max(target.stagger,.45f*strength);
+    target.path.clear(); target.repath=0;
+}
+
+void World::impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool splash) {
+    auto hit=[&](Entity& e,float falloff) {
+        const float before=e.hp;
+        damage(e,w.damage*multiplier(source,e,w)*falloff,w.damageClass,source.owner,source.id);
+        if (e.hp>=before) return;
+        if (splash) knockback(e,at,source.pos,falloff);
+        if (w.fire>0 && e.kind==Kind::Building && e.alive)
+            e.fire=std::min(1.f,e.fire+w.fire/100.f*cat_.building(e.type).flammability*falloff);
+    };
+    if (splash) {
+        for (auto& e : ents_) {
+            if (!e.alive || e.hidden || !isEnemy(source.owner,e.owner)) continue;
+            float d=e.kind==Kind::Building ? std::max(0.f,dist(e.pos,at)-radius(e)) : dist(e.pos,at);
+            if (d<=w.aoe) hit(e,1.f-.5f*d/w.aoe);
+        }
+        events.push_back({Event::Explosion,source.owner,target,at,int(w.aoe*100)});
+    } else if (auto* e=get(target); e && !e->hidden) hit(*e,1.f);
 }
 
 void World::updateProjectiles() {
@@ -901,16 +960,13 @@ void World::updateProjectiles() {
         if (t && s.weapon.homing && !t->hidden) s.to={t->pos.x,t->pos.y,t->z+1.f};
         if (s.time<s.flight) { ++i; continue; }
         Vec2 at{s.to.x,s.to.y};
-        if (s.weapon.aoe>0) {
-            for (auto& e : ents_) {
-                if (!e.alive || e.hidden || !isEnemy(s.owner,e.owner)) continue;
-                float d=e.kind==Kind::Building ? std::max(0.f,dist(e.pos,at)-radius(e)) : dist(e.pos,at);
-                if (d<=s.weapon.aoe) damage(e,s.weapon.damage*s.mult*(1-.5f*d/s.weapon.aoe),s.weapon.damageClass,s.owner,s.source);
-            }
-        } else if (t && !t->hidden && (t->kind==Kind::Building || dist(t->pos,at)<radius(*t)+.6f)) {
-            damage(*t,s.weapon.damage*s.mult,s.weapon.damageClass,s.owner,s.source);
-            if (s.weapon.fire>0 && t->kind==Kind::Building)
-                t->fire=std::min(1.f,t->fire+s.weapon.fire/100.f*cat_.building(t->type).flammability);
+        if (s.source>=0 && size_t(s.source)<ents_.size()) {
+            // The launch position determines attack direction, even if the firer moved or died.
+            Entity source=ents_[s.source]; source.pos={s.from.x,s.from.y};
+            source.z=s.from.z-1.5f;
+            if (s.weapon.aoe>0) impact(source,s.target,at,s.weapon,true);
+            else if (t && !t->hidden && (t->kind==Kind::Building || dist(t->pos,at)<radius(*t)+.6f))
+                impact(source,s.target,at,s.weapon,false);
         }
         events.push_back({Event::Hit,s.owner,s.target,at,s.weapon.type});
         shots_[i]=shots_.back(); shots_.pop_back();
@@ -932,11 +988,18 @@ void World::damage(Entity& t,float amount,int,int sourcePlayer,int sourceEntity)
     float ratio=float(w.number("DamageToYinYangRatio"));
     if (sourcePlayer>=0) award(sourcePlayer,amount*ratio);
     if (t.owner>=0 && t.kind==Kind::Unit) award(t.owner,amount*ratio*float(w.number("ReceivedDamageYYMultiplier")));
+    if (t.kind==Kind::Building && t.complete && t.hp<=t.maxHp*.5f) t.buildingStage=BuildingStage::Damaged;
+    // Facing responds to a successful blow, after the directional bonus is calculated.
+    if (t.kind==Kind::Unit) if (auto* src=get(sourceEntity); src && src->id!=t.id && isEnemy(t.owner,src->owner))
+        t.facing=std::atan2(src->pos.y-t.pos.y,src->pos.x-t.pos.x);
     // Units under attack answer back unless passive or busy constructing.
     if (t.kind==Kind::Unit && sourceEntity>=0 && t.order!=Order::Attack && t.stance!=Stance::Passive && !t.force) {
         auto* src=get(sourceEntity);
-        if (src && cat_.unit(t.type).attacks && (!cat_.unit(t.type).peasant || gap(*this,t,*src)<3)) {
-            if (t.order!=Order::Build && t.order!=Order::Enter) { t.order=Order::Attack; t.target=src->id; t.path.clear(); }
+        if (src && !t.guardReturning && cat_.unit(t.type).attacks && (!cat_.unit(t.type).peasant || gap(*this,t,*src)<3)) {
+            if (t.order!=Order::Build && t.order!=Order::Enter) {
+                if (t.order!=Order::Patrol && t.order!=Order::AttackMove) t.order=Order::Attack;
+                t.target=src->id; t.path.clear();
+            }
         }
     }
     if (t.hp<=0) killed(t,sourcePlayer);
@@ -966,6 +1029,7 @@ void World::killed(Entity& e,int byPlayer) {
         award(byPlayer,float(cat_.unit(e.type).deathYY));
         for (auto& r : rice_) if (r.user==e.id) r.user=-1;
     } else {
+        e.buildingStage=BuildingStage::Destruction; e.stageLeft=1.25f;
         block(e,false);
         std::erase_if(rice_,[&](auto& r){ return r.field==e.id; });
         auto release=[&](int id,bool fallDamage) {
@@ -1195,6 +1259,41 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
     else { u.anim=Anim::Special; u.animTime=0; }
 }
 
+void World::updateBuildingStages() {
+    // Take the sources from the start of the tick, so spread is independent of
+    // entity storage order and a newly ignited building cannot chain instantly.
+    std::vector<int> burning;
+    for (auto& b : ents_) {
+        if (b.kind!=Kind::Building) continue;
+        if (!b.alive) {
+            if (b.buildingStage==BuildingStage::Removed) continue;
+            b.stageLeft=std::max(0.f,b.stageLeft-Dt);
+            if (b.buildingStage==BuildingStage::Destruction && b.stageLeft<=0) {
+                b.buildingStage=BuildingStage::Ruins; b.stageLeft=8.f;
+            } else if (b.buildingStage==BuildingStage::Ruins) {
+                b.fire=std::max(0.f,b.fire-.12f*Dt);
+                if (b.stageLeft<=0) { b.buildingStage=BuildingStage::Removed; b.fire=0; }
+            }
+        } else {
+            b.buildingStage=!b.complete ? BuildingStage::Construction : b.hp<=b.maxHp*.5f ? BuildingStage::Damaged : BuildingStage::Idle;
+        }
+        if (b.fire>=.65f && b.buildingStage!=BuildingStage::Removed) burning.push_back(b.id);
+    }
+    for (int id : burning) {
+        const auto& from=ents_[id]; const auto& fk=cat_.building(from.type);
+        for (auto& b : ents_) {
+            if (!b.alive || b.kind!=Kind::Building || b.id==id || b.fire>=1) continue;
+            const auto& k=cat_.building(b.type);
+            float dx=std::max({from.pos.x+fk.lo.x-b.pos.x-k.hi.x,b.pos.x+k.lo.x-from.pos.x-fk.hi.x,0.f});
+            float dy=std::max({from.pos.y+fk.lo.y-b.pos.y-k.hi.y,b.pos.y+k.lo.y-from.pos.y-fk.hi.y,0.f});
+            if (dx*dx+dy*dy>2.25f) continue;
+            bool wasCold=b.fire<=.01f;
+            b.fire=std::min(1.f,b.fire+.20f*from.fire*k.flammability*Dt);
+            if (wasCold && b.fire>.01f) events.push_back({Event::Ignite,b.owner,b.id,b.pos,b.type});
+        }
+    }
+}
+
 void World::updateBuilding(Entity& b) {
     const auto& k=cat_.building(b.type);
     if (b.fire>0) {
@@ -1227,10 +1326,9 @@ void World::updateBuilding(Entity& b) {
             u->anim=uk.missile.valid() ? Anim::Missile : Anim::Melee;
             u->animTime=0;
             u->cooldown=w.recovery;
-            float m=multiplier(*u,*t,w);
             Vec3 from{u->pos.x,u->pos.y,b.z+5.2f}, to{t->pos.x,t->pos.y,t->z+1.f};
             float flight=std::max(.05f,dist(u->pos,t->pos)/w.projectileSpeed);
-            shots_.push_back({u->owner,u->id,t->id,w,from,to,0,flight,m});
+            shots_.push_back({u->owner,u->id,t->id,w,from,to,0,flight});
             events.push_back({Event::Attack,u->owner,u->id,u->pos,w.type});
         }
     }
@@ -1354,6 +1452,7 @@ void World::think(Entity& u) {
     }
     // Health recovers slowly out of combat up to the unit's recovery cap.
     if (seconds()-u.lastHit>regenDelay && u.hp<u.maxHp*k.regenCap) u.hp=std::min(u.maxHp*k.regenCap,u.hp+k.regen*Dt);
+    if (u.stagger>0) { u.stagger=std::max(0.f,u.stagger-Dt); u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     if (stunned) { u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     // Healers (Geisha, Fan Geisha, Channeler, Druidess) automatically heal wounded nearby allies!
     if (k.healer && u.stamina>=12.f && (u.id+tick_)%10==0 && (u.order==Order::Idle || u.order==Order::Move || u.order==Order::AttackMove)) {
@@ -1383,27 +1482,45 @@ void World::think(Entity& u) {
     float sight=k.los;
     switch (u.order) {
     case Order::Idle: {
+        if (u.stance==Stance::Guard && (u.guardReturning || dist(u.pos,u.guardPost)>1.f)) {
+            moving=!travel(u,u.guardPost,.35f);
+            u.guardReturning=moving;
+            break;
+        }
         float range=u.stance==Stance::StandGround ? std::max(k.melee.maxRange,k.missile.maxRange)+1 : k.peasant ? 3.f : sight;
         if (engage(range)) { u.order=Order::Attack; break; }
-        if (u.stance==Stance::Guard && dist(u.pos,u.goal)>2) moving=!travel(u,u.goal,1);
         break;
     }
     case Order::Move:
         moving=!travel(u,u.goal,.35f);
-        if (!moving) { u.order=Order::Idle; u.force=false; u.goal=u.pos; }
+        if (!moving) { u.order=Order::Idle; u.force=false; u.goal=u.guardPost=u.pos; }
         break;
     case Order::AttackMove:
         if (u.target<0 && engage(sight*.8f)) break;
         if (auto* t=get(u.target); t && sees(u.owner,*t)) { attack(u,*t); moving=!u.path.empty(); break; }
         u.target=-1;
-        moving=!travel(u,u.goal,.6f);
-        if (!moving) u.order=Order::Idle;
+        moving=!travel(u,u.orderPoint,.6f);
+        if (!moving) { u.order=Order::Idle; u.guardPost=u.pos; }
         break;
+    case Order::Patrol: {
+        auto* t=get(u.target);
+        // Disengage enemies that leave the route's local aggro range.
+        if (t && (!sees(u.owner,*t) || dist(u.pos,t->pos)>sight*1.25f)) { u.target=-1; u.path.clear(); t=nullptr; }
+        if (!t && engage(sight*.8f)) t=get(u.target);
+        if (t) { attack(u,*t); moving=!u.path.empty(); break; }
+        u.target=-1;
+        Vec2 waypoint=u.patrolReturning ? u.patrolOrigin : u.orderPoint;
+        moving=!travel(u,waypoint,.35f);
+        if (!moving) { u.patrolReturning=!u.patrolReturning; u.path.clear(); }
+        break;
+    }
     case Order::Attack: {
         auto* t=get(u.target);
-        if (!t || !sees(u.owner,*t) || (u.stance==Stance::Guard && dist(u.pos,u.goal)>sight*1.5f)) {
+        float leash=std::max(4.f,sight*1.5f);
+        if (!t || !sees(u.owner,*t) || (u.stance==Stance::Guard && (dist(u.pos,u.guardPost)>=leash || dist(t->pos,u.guardPost)>leash+radius(*t)))) {
             u.target=-1; u.path.clear();
-            u.order=u.stance==Stance::Guard ? Order::Move : Order::Idle;
+            u.order=Order::Idle;
+            u.guardReturning=u.stance==Stance::Guard;
             break;
         }
         attack(u,*t);
@@ -1465,7 +1582,7 @@ void World::think(Entity& u) {
             b->progress+=Dt/bk.buildTime;
             b->hp=std::min(b->maxHp,b->hp+b->maxHp*.9f*Dt/bk.buildTime);
             if (b->progress>=1) {
-                b->progress=1; b->complete=true;
+                b->progress=1; b->complete=true; b->buildingStage=b->hp<=b->maxHp*.5f ? BuildingStage::Damaged : BuildingStage::Idle;
                 events.push_back({Event::Built,b->owner,b->id,b->pos,b->type});
             }
         } else {
