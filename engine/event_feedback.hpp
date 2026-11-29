@@ -19,6 +19,9 @@ inline const char* eventName(Event::Type type) {
     case Event::Sacrifice: return "Sacrifice"; case Event::Disarm: return "Disarm";
     case Event::SweepStarted: return "SweepStarted"; case Event::SweepHit: return "SweepHit";
     case Event::SummonExpired: return "SummonExpired";
+    case Event::GearSacrifice: return "GearSacrifice"; case Event::Contagion: return "Contagion";
+    case Event::Companion: return "Companion"; case Event::Feral: return "Feral";
+    case Event::Armor: return "Armor"; case Event::Blessing: return "Blessing";
     }
     return "Unknown";
 }
@@ -93,6 +96,8 @@ inline EventFeedback inspectEventFeedback(const World& world,const Map& terrain,
     case Event::Magic: case Event::Heal: case Event::Cleanse: case Event::Raise: case Event::Birds:
     case Event::Link: case Event::Steal: case Event::Sacrifice: case Event::Disarm:
     case Event::SweepStarted: case Event::SweepHit: case Event::SummonExpired:
+    case Event::GearSacrifice: case Event::Contagion: case Event::Companion:
+    case Event::Feral: case Event::Armor: case Event::Blessing:
         fog=floor=true; break;
     case Event::Attack: fog=true; break;
     case Event::Ignite: case Event::Spawn: case Event::Defeat: case Event::Mount:

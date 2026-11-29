@@ -17,6 +17,126 @@ Uva parseUva(View bytes) {
     return a;
 }
 
+Lfx parseLfx(View bytes) {
+    Reader h(bytes);
+    Lfx fx; fx.version=h.get<uint32_t>(); fx.revision=h.get<uint32_t>();
+    require(fx.version==15 && fx.revision==4,"Unsupported LFX version");
+    require(bytes.size()<=4u*1024u*1024u,"Oversized LFX descriptor");
+    // Records contain a zero-tagged, length-prefixed UTF-16 property name,
+    // then a 32-bit value kind. Kind 1 can be a named sprite-layer property
+    // (Type, smoke, flash, etc.) followed by another zero-tagged wide string.
+    // Match that exact encoding, never raw substring references.
+    auto named=[&](size_t at,const char* field) {
+        size_t n=std::strlen(field);
+        if (at+5+2*(n+1)>bytes.size() || bytes[at]!=0) return false;
+        uint32_t count{}; std::memcpy(&count,bytes.data()+at+1,4);
+        if (count!=n+1) return false;
+        for (size_t i=0;i<n;++i) if (bytes[at+5+i*2]!=uint8_t(field[i]) || bytes[at+6+i*2]!=0) return false;
+        return bytes[at+5+n*2]==0 && bytes[at+6+n*2]==0;
+    };
+    for (size_t i=8;i+15<=bytes.size();++i) {
+        if (named(i,"Emitter")) ++fx.emitters;
+        if (bytes[i]!=0) continue;
+        uint32_t count{}; std::memcpy(&count,bytes.data()+i+1,4);
+        if (count<2 || count>128 || i+5+size_t(count)*2+9>bytes.size()) continue;
+        bool printable=true;
+        for (size_t c=0;c<count-1;++c) {
+            if (bytes[i+5+c*2]<32 || bytes[i+5+c*2]>126 || bytes[i+6+c*2]!=0) { printable=false; break; }
+        }
+        if (!printable || bytes[i+3+size_t(count)*2]!=0 || bytes[i+4+size_t(count)*2]!=0) continue;
+        Reader r(bytes.subspan(i+5+size_t(count)*2));
+        if (r.get<uint32_t>()!=1 || r.left()<5) continue;
+        try {
+            auto name=r.string();
+            if (name.size()<=256 && canonical(name).ends_with(".uva") &&
+                name.find("..")==std::string::npos) fx.spriteLayers.push_back(std::move(name));
+        } catch (const std::exception&) { /* non-string Type variant */ }
+        require(fx.spriteLayers.size()<=128,"Excessive LFX sprite layers");
+    }
+    return fx;
+}
+
+std::array<float,4> WorldSprite::frame(float seconds,uint32_t phase) const {
+    if (frames.empty()) return {0,0,1,1};
+    double elapsed=std::isfinite(seconds) ? std::max(0.f,seconds) : 0.f;
+    size_t i=phase%frames.size();
+    if (atlas.interval>0 && std::isfinite(atlas.interval))
+        i=(i+size_t(std::fmod(elapsed/atlas.interval,double(frames.size()))))%frames.size();
+    return atlas.frame(frames[i]);
+}
+
+EffectLibrary::EffectLibrary(File effects,File textures) {
+    archives_[0]=std::make_unique<Archive>(std::move(effects));
+    archives_[1]=std::make_unique<Archive>(std::move(textures));
+    for (int i=0;i<2;++i) for (const auto& member:archives_[i]->list())
+        members_.emplace(std::to_string(i)+":"+canonical(member.path),Location{i,member.path});
+}
+const EffectLibrary::Location* EffectLibrary::locate(const std::string& input,int preferred) const {
+    const std::string key=canonical(input);
+    for (int i:{preferred,0,1}) {
+        if (i<0 || i>1) continue;
+        auto it=members_.find(std::to_string(i)+":"+key);
+        if (it!=members_.end()) return &it->second;
+    }
+    const std::string base=key.substr(key.find_last_of('/')==std::string::npos ? 0 : key.find_last_of('/')+1);
+    const Location* found=nullptr;
+    for (const auto& [k,v]:members_) if ((preferred<0 || preferred==v.archive) &&
+        (canonical(v.path)==base || canonical(v.path).ends_with("/"+base))) {
+        if (found) return nullptr; // never silently guess between ambiguous atlas names
+        found=&v;
+    }
+    return found;
+}
+const WorldSprite* EffectLibrary::sprite(const std::string& name) {
+    std::string key=canonical(name);
+    if (!key.ends_with(".uva")) key+=".uva";
+    auto [it,newEntry]=sprites_.try_emplace(key);
+    auto& result=it->second;
+    if (!newEntry) return result.image ? &result : nullptr;
+    try {
+        const auto* source=locate(key);
+        require(source!=nullptr,"Missing UVA record "+key);
+        result.atlas=parseUva(archives_[source->archive]->read(source->path));
+        auto atlasName=result.atlas.texture;
+        if (atlasName.empty()) atlasName=source->path.substr(0,source->path.size()-4)+".tga";
+        const auto slash=source->path.find_last_of('/');
+        auto* tex=slash==std::string::npos ? nullptr : locate(source->path.substr(0,slash+1)+atlasName,source->archive);
+        if (!tex) tex=locate(atlasName,source->archive);
+        require(tex!=nullptr,"Missing UVA texture "+atlasName);
+        std::string tk=std::to_string(tex->archive)+":"+canonical(tex->path);
+        auto found=images_.find(tk);
+        if (found==images_.end()) {
+            auto decoded=std::make_shared<Image>(decodeTga(archives_[tex->archive]->read(tex->path)));
+            require(decoded->w>0 && decoded->h>0 && decoded->rgba.size()==size_t(decoded->w)*decoded->h*4,"Invalid sprite texture");
+            found=images_.emplace(tk,std::move(decoded)).first;
+        }
+        for (uint32_t i=0;i<result.atlas.frames;++i) {
+            auto rect=result.atlas.frame(i);
+            if (std::all_of(rect.begin(),rect.end(),[](float v){return std::isfinite(v) && v>=0 && v<=1.001f;}) &&
+                rect[2]>rect[0] && rect[3]>rect[1]) result.frames.push_back(i);
+        }
+        require(!result.frames.empty(),"No supported UV cells");
+        result.image=found->second;
+        return &result;
+    } catch (const std::exception& e) {
+        warnings.push_back(key+": "+e.what());
+        return nullptr;
+    }
+}
+const std::vector<const WorldSprite*>& EffectLibrary::effect(const std::string& descriptor) {
+    auto key=canonical(descriptor);
+    auto [it,newEntry]=effects_.try_emplace(key);
+    if (!newEntry) return it->second;
+    try {
+        const auto* source=locate(key,0);
+        require(source!=nullptr,"Missing LFX descriptor "+key);
+        const auto record=parseLfx(archives_[source->archive]->read(source->path));
+        for (const auto& layer:record.spriteLayers) if (auto* s=sprite(layer)) it->second.push_back(s);
+        require(!it->second.empty(),"No decodable sprite layers");
+    } catch (const std::exception& e) { warnings.push_back(key+": "+e.what()); }
+    return it->second;
+}
+
 Model riceModel(Archive& textures,uint32_t frame,std::vector<std::string>& warnings) {
     Model m;
     m.label="Rice";

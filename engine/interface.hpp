@@ -2,6 +2,7 @@
 // Liquid UVA atlas records (Interface.H2O, Textures.H2O) and the rice crop
 // sprite model built from Textures/World/Rice.UVA, as the game does.
 #include "scene.hpp"
+#include <map>
 
 namespace br {
 struct Uva {
@@ -19,6 +20,36 @@ struct Uva {
 // 16 version-dependent bytes, interval, u, v, width, height, mode, then the
 // atlas name (version >= 2) and a trailing count (version >= 3).
 Uva parseUva(View bytes);
+
+// Version 15/4 LFX sprite-layer records, resolved from the user's archives.
+// The binary emitter's remaining numeric channels are not interpreted here.
+struct Lfx {
+    uint32_t version{}, revision{};
+    std::vector<std::string> spriteLayers;
+    size_t emitters{};
+};
+Lfx parseLfx(View bytes);
+struct WorldSprite {
+    Uva atlas;
+    std::shared_ptr<const Image> image;
+    std::vector<uint32_t> frames;
+    std::array<float,4> frame(float seconds,uint32_t phase=0) const;
+};
+class EffectLibrary {
+public:
+    EffectLibrary(File effects,File textures);
+    const std::vector<const WorldSprite*>& effect(const std::string& descriptor);
+    const WorldSprite* sprite(const std::string& name);
+    std::vector<std::string> warnings;
+private:
+    struct Location { int archive; std::string path; };
+    std::array<std::unique_ptr<Archive>,2> archives_;
+    std::map<std::string,Location> members_;
+    std::map<std::string,WorldSprite> sprites_;
+    std::map<std::string,std::shared_ptr<const Image>> images_;
+    std::map<std::string,std::vector<const WorldSprite*>> effects_;
+    const Location* locate(const std::string& key,int preferred=-1) const;
+};
 
 // Crossed alpha-tested quads textured with one Rice.UVA growth frame.
 Model riceModel(Archive& textures,uint32_t frame,std::vector<std::string>& warnings);

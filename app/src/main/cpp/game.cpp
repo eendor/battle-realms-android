@@ -165,7 +165,7 @@ struct Finger {
 };
 // Ground feedback for an order: expanding rings plus a dropping arrow, as on the PC console.
 struct Marker { Vec3 at; float time; bool attack; int target{-1}; };
-struct WorldFx { Vec3 at; float time; float life; float radius; Color color; bool shockwave{}; Renderer::AbilityVisual style{Renderer::AbilityVisual::Aura}; };
+struct WorldFx { Vec3 at; float time; float life; float radius; Color color; bool shockwave{}; Renderer::AbilityVisual style{Renderer::AbilityVisual::Aura}; int effect{-1}; std::string descriptor; };
 struct BloodBurst { Vec3 at; Vec2 direction; float damage,time; uint32_t seed; };
 struct BuildingHit { int entity; Vec3 at; Vec2 direction; float damage,time,radius; uint32_t seed; };
 
@@ -190,6 +190,10 @@ public:
         }
         renderer_=std::make_unique<Renderer>(m_.terrain.map,m_.terrain.tiles,m_.models);
         renderer_->resize(w_,h_);
+        try {
+            effects_=std::make_unique<EffectLibrary>(platform.open("Effects/Effects.H2O"),platform.open("Textures/Textures.H2O"));
+            logInfo("%s","world_effects source=external_archives");
+        } catch (const std::exception& e) { logWarn("world_effects unavailable reason=%s",e.what()); }
         try {
             Archive textures(platform.open("Textures/Textures.H2O"));
             renderer_->setBloodDecal(decodeTga(textures.read("Decals/death_blood1.tga")));
@@ -263,6 +267,45 @@ private:
     bool lanWaiting_{false};
     bool stancesOpen_{};
     std::unique_ptr<Renderer> renderer_;
+    std::unique_ptr<EffectLibrary> effects_;
+    std::set<std::string> loggedFx_;
+    size_t effectWarningsLogged_{};
+    bool worldSprite(const char* name,Vec3 at,float width,float age,Color color={1,1,1,1},bool ground=false,uint32_t phase=0) {
+        if (!effects_) return false;
+        const auto* s=effects_->sprite(name);
+        bool drawn=s && renderer_->sprite(*s,at,width,age,color,ground,phase);
+        if (drawn && loggedFx_.insert(name).second) logInfo("world_sprite name=%s frames=%zu",name,s->frames.size());
+        return drawn;
+    }
+    bool effectFrame(int id,const std::string& fallback,Vec3 at,float width,float age,float alpha) {
+        if (!effects_) return false;
+        std::string name=fallback;
+        if (auto it=m_.rules.effects.find(id); it!=m_.rules.effects.end() && it->second.contains("FileName") &&
+            !it->second.text("FileName").empty()) name=it->second.text("FileName");
+        if (name.empty()) return false;
+        if (canonical(name).ends_with(".uva")) return worldSprite(name.c_str(),at,width,age,{1,1,1,alpha});
+        const auto* layers=&effects_->effect(name);
+        if (layers->empty() && name!=fallback && !fallback.empty()) {
+            if (canonical(fallback).ends_with(".uva")) return worldSprite(fallback.c_str(),at,width,age,{1,1,1,alpha});
+            name=fallback;
+            layers=&effects_->effect(name);
+        }
+        bool drawn=false; size_t i=0;
+        for (const auto* asset:*layers) {
+            if (i>=8) break;
+            float a=float(i)*2.39996f;
+            Vec3 p{at.x+std::cos(a)*width*.10f,at.y+std::sin(a)*width*.10f,at.z+.25f+float(i)*.13f};
+            drawn=renderer_->sprite(*asset,p,width,age,{1,1,1,alpha},false,uint32_t(i)) || drawn;
+            ++i;
+        }
+        if (drawn && loggedFx_.insert(name).second)
+            logInfo("effect_sprite descriptor=%s layers=%zu",name.c_str(),i);
+        while (effectWarningsLogged_<effects_->warnings.size()) {
+            const auto& warning=effects_->warnings[effectWarningsLogged_++];
+            if (effectWarningsLogged_<=25) logWarn("world_effect_warning %s",warning.c_str());
+        }
+        return drawn;
+    }
     std::unique_ptr<Audio> audio_;
     size_t audioWarningsLogged_{};
     std::array<float,size_t(Audio::AbilityCue::Count)> lastAbilityCue_{};
@@ -674,7 +717,8 @@ void Game::layout() {
                 bool on=std::any_of(units.begin(),units.end(),[&](int i){ auto* x=w().get(i); return x->ability==abId && x->abilityOn; });
                 Sprite icon;
                 for (auto& [gid,g] : cat.gear) if (g.ability==abId && (icon=sprite(g.name))) break;
-                const char* label=a.consumeCorpse ? "Raise" : a.shareDamage>0 ? "Link" :
+                const char* label=a.feral ? "Feral" : a.reactiveArmor>0 ? "Armor" : a.companionHowl ? "Howl" :
+                    a.contagionRadius>0 ? "Spread" : a.consumeCorpse ? "Raise" : a.shareDamage>0 ? "Link" :
                     a.stealRice>0 || a.stealWater>0 || a.removeEnemyUpgrade ? "Steal" :
                     a.killSelf ? "Burst" : a.disableAttack ? "Blind" : a.healthPercent>0 || a.cleanse ? "Heal" :
                     a.createUnit>=0 ? "Summon" : a.usage==2 ? "Aim" : "Gear";
@@ -760,8 +804,10 @@ void Game::layout() {
             label=label.substr(label.find("Button_")!=std::string::npos ? label.find("Button_")+7 : 0);
             if (auto dot=label.find('.'); dot!=label.npos) label.resize(dot);
             std::replace(label.begin(),label.end(),'_',' ');
-            auto& b=put(Act::Gear,gid,col,row,sprite(g.name),label.substr(0,6),owned||busy,!owned && !busy && pl.rice>=g.rice && pl.water>=g.water);
-            b.sub=owned ? "owned" : busy ? "..." : std::to_string(g.rice)+"/"+std::to_string(g.water);
+            bool worker=!g.eatPeasant || w().sacrificeCandidate(*building)>=0;
+            auto& b=put(Act::Gear,gid,col,row,sprite(g.name),label.substr(0,6),owned||busy,!owned && !busy && building->gearResearch<0 && worker && pl.rice>=g.rice && pl.water>=g.water);
+            b.sub=owned ? "owned" : busy ? "..." : g.eatPeasant && !worker ? "Worker" :
+                std::to_string(g.rice)+"/"+std::to_string(g.water)+(g.eatPeasant ? "+1U" : "");
             next();
         }
         for (int tid : k.techniques) {
@@ -842,7 +888,8 @@ void Game::drawWorld() {
         Vec3 at{r.pos.x,r.pos.y,m_.terrain.map.floor(r.pos.x,r.pos.y)};
         if (r.wateredUntil>world.seconds()) {
             float pulse=0.7f+0.3f*std::sin(t*4.f+float(i));
-            renderer_->disc({at.x,at.y,at.z+0.08f},0.72f,{.22f,.72f,1.f,.32f*pulse},true);
+            if (!worldSprite("Water_Ripple.uva",at,1.6f,t,{1,1,1,.7f*pulse},true,uint32_t(i)))
+                renderer_->disc({at.x,at.y,at.z+0.08f},0.72f,{.22f,.72f,1.f,.32f*pulse},true);
         }
         if (riceModel_) renderer_->model({riceModel_,at,float(i*2654435761u%628)*.01f,0,Anim::Idle});
         else renderer_->disc(at,.55f,{.62f,.78f,.22f,.85f},true);
@@ -877,8 +924,10 @@ void Game::drawWorld() {
                            at.z+roof+phase*(2.5f+r*.35f)};
                     float size=std::clamp(r*.22f,.3f,.85f)*(.67f+phase*1.15f)*(heavy ? 1.22f : 1.f);
                     float alpha=(heavy ? .67f : .50f)*std::min(1.f,phase*8.f)*(1-phase);
-                    renderer_->disc(p,size,{.13f,.12f,.115f,alpha},true);
-                    renderer_->disc({p.x-size*.36f,p.y+size*.18f,p.z+.12f},size*.73f,{.20f,.19f,.18f,alpha*.62f},true);
+                    if (!worldSprite("smoke.UVA",p,size*2.7f,t,{.42f,.42f,.42f,alpha},false,uint32_t(i))) {
+                        renderer_->disc(p,size,{.13f,.12f,.115f,alpha},true);
+                        renderer_->disc({p.x-size*.36f,p.y+size*.18f,p.z+.12f},size*.73f,{.20f,.19f,.18f,alpha*.62f},true);
+                    }
                 }
                 if (heavy) for (int i=0;i<8;++i) {
                     float phase=std::fmod(t*1.85f+float(i)*.173f+float(e.id%19)*.059f,1.f);
@@ -930,9 +979,11 @@ void Game::drawWorld() {
                         float phase=std::fmod(t*2.4f+float(fi)*0.73f+float(e.id),1.f);
                         float ang=float(fi)*1.57f+t*0.8f;
                         Vec3 fp{at.x+std::cos(ang)*r*.45f,at.y+std::sin(ang)*r*.45f,at.z+1.2f+phase*3.2f};
-                        renderer_->disc(fp,0.32f*(1.f-phase*.6f),{1.f,0.45f+0.4f*(1-phase),0.08f,0.85f*(1-phase)},true);
+                        if (!worldSprite("big flame.UVA",fp,1.5f*(1.f-phase*.5f),t,{1,1,1,.9f*(1-phase)},false,uint32_t(fi)))
+                            renderer_->disc(fp,0.32f*(1.f-phase*.6f),{1.f,0.45f+0.4f*(1-phase),0.08f,0.85f*(1-phase)},true);
                         Vec3 sp{fp.x+0.3f*phase,fp.y,fp.z+1.2f};
-                        renderer_->disc(sp,0.45f*(0.5f+phase),{0.18f,0.16f,0.15f,0.45f*(1-phase)},true);
+                        if (!worldSprite("smoke.UVA",sp,1.5f*(.5f+phase),t,{.5f,.5f,.5f,.45f*(1-phase)},false,uint32_t(fi)))
+                            renderer_->disc(sp,0.45f*(0.5f+phase),{0.18f,0.16f,0.15f,0.45f*(1-phase)},true);
                     }
                 }
                 float collapse=e.buildingStage==BuildingStage::Destruction ? 1.f-e.stageLeft/k.destroyTime : ruin ? 1.f : 0.f;
@@ -1034,7 +1085,12 @@ void Game::drawWorld() {
             Color c=effect.dotDps>0 ? Color{.65f,.28f,.85f,.85f}
                 : effect.stunned || effect.disarmed ? Color{1.f,.75f,.18f,.85f}
                 : effect.healPerSecond>0 ? Color{.25f,1.f,.45f,.85f} : Color{.35f,.7f,1.f,.65f};
-            renderer_->abilityAura(at,k.radius*1.8f,c,.5f+.5f*std::sin(t*4.f+effect.ability));
+            int asset=-1;
+            if (auto it=cat.abilities.find(effect.ability);it!=cat.abilities.end()) asset=it->second.targetEffect;
+            if (!effectFrame(asset,effect.dotDps>0 ? "Poison.lfx" : effect.healPerSecond>0 ? "Healing_Glow.LFX" : "",
+                    {at.x,at.y,at.z+.8f},k.radius*2.5f,t,.7f))
+                renderer_->abilityAura(at,k.radius*1.8f,effect.feral ? Color{1,.4f,.1f,.9f} :
+                    effect.reactiveLeft>0 ? Color{.65f,.85f,1,.9f} : c,.5f+.5f*std::sin(t*4.f+effect.ability));
             if (effect.linkTarget>=0 && effect.shareDamage>0 && e.id<effect.linkTarget) {
                 const auto* linked=world.get(effect.linkTarget);
                 if (linked && !linked->hidden && world.visible(me(),linked->pos) &&
@@ -1044,6 +1100,8 @@ void Game::drawWorld() {
         }
         if (e.raised) renderer_->abilityPulse(at,k.radius*1.4f,{.65f,.4f,1.f,.65f},
             .5f+.5f*std::sin(t*2.f),Renderer::AbilityVisual::Raise);
+        if (e.companion && sel.contains(e.id)) if (auto* leader=world.get(e.masterUnit); leader && world.visible(me(),leader->pos))
+            renderer_->abilityLink(at,{leader->pos.x,leader->pos.y,leader->z},t);
         if (sel.contains(e.id)) renderer_->disc(at,k.radius*1.7f,{1,.9f,.3f,.95f},false);
         else if (e.owner>=0) renderer_->disc(at,k.radius*1.35f,{team.r,team.g,team.b,.55f},false);
         if (sel.contains(e.id) && mine(e)) {
@@ -1073,9 +1131,20 @@ void Game::drawWorld() {
         if (!world.explored(me(),z.pos)) continue;
         Vec3 zp{z.pos.x,z.pos.y,m_.terrain.map.floor(z.pos.x,z.pos.y)+0.12f};
         float pulse=0.75f+0.25f*std::sin(t*5.f);
-        Color zc=z.burns ? Color{1.f,.42f,.08f,.42f*pulse} : z.reveals ? Color{.95f,.9f,.35f,.35f*pulse} : Color{.55f,.25f,.9f,.38f*pulse};
-        renderer_->disc(zp,z.radius*0.6f,zc,true);
-        renderer_->disc(zp,z.radius,{zc.r,zc.g,zc.b,0.85f},false);
+        Color zc{.55f,.25f,.9f,.55f*pulse};
+        const char* fallback=""; const char* spriteName="Ring.UVA";
+        switch (z.style) {
+        case ZoneStyle::Fire: zc={1,.43f,.12f,.75f}; spriteName="big flame.UVA"; break;
+        case ZoneStyle::Frost: zc={.4f,.8f,1,.8f}; spriteName="Barrier_Glow.UVA"; break;
+        case ZoneStyle::Poison: zc={.45f,.95f,.2f,.65f}; fallback="Poison.lfx"; spriteName="cloud.UVA"; break;
+        case ZoneStyle::Blessing: zc={.6f,1,.6f,.8f}; fallback="Healing_Glow.LFX"; spriteName="sparkels.UVA"; break;
+        case ZoneStyle::Reveal: zc={1,.9f,.4f,.8f}; spriteName="Ring02.UVA"; break;
+        case ZoneStyle::Shock: zc={.7f,.7f,1,.8f}; spriteName="Barrier_Electric.UVA"; break;
+        default: break;
+        }
+        if (!effectFrame(z.visualEffect,fallback,zp,z.radius*1.8f,t,pulse) &&
+            !worldSprite(spriteName,zp,z.radius*1.9f,t,zc,true))
+            renderer_->abilityAura(zp,z.radius,zc,pulse);
     }
     for (auto& s : world.projectiles()) {
         float f=s.flight>0 ? std::clamp((s.time+accumulator_)/s.flight,0.f,1.f) : 1;
@@ -1088,8 +1157,14 @@ void Game::drawWorld() {
         if (world.visible(me(),{p.x,p.y})) {
             bool fiery=s.weapon.fire>0 || s.weapon.damageClass==3 || s.weapon.damageClass==2;
             Color head=fiery ? Color{1.f,.48f,.1f,1} : (s.weapon.damageClass==4 ? Color{.65f,.45f,1.f,1} : Color{1.f,.92f,.65f,1});
-            renderer_->disc(p,fiery ? .26f : .18f,head,true);
-            if (f>0.06f) renderer_->disc(posAt(f-0.06f),fiery ? .16f : .10f,{head.r,head.g,head.b,.55f},true);
+            int effect=-1;
+            if (auto it=m_.rules.projectiles.find(s.weapon.projectile);it!=m_.rules.projectiles.end() && it->second.contains("EffectInFlight"))
+                effect=it->second.integer("EffectInFlight");
+            if (!effectFrame(effect,"",p,fiery ? .85f : .5f,s.time,.95f) &&
+                !worldSprite(fiery ? "spark02.UVA" : "Arrow.UVA",p,fiery ? .6f : .5f,t,head))
+                renderer_->disc(p,fiery ? .26f : .18f,head,true);
+            if (f>0.06f && !worldSprite("spark02.UVA",posAt(f-0.06f),.35f,t,{head.r,head.g,head.b,.55f}))
+                renderer_->disc(posAt(f-0.06f),fiery ? .16f : .10f,{head.r,head.g,head.b,.55f},true);
         }
     }
     if (mode_==Mode::Place) {
@@ -1124,12 +1199,17 @@ void Game::drawWorld() {
     for (const auto& fx : fx_) {
         float f=std::clamp((clock_-fx.time)/std::max(.05f,fx.life),0.f,1.f);
         if (f>=1.f) continue;
+        if (effectFrame(fx.effect,fx.descriptor,fx.at,fx.radius*2.f,clock_-fx.time,1.f-f*.8f)) continue;
         if (fx.shockwave) { renderer_->shockwave(fx.at,fx.radius,f); continue; }
         renderer_->abilityPulse(fx.at,fx.radius,fx.color,f,fx.style);
     }
     for (const auto& burst : bloodBursts_) {
         float phase=(clock_-burst.time)/.65f;
-        if (phase>=0 && phase<1) renderer_->bloodSplatter(burst.at,burst.direction,burst.damage,phase,burst.seed);
+        if (phase>=0 && phase<1) {
+            Vec3 p{burst.at.x+burst.direction.x*phase,burst.at.y+burst.direction.y*phase,burst.at.z+phase*.35f};
+            if (!effectFrame(-1,"Blood_Spurt1.LFX",p,std::clamp(burst.damage*.045f,.6f,2.f),phase*.65f,1.f-phase))
+                renderer_->bloodSplatter(burst.at,burst.direction,burst.damage,phase,burst.seed);
+        }
     }
     for (const auto& hit : buildingHits_) {
         float phase=(clock_-hit.time)/.60f;
@@ -1449,6 +1529,17 @@ void Game::drawCard(const Button& b) {
                      std::to_string(e->summonRiceUpkeep)+" R/s",F*.54f,{.76f,.57f,1,1});
             return;
         }
+        if (k.numOwnedWolves>0 || e->companion) {
+            std::string state=e->companion ? "Bound companion" :
+                "Companions "+std::to_string(w().ownedCompanions(e->id))+"/"+std::to_string(k.numOwnedWolves);
+            cardText(tx,by,state,F*.54f,{.78f,1,.74f,1});
+            by+=F*.72f;
+        }
+        if (auto it=std::find_if(e->effects.begin(),e->effects.end(),[](const auto& s){return s.feral || s.reactiveLeft>0 || s.contagionRadius>0;});it!=e->effects.end()) {
+            std::string state=it->feral ? "Feral" : it->reactiveLeft>0 ? "Armor" : "Contagion";
+            cardText(tx,by,state+" "+std::to_string(int(std::ceil(it->left)))+"s",F*.54f,{1,.82f,.5f,1});
+            by+=F*.72f;
+        }
         // Show all Battle Gear icons on this unit.
         float gx=tx, gs=std::min(b.y+b.h-by-b.h*.05f,bh*2.2f);
         for (int abId : e->gearAbilities) {
@@ -1537,6 +1628,11 @@ void Game::drawCard(const Button& b) {
             } else if (k.stables) {
                 cardText(tx,by,"Stabled Horses: "+std::to_string(e->storedHorses)+"/4",F*.6f,{1,.92f,.7f,1});
                 by+=F*.85f;
+            } else if (k.wolvesDen) {
+                cardText(tx,by,e->companionLeft>0 ? "Companion training" : "Ready: nearby leader needed",F*.56f,{.82f,1,.75f,1});
+                by+=F*.72f;
+                drawBar(tx,by,tw,bh,1.f-e->companionLeft/std::max(.1f,k.companionTime),{.65f,.9f,.4f,1},true);
+                by+=bh*1.18f;
             } else if (!e->queue.empty()) {
                 cardText(tx,by,std::to_string(e->queue.size())+" waiting for rice/water",F*.58f,{1,.8f,.55f,1});
                 by+=F*.8f;
@@ -1943,7 +2039,14 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
             }
         }
         else if (b.act==Act::Summon) toast("Needs Yin-Yang points, rice and water");
-        else if (b.act==Act::Gear) toast("Not enough rice or water");
+        else if (b.act==Act::Gear) {
+            auto it=m_.catalog.gear.find(b.value);
+            auto* bd=selectedBuilding();
+            if (it!=m_.catalog.gear.end() && it->second.eatPeasant && bd && w().sacrificeCandidate(*bd)<0)
+                toast("Needs one nearby idle worker");
+            else if (bd && bd->gearResearch>=0) toast("Research already in progress");
+            else toast("Not enough rice or water");
+        }
         else if (b.act==Act::Ability) toast(selectedBuilding() ? "Needs docked units, charge and resources" : "Needs stamina, charge or resources");
         else if (b.act==Act::Technique) toast("Needs more Yin-Yang points");
         else if (b.act==Act::Upgrade) toast("Needs 150 Rice and 150 Water");
@@ -2326,9 +2429,14 @@ void Game::events() {
                 audio_->abilityCue(kind); next=clock_+.18f;
             }
         };
-        auto abilityFx=[&](Renderer::AbilityVisual style,Color color,float radius,float life) {
-            if (feedback.visible && fx_.size()<48)
-                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,life,radius,color,false,style});
+        auto abilityFx=[&](Renderer::AbilityVisual style,Color color,float radius,float life,const char* fallback="") {
+            if (feedback.visible && fx_.size()<48) {
+                int effect=-1;
+                if (ev.type!=Event::GearSacrifice && ev.type!=Event::Companion)
+                    if (auto it=m_.catalog.abilities.find(ev.value);it!=m_.catalog.abilities.end())
+                        effect=ev.type==Event::Magic ? it->second.sourceEffect : it->second.targetEffect;
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,life,radius,color,false,style,effect,fallback});
+            }
         };
         // Feedback is non-authoritative; protect the match from a malformed
         // notification while retaining an exact diagnostic if a lookup regresses.
@@ -2365,14 +2473,31 @@ void Game::events() {
                 if (audio_) {
                     Vec2 s=norm(project({ev.pos.x,ev.pos.y,0}));
                     float vol=(s.x>-.2f && s.x<1.2f && s.y>-.2f && s.y<1.2f) ? 1.f : .35f;
-                    audio_->impact(ev.value,feedback.building!=nullptr,vol);
+                    int sound=-1;
+                    auto weapon=m_.catalog.weapon(ev.value);
+                    if (auto it=m_.rules.projectiles.find(weapon.projectile);it!=m_.rules.projectiles.end()) {
+                        const char* key=feedback.unit ? "SoundCollisionFlesh" : "SoundCollisionWood";
+                        if (it->second.contains(key)) sound=it->second.integer(key);
+                    }
+                    if (!audio_->effectEvent(sound,vol*.6f)) audio_->impact(ev.value,feedback.building!=nullptr,vol);
+                }
+                if (fx_.size()<48) {
+                    int effect=-1;
+                    auto weapon=m_.catalog.weapon(ev.value);
+                    if (auto it=m_.rules.projectiles.find(weapon.projectile);it!=m_.rules.projectiles.end()) {
+                        const char* key=feedback.unit ? "EffectCollisionFlesh" : "EffectCollisionWood";
+                        if (it->second.contains(key)) effect=it->second.integer(key);
+                    }
+                    if (effect>=0 || !feedback.unit) fx_.push_back({point,clock_,.32f,.65f,{1,.82f,.35f,.85f},false,
+                        Renderer::AbilityVisual::Aura,effect,"Weapon_Spark.LFX"});
                 }
             }
             break;
         case Event::Explosion:
             if (feedback.visible && fx_.size()<48) {
                 combatUntil_=clock_+12;
-                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,.65f,float(ev.value)/100.f,{1.f,.5f,.1f,1.f},true});
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+.12f},clock_,.65f,float(ev.value)/100.f,{1.f,.5f,.1f,1.f},true,
+                    Renderer::AbilityVisual::Aura,-1,"Explosion_01.UVA"});
             }
             break;
         case Event::Ignite:
@@ -2380,17 +2505,18 @@ void Game::events() {
             break;
         case Event::Harvest:
             if (ev.value==3 && feedback.visible && fx_.size()<48) {
-                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+0.25f},clock_,0.75f,1.5f,{.28f,.78f,1.f,.9f}});
+                fx_.push_back({{ev.pos.x,ev.pos.y,feedback.ground+0.25f},clock_,0.75f,1.5f,{.28f,.78f,1.f,.9f},false,
+                    Renderer::AbilityVisual::Aura,-1,"Water_Splash.LFX"});
             }
             break;
         case Event::Magic:
             if (auto it=m_.catalog.abilities.find(ev.value); it!=m_.catalog.abilities.end() && it->second.dot)
-                abilityFx(Renderer::AbilityVisual::Expire,{.42f,.95f,.22f,.9f},2.f,1.f);
-            else abilityFx(Renderer::AbilityVisual::Aura,{.72f,.45f,1.f,.9f},1.8f,.85f);
+                abilityFx(Renderer::AbilityVisual::Expire,{.42f,.95f,.22f,.9f},2.f,1.f,"Poison.lfx");
+            else abilityFx(Renderer::AbilityVisual::Aura,{.72f,.45f,1.f,.9f},1.8f,.85f,"glow.UVA");
             cue(Audio::AbilityCue::Cast);
             break;
         case Event::Heal:
-            abilityFx(Renderer::AbilityVisual::Cleanse,{.25f,1.f,.45f,.95f},1.6f,1.f); cue(Audio::AbilityCue::Heal);
+            abilityFx(Renderer::AbilityVisual::Cleanse,{.25f,1.f,.45f,.95f},1.6f,1.f,"Healing_Glow.LFX"); cue(Audio::AbilityCue::Heal);
             break;
         case Event::Cleanse:
             abilityFx(Renderer::AbilityVisual::Cleanse,{.25f,.9f,1.f,.95f},2.f,1.f); cue(Audio::AbilityCue::Cleanse);
@@ -2423,9 +2549,41 @@ void Game::events() {
             abilityFx(Renderer::AbilityVisual::Expire,{.58f,.47f,.7f,.9f},1.5f,.8f); cue(Audio::AbilityCue::Expire);
             if (ev.player==viewer) toast("Summon faded");
             break;
+        case Event::GearSacrifice:
+            abilityFx(Renderer::AbilityVisual::Sacrifice,{.85f,.16f,.25f,.95f},1.8f,1.f,"Blood_Spurt1.LFX");
+            cue(Audio::AbilityCue::Sacrifice);
+            if (ev.player==viewer) toast("Worker sacrificed for gear");
+            break;
+        case Event::Contagion:
+            abilityFx(Renderer::AbilityVisual::Expire,{.38f,.92f,.1f,.9f},1.5f,.8f,"Poison.lfx"); cue(Audio::AbilityCue::Contagion);
+            break;
+        case Event::Companion:
+            abilityFx(Renderer::AbilityVisual::Raise,{.68f,.9f,.35f,.9f},1.6f,.9f,"glow.UVA"); cue(Audio::AbilityCue::Companion);
+            if (ev.player==viewer) toast("Companion joined its leader");
+            break;
+        case Event::Feral:
+            abilityFx(Renderer::AbilityVisual::Sacrifice,{1,.4f,.08f,.95f},2.f,.7f,"Flame_Glow.UVA"); cue(Audio::AbilityCue::Feral);
+            if (ev.player==viewer) toast("Feral state active");
+            break;
+        case Event::Armor:
+            abilityFx(Renderer::AbilityVisual::Blind,{.65f,.85f,1,.95f},1.5f,.6f,"Barrier_Glow.UVA"); cue(Audio::AbilityCue::Armor);
+            break;
+        case Event::Blessing:
+            abilityFx(Renderer::AbilityVisual::Cleanse,{.6f,1,.5f,.95f},1.4f,.8f,"Healing_Glow.LFX"); cue(Audio::AbilityCue::Blessing);
+            break;
         case Event::Attack:
             if (feedback.visible) {
                 combatUntil_=clock_+12;
+                auto weapon=m_.catalog.weapon(ev.value);
+                if (auto it=m_.rules.projectiles.find(weapon.projectile);it!=m_.rules.projectiles.end()) {
+                    if (audio_ && it->second.contains("SoundLaunch")) audio_->effectEvent(it->second.integer("SoundLaunch"),.55f);
+                    if (fx_.size()<48 && it->second.contains("EffectLaunch")) {
+                        int asset=it->second.integer("EffectLaunch");
+                        const auto* unit=world.entityRecord(ev.entity);
+                        if (asset>=0 && unit) fx_.push_back({{ev.pos.x,ev.pos.y,unit->z+1.3f},clock_,.45f,.6f,{1,1,1,.9f},false,
+                            Renderer::AbilityVisual::Aura,asset,""});
+                    }
+                }
             }
             break;
         case Event::Birds: if (feedback.explored && birds_.size()<128) birds_.push_back({{ev.pos.x,ev.pos.y,feedback.ground},clock_}); break;

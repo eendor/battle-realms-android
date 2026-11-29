@@ -8,6 +8,7 @@
 #include "event_feedback.hpp"
 #include "audio_mix.hpp"
 #include "sound.hpp"
+#include "interface.hpp"
 #include <limits>
 #include <cstdio>
 #include <filesystem>
@@ -28,6 +29,37 @@ int main(int argc, char** argv) {
     };
 
     Rules rules(open("Battle Realms.xlsx"));
+    {
+        Bytes sample;
+        auto word=[&](uint32_t v){for (int i=0;i<4;++i) sample.push_back(uint8_t(v>>(i*8)));};
+        auto wide=[&](const std::string& s){sample.push_back(0); word(uint32_t(s.size()+1));
+            for (char c:s) {sample.push_back(uint8_t(c)); sample.push_back(0);} sample.push_back(0); sample.push_back(0);};
+        word(15); word(4); wide("Emitter"); word(1); wide("Type"); word(1); wide("fixture.uva");
+        auto parsed=parseLfx(sample);
+        require(parsed.emitters==1 && parsed.spriteLayers.size()==1 && parsed.spriteLayers[0]=="fixture.uva","LFX tagged layer decode failed");
+        sample.pop_back(); require(parseLfx(sample).spriteLayers.empty(),"Truncated LFX string accepted");
+        EffectLibrary effects(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
+        int loaded=0, animated=0;
+        for (const auto& [id,row]:rules.effects) {
+            if (!row.contains("FileName") || row.text("FileName").empty()) continue;
+            const auto& layers=effects.effect(row.text("FileName"));
+            if (layers.empty()) continue;
+            ++loaded;
+            for (const auto* s:layers) {
+                require(s && s->image && !s->frames.empty(),"Unresolved LFX layer");
+                if (s->frames.size()>1 && s->atlas.interval>0 && s->frame(0)!=s->frame(s->atlas.interval*1.1f)) ++animated;
+            }
+        }
+        require(loaded>450 && animated>400,"Too few runtime local effect references decoded");
+        auto rice=effects.sprite("World/Rice.UVA");
+        require(rice && rice->frames.size()>=3,"World crop sheet failed");
+        for (const char* name:{"smoke.UVA","big flame.UVA","Water_Ripple.uva","Arrow.UVA","spark02.UVA","Explosion_01.UVA"})
+            require(effects.sprite(name)!=nullptr,std::string("Missing active world sprite: ")+name);
+        for (const char* name:{"Blood_Spurt1.LFX","Healing_Glow.LFX","Water_Splash.LFX","Weapon_Spark.LFX","Poison.lfx"})
+            require(!effects.effect(name).empty(),std::string("Missing active LFX layer: ")+name);
+        std::cout<<"local_effect_layers_ok descriptors="<<loaded<<" animated_layers="<<animated
+                 <<" unsupported_or_missing="<<effects.warnings.size()<<"\n";
+    }
     auto catalog = Catalog::build(rules);
     Archive modelsArchive(open("Models/Models.H2O"));
     ModelLibrary lib(modelsArchive);
@@ -666,6 +698,181 @@ int main(int argc, char** argv) {
               "Passive healer did not cleanse harmful effects while retaining buffs");
 
         std::cout<<"generic_pack2_behavior_checked\n";
+
+        // Pack 3: independently authored companion, status and production rules.
+        {
+        constexpr int workerType=10100, denType=10101, companionType=10102, masterType=10103;
+        constexpr int purchase=10104, contagionId=10105, feralId=10106, armorId=10107, blessingId=10108;
+        constexpr int zoneCast=10109, zoneType=10110, zonePayload=10111;
+        constexpr int howlId=10112, poisonCast=10113, poisonField=10114;
+        auto worker=fighter; worker.type=workerType; worker.peasant=true; worker.attacks=false;
+        testCatalog.units[workerType]=worker;
+        auto companion=fighter; companion.type=companionType; companion.rice=5; companion.water=2;
+        testCatalog.units[companionType]=companion; testCatalog.wolfType=companionType;
+        auto master=fighter; master.type=masterType; master.numOwnedWolves=2; master.companionBonus=.2f;
+        testCatalog.units[masterType]=master;
+        auto den=structure; den.type=denType; den.wolvesDen=true; den.companionTime=.2f;
+        testCatalog.buildings[denType]=den;
+        GearKind sacrificeGear; sacrificeGear.type=purchase; sacrificeGear.building=structureType;
+        sacrificeGear.eatPeasant=true; sacrificeGear.rice=5; sacrificeGear.seconds=.2f;
+        testCatalog.gear[purchase]=sacrificeGear;
+        World forge(testCatalog,arena,ms);
+        int forgeId=forge.placeBuilding(0,structureType,{60,60},true);
+        forge.players()[0].rice=100;
+        // Move starting workers away from the sacrifice site.
+        for (auto& e:forge.entities()) if (e.owner==0 && e.kind==Kind::Unit && testCatalog.unit(e.type).peasant)
+            e.pos={100,100};
+        forge.issue({Command::BuyGear,0,{}, {},forgeId,purchase}); advance(forge,8);
+        check(!forge.players()[0].gear.contains(purchase) && forge.players()[0].rice==100,
+              "Sacrifice gear accepted without a nearby idle worker");
+        int offering=spawn(forge,0,workerType,{62,60},true);
+        int spared=spawn(forge,0,workerType,{65,60},true);
+        forge.issue({Command::BuyGear,0,{}, {},forgeId,purchase}); advance(forge,8);
+        check(!forge.get(offering) && forge.get(spared) && forge.players()[0].gear.contains(purchase) &&
+              forge.players()[0].rice==95,"Sacrifice gear failed to consume one worker and grant paid gear");
+        check(std::any_of(forge.events.begin(),forge.events.end(),[](auto& e){return e.type==Event::GearSacrifice;}),
+              "Worker sacrifice feedback missing");
+
+        Ability disease; disease.type=contagionId; disease.usage=2; disease.range=2;
+        disease.affectEnemies=disease.affectUnits=disease.dot=true; disease.damage=40; disease.duration=4;
+        disease.armorDelta[0]=.5f; disease.contagionRadius=4; disease.contagionInterval=.25f;
+        Ability feral; feral.type=feralId; feral.feral=true; feral.duration=3;
+        feral.moveMult=1.5f; feral.damageMult=2.f; feral.regenPerSecond=10; feral.knockback=.6f;
+        Ability shell; shell.type=armorId; shell.duration=3; shell.reactiveArmor=.5f; shell.reactiveDuration=2.f;
+        Ability bless; bless.type=blessingId; bless.duration=2; bless.affectAllies=bless.affectUnits=true;
+        bless.range=4; bless.damageMult=1.5f; bless.healthPercent=20;
+        Ability payload; payload.type=zonePayload; payload.affectAllies=payload.affectUnits=true;
+        payload.healthPercent=10; payload.damageMult=1.25f; payload.duration=1;
+        Ability field; field.type=zoneCast; field.usage=2; field.createMagic=zoneType; field.targetRange=20; field.staminaCost=5;
+        Ability howl; howl.type=howlId; howl.companionHowl=true; howl.duration=3; howl.damageMult=1.4f;
+        Ability poisonZone=field; poisonZone.type=poisonCast; poisonZone.createMagic=poisonField;
+        for (const auto& a:{disease,feral,shell,bless,field,payload,howl,poisonZone}) {
+            testCatalog.abilities[a.type]=a;
+            GearKind g; g.type=a.type; g.ability=a.type; g.innate=true; testCatalog.gear[g.type]=g;
+            testCatalog.units[casterType].gear.push_back(g.type);
+        }
+        testCatalog.units[masterType].gear={howlId};
+        MagicKind fieldKind; fieldKind.type=zoneType; fieldKind.abilities={zonePayload,-1};
+        fieldKind.radius=3; fieldKind.duration=2; fieldKind.maxPerPlayer=1;
+        testCatalog.magicObjects[zoneType]=fieldKind;
+        fieldKind.type=poisonField; fieldKind.abilities={contagionId,-1}; testCatalog.magicObjects[poisonField]=fieldKind;
+        auto cast=[&](World& world,int id,int ab,Vec2 point={}) {
+            world.issue({Command::SelectAbility,0,{id},{},-1,ab});
+            world.issue({Command::UseAbility,0,{id},point,-1});
+        };
+        World outbreak(testCatalog,arena,ms);
+        int mage=spawn(outbreak,0,casterType,{55,60},true);
+        int infected=spawn(outbreak,1,fighterType,{60,60},true);
+        int contact=spawn(outbreak,1,fighterType,{63.5f,60},true);
+        int remote=spawn(outbreak,1,fighterType,{72,60},true);
+        int friendly=spawn(outbreak,0,fighterType,{62,61},true);
+        cast(outbreak,mage,contagionId,{60,60}); advance(outbreak,20);
+        auto susceptible=outbreak.get(contact);
+        Weapon blunt=fighter.melee; blunt.damageClass=0;
+        check(outbreak.get(infected)->hp<100 && susceptible && susceptible->hp<100 &&
+              outbreak.get(remote)->hp==100 && outbreak.get(friendly)->hp==100 &&
+              std::any_of(susceptible->effects.begin(),susceptible->effects.end(),[&](auto& e){return e.ability==contagionId && e.armorDelta[0]>.4f;}),
+              "Contagion failed to spread damage and armor shred only to nearby hostile units");
+        check(susceptible && outbreak.multiplier(*outbreak.get(mage),*susceptible,blunt)>=1.5f,
+              "Contagion armor shred was not used in combat damage");
+        check(std::any_of(outbreak.events.begin(),outbreak.events.end(),[](auto& e){return e.type==Event::Contagion;}),
+              "Contagion feedback missing");
+        advance(outbreak,80);
+        check(outbreak.get(contact) && outbreak.get(contact)->effects.empty(),"Contagion did not expire");
+
+        World pack(testCatalog,arena,ms);
+        int denId=pack.placeBuilding(0,denType,{60,60},true);
+        int leader=spawn(pack,0,masterType,{63,60},true);
+        pack.players()[0].rice=100; pack.players()[0].water=100;
+        advance(pack,20);
+        std::vector<int> wolves;
+        for (const auto& e:pack.entities()) if (e.alive && e.type==companionType && e.masterUnit==leader) wolves.push_back(e.id);
+        check(wolves.size()==2 && pack.players()[0].rice==90 && pack.players()[0].water==96,
+              "Companion production failed to respect ownership cap and costs");
+        if (wolves.size()==2) {
+            cast(pack,leader,howlId);
+            check(std::all_of(wolves.begin(),wolves.end(),[&](int id){return std::any_of(
+                pack.get(id)->effects.begin(),pack.get(id)->effects.end(),[&](auto& e){return e.ability==howlId && e.damageMult>1.3f;});}),
+                "Master howl did not buff its nearby bound companions");
+            float original=pack.get(wolves[0])->pos.x;
+            pack.issue({Command::Move,0,{leader},{74,60},-1,-1,true}); advance(pack,100);
+            check(pack.get(wolves[0]) && pack.get(wolves[0])->pos.x>original+4 &&
+                  pack.get(wolves[0])->masterUnit==leader,"Bound companion failed to follow its moving master");
+            int victim=spawn(pack,1,fighterType,{78,60},true);
+            pack.get(victim)->hp=pack.get(victim)->maxHp=500;
+            pack.issue({Command::Attack,0,{leader},{},victim}); advance(pack,100);
+            check(pack.get(victim) && pack.get(victim)->hp<470 &&
+                  std::any_of(pack.events.begin(),pack.events.end(),[&](auto& e){return e.type==Event::Attack && std::find(wolves.begin(),wolves.end(),e.entity)!=wolves.end();}),
+                  "Companions failed to assist their master's attack");
+            auto* enemyView=pack.get(victim);
+            if (enemyView) check(pack.multiplier(*pack.get(leader),*enemyView,fighter.melee)>1.2f,
+                                 "Nearby companions did not boost their master's combat multiplier");
+            pack.destroy(leader); pack.step();
+            check(pack.get(wolves[0]) && pack.get(wolves[0])->masterUnit<0,"Companion ownership was not released on master death");
+        }
+        check(pack.get(denId)!=nullptr,"Companion production damaged its own den");
+
+        testCatalog.units[casterType].attacks=true;
+        World rage(testCatalog,arena,ms);
+        mage=spawn(rage,0,casterType,{60,60},true);
+        int dummy=spawn(rage,1,fighterType,{61,60},true);
+        rage.get(mage)->hp=60; rage.get(dummy)->facing=3.14159265f;
+        cast(rage,mage,feralId);
+        rage.issue({Command::Attack,0,{mage},{},dummy}); advance(rage,10);
+        check(rage.get(mage)->hp>63 && rage.get(dummy)->hp<85 && rage.get(dummy)->pos.x>61.5f &&
+              std::any_of(rage.get(mage)->effects.begin(),rage.get(mage)->effects.end(),[](auto& e){return e.feral;}),
+              "Feral state did not provide timed damage, regeneration and impact knockback");
+        rage.issue({Command::Stop,0,{mage}}); advance(rage,65);
+        check(std::none_of(rage.get(mage)->effects.begin(),rage.get(mage)->effects.end(),[](auto& e){return e.feral;}),
+              "Feral state failed to expire");
+        World sprint(testCatalog,arena,ms);
+        int runner=spawn(sprint,0,casterType,{60,60},true), control=spawn(sprint,0,casterType,{60,65},true);
+        cast(sprint,runner,feralId);
+        sprint.issue({Command::Move,0,{runner},{80,60},-1,-1,true});
+        sprint.issue({Command::Move,0,{control},{80,65},-1,-1,true});
+        advance(sprint,20);
+        check(sprint.get(runner)->pos.x>sprint.get(control)->pos.x+.7f,"Feral speed modifier did not affect real movement");
+
+        World ward(testCatalog,arena,ms);
+        mage=spawn(ward,0,casterType,{60,60},true); int foe=spawn(ward,1,fighterType,{59,60});
+        ward.get(mage)->facing=3.14159265f;
+        cast(ward,mage,armorId);
+        ward.issue({Command::Attack,1,{foe},{},mage}); ward.step();
+        float hp1=ward.get(mage)->hp;
+        ward.get(foe)->cooldown=0; ward.step();
+        check(std::abs(hp1-90)<.1f && std::abs(ward.get(mage)->hp-85)<.1f &&
+              std::any_of(ward.events.begin(),ward.events.end(),[](auto& e){return e.type==Event::Armor;}),
+              "Reactive armor failed to reduce the subsequent hit");
+        ward.issue({Command::Stop,1,{foe}});
+        ward.issue({Command::SetStance,1,{foe},{},-1,int(Stance::Passive)});
+        advance(ward,65);
+        float before=ward.get(mage)->hp;
+        ward.issue({Command::Attack,1,{foe},{},mage}); ward.get(foe)->cooldown=0; ward.step();
+        check(std::abs(before-ward.get(mage)->hp-10)<.1f && ward.get(mage)->effects.empty(),"Reactive armor survived its duration");
+
+        World shrine(testCatalog,arena,ms);
+        mage=spawn(shrine,0,casterType,{60,60},true);
+        int ally=spawn(shrine,0,fighterType,{62,60},true);
+        int hostile=spawn(shrine,1,fighterType,{63,60},true);
+        shrine.get(ally)->hp=50; shrine.get(hostile)->hp=50;
+        cast(shrine,mage,blessingId);
+        check(shrine.get(ally)->hp==70 && shrine.get(hostile)->hp==50 &&
+              std::any_of(shrine.get(ally)->effects.begin(),shrine.get(ally)->effects.end(),[](auto& e){return e.damageMult>1;}),
+              "Area blessing did not heal and buff allies only");
+        cast(shrine,mage,zoneCast,{62,60}); advance(shrine,23);
+        check(shrine.zones().size()==1 && shrine.zones()[0].style==ZoneStyle::Blessing &&
+              shrine.get(ally)->hp>70 && shrine.get(hostile)->hp==50,
+              "Magic object payload did not pulse allied healing with a distinct zone class");
+        float stamina=shrine.get(mage)->stamina;
+        cast(shrine,mage,zoneCast,{62,60});
+        check(shrine.zones().size()==1 && shrine.get(mage)->stamina==stamina,"Zone ownership cap charged for a rejected cast");
+        advance(shrine,40); check(shrine.zones().empty(),"Magic object did not expire");
+        float allyHp=shrine.get(ally)->hp;
+        cast(shrine,mage,poisonCast,{63,60}); advance(shrine,20);
+        check(shrine.zones().size()==1 && shrine.zones()[0].style==ZoneStyle::Poison &&
+              shrine.get(hostile)->hp<50 && shrine.get(ally)->hp==allyHp,"Hostile DoT zone failed distinct classification and target filtering");
+        std::cout<<"generic_pack3_behavior_checked\n";
+        }
 
         // Recipe-specific call-in must select the nearest idle, eligible input.
         rules.training[structureType]={{fighterType,explosiveType,1,3},{casterType,fighterType,1,3}};

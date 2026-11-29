@@ -10,7 +10,7 @@ namespace br {
 // user's Sound/*.H2O archives and are decoded (Microsoft ADPCM) on first use.
 class Audio {
 public:
-    enum class AbilityCue : uint8_t { Cast, Heal, Cleanse, Disarm, Link, Steal, Sacrifice, Raise, Sweep, Expire, Count };
+    enum class AbilityCue : uint8_t { Cast, Heal, Cleanse, Disarm, Link, Steal, Sacrifice, Raise, Sweep, Expire, Contagion, Companion, Feral, Armor, Blessing, Count };
     Audio(const Rules& rules,const OpenAsset& open);
     ~Audio();
     Audio(const Audio&)=delete;
@@ -19,6 +19,7 @@ public:
     void music(int clan,bool combat);
     void speech(int unitType,SoundBank::Voice voice,float volume=1);
     void impact(int weaponType,bool building,float volume);
+    bool effectEvent(int id,float volume=1.f);
     void clanEffect(int clan,const std::string& column);
     void clanSpeech(int clan,const std::string& column);
     void abilityCue(AbilityCue cue);

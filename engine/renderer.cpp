@@ -112,6 +112,10 @@ void main() {
         vec4 decal=texture(body,texCoord.xy);
         color=vec4(decal.rgb*shade,decal.a*tint.a); return;
     }
+    if (mode==6) {
+        vec4 tex=texture(body,texCoord.xy);
+        color=vec4(tex.rgb*tint.rgb*shade,tex.a*tint.a); return;
+    }
     vec4 base=mode==0 ? texture(terrain,texCoord) : texture(body,texCoord.xy);
     if (mode!=0 && base.a<0.3) discard;
     vec3 nn=normalize(normal);
@@ -424,6 +428,8 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
         {{-1,0,0},{0,0,1},{}}, {{1,.12f,0},{0,0,1},{}}, {{-.2f,.8f,0},{0,0,1},{}}
     }};
     shard_.upload(shard);
+    std::array<Vertex,6> spriteVerts{};
+    spriteMesh_.upload(spriteVerts,{},true);
     checkGl("markers");
 }
 
@@ -436,7 +442,8 @@ Renderer::~Renderer() {
         if (b.dmgMask) glDeleteTextures(1,&b.dmgMask);
         for (auto& pt : b.parts) { glDeleteTextures(1,&pt.tex); if (pt.dmgTex) glDeleteTextures(1,&pt.dmgTex); }
     }
-    ring_.clear(); solid_.clear(); shard_.clear(); decalMesh_.clear();
+    ring_.clear(); solid_.clear(); shard_.clear(); decalMesh_.clear(); spriteMesh_.clear();
+    for (auto& [image,tex]:spriteTextures_) glDeleteTextures(1,&tex);
     if (bloodDecal_) glDeleteTextures(1,&bloodDecal_);
     glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_); glDeleteTextures(1,&whiteTex_);
     glDeleteProgram(shader_);
@@ -475,7 +482,7 @@ void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size) const {
 }
 void Renderer::begin(const Camera& camera,float seconds) {
     cam_=camera; cam_.aspect=float(width_)/float(height_); seconds_=seconds;
-    queue_.clear(); discs_.clear(); decals_.clear();
+    queue_.clear(); discs_.clear(); decals_.clear(); spriteDraws_.clear();
     glClearColor(.05f,.07f,.07f,1); glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|(stencil_ ? GL_STENCIL_BUFFER_BIT : 0));
     glEnable(GL_DEPTH_TEST); glDisable(GL_BLEND); glUseProgram(shader_);
@@ -678,6 +685,22 @@ void Renderer::disc(Vec3 at,float radius,Color c,bool filled) { discs_.push_back
 void Renderer::fragment(Vec3 at,float radius,float aspect,float angle,Color color) {
     discs_.push_back({at,radius,color,true,true,aspect,angle});
 }
+bool Renderer::sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color,bool ground,uint32_t phase) {
+    if (!asset.image || asset.frames.empty() || !validImage(*asset.image) ||
+        !std::isfinite(width) || width<=0 || color.a<=0 || spriteDraws_.size()>=384) return false;
+    auto it=spriteTextures_.find(asset.image.get());
+    if (it==spriteTextures_.end()) {
+        glActiveTexture(GL_TEXTURE1);
+        auto tex=imageTexture(*asset.image);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        it=spriteTextures_.emplace(asset.image.get(),tex).first;
+    }
+    auto uv=asset.frame(time,phase);
+    float aspect=(uv[3]-uv[1])*asset.image->h/std::max(.001f,(uv[2]-uv[0])*asset.image->w);
+    spriteDraws_.push_back({it->second,at,width,width*std::clamp(aspect,.15f,6.f),uv,color,ground});
+    return true;
+}
 void Renderer::flush() {
     glActiveTexture(GL_TEXTURE1);
     if (!decals_.empty() && bloodDecal_) {
@@ -719,6 +742,32 @@ void Renderer::flush() {
     }
     for (const auto& item : queue_) drawBody(item,false);
     glUniform4f(teamLoc_,0,0,0,0);
+    if (!spriteDraws_.empty()) {
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE); glUniform1f(fogOnLoc_,1);
+        pose({},0,6);
+        const auto right=cam_.right(), forward=cam_.forward();
+        auto depth=[&](const SpriteDraw& s){return -(s.at.x*forward.x+s.at.y*forward.y)*.76837491f+s.at.z*.64f;};
+        std::stable_sort(spriteDraws_.begin(),spriteDraws_.end(),[&](const auto& a,const auto& b){return depth(a)<depth(b);});
+        for (const auto& s:spriteDraws_) {
+            Vec3 dx{right.x*s.width*.5f,right.y*s.width*.5f,0};
+            Vec3 dy=s.ground ? Vec3{forward.x*s.height*.5f,forward.y*s.height*.5f,0}
+                            : Vec3{forward.x*s.height*.32f,forward.y*s.height*.32f,s.height*.38418746f};
+            std::array<Vec3,4> pos{s.at-dx-dy,s.at+dx-dy,s.at+dx+dy,s.at-dx+dy};
+            if (s.ground) for (auto& p:pos) p.z=map_.floor(p.x,p.y)+.08f;
+            const auto [u0,v0,u1,v1]=s.uv;
+            std::array<Vec2,4> tex{{{u0,v1},{u1,v1},{u1,v0},{u0,v0}}};
+            std::array<Vertex,6> mesh{};
+            const int indices[]={0,1,2,0,2,3};
+            for (int i=0;i<6;++i) mesh[i]={pos[indices[i]],{0,0,1},tex[indices[i]]};
+            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,s.tex);
+            glUniform4f(tintLoc_,s.color.r,s.color.g,s.color.b,s.color.a);
+            glBindBuffer(GL_ARRAY_BUFFER,spriteMesh_.vbo);
+            glBufferSubData(GL_ARRAY_BUFFER,0,sizeof(mesh),mesh.data());
+            spriteMesh_.draw();
+        }
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+    }
     if (!discs_.empty()) {
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
@@ -746,7 +795,7 @@ void Renderer::flush() {
     }
     glUniform4f(tintLoc_,0,0,0,0);
     pose({},0,0);
-    queue_.clear(); discs_.clear(); decals_.clear();
+    queue_.clear(); discs_.clear(); decals_.clear(); spriteDraws_.clear();
 }
 void Renderer::water() {
     flush();

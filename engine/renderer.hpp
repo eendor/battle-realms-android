@@ -1,5 +1,6 @@
 #pragma once
 #include "camera.hpp"
+#include "interface.hpp"
 #include <GLES3/gl3.h>
 #include <map>
 
@@ -60,6 +61,7 @@ public:
     void bloodSplatter(Vec3 at,Vec2 direction,float damage,float phase,uint32_t seed);
     void disc(Vec3 at,float radius,Color color,bool filled);
     void fragment(Vec3 at,float radius,float aspect,float angle,Color color);
+    bool sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color={1,1,1,1},bool ground=false,uint32_t phase=0);
     void water();
     std::string driver() const;
     // Shadows need a stencil buffer; without one they are skipped rather than double-darkened.
@@ -84,6 +86,10 @@ private:
     std::vector<Vertex> posed_;
     Batch ring_, solid_, shard_;
     Batch decalMesh_;
+    Batch spriteMesh_;
+    std::map<const Image*,GLuint> spriteTextures_;
+    struct SpriteDraw { GLuint tex; Vec3 at; float width,height; std::array<float,4> uv; Color color; bool ground; };
+    std::vector<SpriteDraw> spriteDraws_;
     GLuint bloodDecal_{};
     struct Decal { Vec2 at; float radius,angle,opacity; };
     std::vector<Decal> decals_;

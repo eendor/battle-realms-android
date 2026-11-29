@@ -91,6 +91,17 @@ Catalog Catalog::build(const Rules& rules) {
         a.stealWater=std::max(0.f,float(num(r,"StealWater",0)));
         a.removeEnemyUpgrade=whole(r,"RemoveEnemyUpgrade",0)!=0;
         a.upgradeRefund=std::clamp(float(num(r,"GainPercentageCostOfEnemyUpgrade",0))/100.f,0.f,1.f);
+        a.contagionRadius=std::clamp(float(num(r,"ContagionRadius",a.dot && std::any_of(a.armorDelta.begin(),a.armorDelta.end(),
+            [](float v){return v>0;}) ? 3.f : 0.f)),0.f,20.f);
+        a.contagionInterval=std::clamp(float(num(r,"ContagionInterval",1)),.1f,20.f);
+        a.regenMult=whole(r,"ApplyHealthRegenerationMultiplier",0) ?
+            std::clamp(float(num(r,"HealthRegenerationMultiplier",1)),0.f,10.f) : 1.f;
+        a.regenPerSecond=std::clamp(float(num(r,"RegenerationPerSecond",0)),0.f,100.f);
+        a.feral=whole(r,"FeralTransformation",0)!=0;
+        a.reactiveArmor=std::clamp(float(num(r,"ReactiveArmorPercent",0))/100.f,0.f,.9f);
+        a.reactiveDuration=std::clamp(float(num(r,"ReactiveArmorDuration",3)),.1f,30.f);
+        a.companionHowl=whole(r,"PackMasterWolfHowl",0)!=0;
+        a.sourceEffect=whole(r,"ParticleEffectAtSource",-1); a.targetEffect=whole(r,"ParticleEffectAtAffectedItem",-1);
         if (whole(r,"CreateUnit",0)) { a.createUnit=whole(r,"CreatedUnitType",-1); a.maxCreated=std::max(1,whole(r,"MaxCreatedUnits",1)); }
         if (whole(r,"AddStamina",0)) a.staminaAdd=float(num(r,"StaminaPercentageToAdd",0));
         a.yinyangCost=float(num(r,"YinCost",0)+num(r,"YangCost",0));
@@ -107,6 +118,20 @@ Catalog Catalog::build(const Rules& rules) {
             if (k==3) a.fire=std::clamp(damage/100.f,0.f,1.f);
         }
         c.abilities[id]=a;
+    }
+    for (const auto& [id,r]:rules.magicObjects) {
+        MagicKind m; m.type=id; m.effect=whole(r,"ParticleEffect",-1);
+        m.maxPerPlayer=std::max(0,whole(r,"MaxPerPlayer",0));
+        m.abilities={whole(r,"Ability1",-1),whole(r,"Ability2",-1)};
+        m.radius=std::clamp(float(num(r,"LOS",4)),1.f,24.f);
+        float duration=0;
+        for (int ab:m.abilities) if (c.abilities.contains(ab)) {
+            const auto& a=c.abilities.at(ab);
+            if (a.range>0) m.radius=std::clamp(a.range,1.f,24.f);
+            duration=std::max(duration,a.duration);
+        }
+        m.duration=std::clamp(float(num(r,"LifetimeSeconds",duration>0 ? duration : 10)),.5f,120.f);
+        c.magicObjects[id]=m;
     }
     std::map<std::string,int> buildingBySquash;
     for (const auto& [id,sym] : rules.buildingSymbols) buildingBySquash[squash(sym)]=id;
@@ -165,6 +190,8 @@ Catalog Catalog::build(const Rules& rules) {
         b.dockUnit=whole(r,"UnitToDock",-1); b.dockCount=whole(r,"DockingUnitCount",0);
         b.dockAbility=whole(r,"DockedAbility",-1); b.dockSpawn=whole(r,"DockingUnitToSpawn",-1);
         b.dockTime=float(num(r,"DockingTrainingTime",25));
+        b.companionTime=std::clamp(float(num(r,"CompanionTrainingTime",10)),.1f,120.f);
+        b.companionRecruitRange=std::clamp(float(num(r,"CompanionRecruitRange",12)),2.f,40.f);
         if (rules.training.contains(id)) b.slots=rules.training.at(id);
         if (rules.prerequisites.contains(id)) b.prerequisites=rules.prerequisites.at(id);
         b.aiPriority=whole(r,"AIBuildingPriority",99); b.aiMax=whole(r,"AIMaxDefault",1);
@@ -222,6 +249,8 @@ Catalog Catalog::build(const Rules& rules) {
         u.canEnterWatchtower=whole(r,"CanEnterWatchtower",0)!=0;
         u.spooksHorses=whole(r,"SpooksHorses",0)!=0;
         u.numOwnedWolves=whole(r,"NumOwnedWolves",0);
+        u.companionBonus=std::clamp(float(num(r,"CompanionDamageBonus",.1)),0.f,1.f);
+        u.companionRange=std::clamp(float(num(r,"CompanionBuffRange",6)),1.f,20.f);
         // The installed damage-effect profile indicates which units bleed.
         // Independent rulesets may explicitly override it with Organic.
         u.organic=id==c.horseWildType || id==c.horseTrainedType || id==c.wolfType;

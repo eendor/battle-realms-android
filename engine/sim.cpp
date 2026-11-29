@@ -145,7 +145,8 @@ uint64_t World::stateHash() const {
         mix(e.patrolReturning); mix(e.guardReturning); mix(uint64_t(int(e.stagger*100)));
         mix(uint64_t(e.buildingStage)); mix(uint64_t(int(e.stageLeft*100))); mix(uint64_t(int(e.fire*1000)));
         mix(uint64_t(int(e.corpseLeft*100)));
-        mix(e.masterUnit+1); mix(e.raised); mix(uint64_t(int(e.summonLeft*100)));
+        mix(e.masterUnit+1); mix(e.raised); mix(e.companion); mix(uint64_t(int(e.summonLeft*100)));
+        mix(uint64_t(int(e.companionLeft*100)));
         mix(uint64_t(int(e.summonRiceUpkeep*100)));
         mix(uint64_t(int(e.dockLeft*100))); mix(e.dockAimed);
         mix(uint64_t(int(e.dockTarget.x*10))); mix(uint64_t(int(e.dockTarget.y*10)));
@@ -155,9 +156,12 @@ uint64_t World::stateHash() const {
         for (const auto& effect : e.effects) {
             mix(effect.ability+1); mix(uint64_t(int(effect.left*100))); mix(effect.sourcePlayer+1);
             mix(effect.linkTarget+1); mix(uint64_t(int(effect.shareDamage*1000)));
+            mix(uint64_t(int(effect.spreadLeft*1000))); mix(uint64_t(int(effect.reactiveLeft*1000))); mix(effect.feral);
         }
     }
     for (const auto& c:corpses_) { mix(c.entity+1); mix(uint64_t(int(c.left*100))); }
+    for (const auto& z:zones_) { mix(z.owner+1); mix(z.magicType+1); mix(z.ability+1); mix(uint64_t(int(z.left*100)));
+        mix(uint64_t(int(z.pos.x*100))); mix(uint64_t(int(z.pos.y*100))); mix(uint64_t(int(z.tickAccum*100))); }
     for (const auto& s:sweeps_) {
         mix(s.owner+1); mix(s.source+1); mix(s.ability+1);
         mix(uint64_t(int(s.pos.x*100))); mix(uint64_t(int(s.pos.y*100)));
@@ -637,9 +641,17 @@ void World::issue(const Command& c) {
         break;
     case Command::BuyGear: {
         auto* b=get(c.target);
-        if (!cat_.gear.contains(c.value) || !b || b->owner!=c.player || !b->complete || b->gearResearch>=0) break;
+        if (!cat_.gear.contains(c.value) || !b || b->kind!=Kind::Building || b->owner!=c.player || !b->complete || b->gearResearch>=0) break;
         const auto& g=cat_.gear.at(c.value);
         if (g.building!=b->type || pl.gear.contains(g.type) || !canAfford(c.player,g.rice,g.water)) break;
+        if (std::any_of(ents_.begin(),ents_.end(),[&](const auto& e){return e.alive && e.owner==c.player &&
+            e.kind==Kind::Building && e.gearResearch==g.type;})) break;
+        auto* victim=g.eatPeasant ? get(sacrificeCandidate(*b)) : nullptr;
+        if (g.eatPeasant && !victim) break;
+        if (victim) {
+            events.push_back({Event::GearSacrifice,c.player,victim->id,victim->pos,g.type});
+            victim->hidden=true; killed(*victim,-1);
+        }
         pl.rice-=float(g.rice); pl.water-=float(g.water);
         b->gearResearch=g.type; b->gearLeft=g.seconds;
         break;
@@ -726,7 +738,7 @@ void World::stepBody() {
     for (size_t i=0;i<count;++i) {
         if (!ents_[i].alive || ents_[i].kind!=Kind::Unit || ents_[i].hidden) continue;
         if (ents_[i].owner<0) thinkWildlife(ents_[i]);
-        else think(ents_[i]);
+        else { updateCompanion(ents_[i]); think(ents_[i]); }
     }
     // Soft separation keeps groups from stacking without hard deadlocks.
     for (size_t i=0;i<count;++i) {
@@ -751,6 +763,7 @@ void World::stepBody() {
             if (wb>0 && grid_.open(nb)) b.pos=nb;
         }
     }
+    updateContagion();
     updateZones();
     updateSweeps();
     updateProjectiles();
@@ -792,10 +805,105 @@ void World::updateEffects(Entity& u) {
         if (ef.healPerSecond>0)
             u.hp=std::min(u.maxHp,u.hp+ef.healPerSecond*elapsed);
         ef.left-=Dt;
+        ef.reactiveLeft=std::max(0.f,ef.reactiveLeft-Dt);
         if (ef.dotDps>0) damage(u,ef.dotDps*elapsed,4,ef.sourcePlayer,-1);
         if (!u.alive) return;
         if (ef.left<=0) { u.effects[i]=u.effects.back(); u.effects.pop_back(); }
         else ++i;
+    }
+}
+
+int World::sacrificeCandidate(const Entity& b) const {
+    int chosen=-1; float best=8.f;
+    for (const auto& e:ents_) {
+        if (!e.alive || e.hidden || e.owner!=b.owner || e.kind!=Kind::Unit ||
+            e.order!=Order::Idle || e.raised || e.companion || !cat_.unit(e.type).peasant) continue;
+        float d=dist(e.pos,b.pos);
+        if (d<best) { best=d; chosen=e.id; }
+    }
+    return chosen;
+}
+
+int World::ownedCompanions(int master) const {
+    return int(std::count_if(ents_.begin(),ents_.end(),[&](const auto& e){
+        return e.alive && e.companion && e.masterUnit==master;
+    }));
+}
+
+bool World::produceCompanion(Entity& b,const BuildingKind& k) {
+    if (!k.wolvesDen || b.owner<0 || !cat_.units.contains(cat_.wolfType)) return false;
+    b.companionLeft=std::max(0.f,b.companionLeft-Dt);
+    if (b.companionLeft>0 || population(b.owner)>=cap(b.owner)) return false;
+    const auto& wolf=cat_.unit(cat_.wolfType);
+    if (!canAfford(b.owner,wolf.rice,wolf.water)) return false;
+    int master=-1; float best=k.companionRecruitRange;
+    for (const auto& e:ents_) {
+        if (!e.alive || e.hidden || e.owner!=b.owner || e.kind!=Kind::Unit || e.companion) continue;
+        int limit=cat_.unit(e.type).numOwnedWolves;
+        if (limit<=0 || ownedCompanions(e.id)>=limit) continue;
+        float d=dist(e.pos,b.pos);
+        if (d<best) { best=d; master=e.id; }
+    }
+    if (master<0) return false;
+    const int owner=b.owner;
+    Vec2 at=edgeTowards(b,ents_[master].pos);
+    b.companionLeft=k.companionTime;
+    players_[owner].rice-=float(wolf.rice); players_[owner].water-=float(wolf.water);
+    int id=spawnUnit(owner,wolf.type,at);
+    ents_[id].masterUnit=master; ents_[id].companion=true;
+    events.push_back({Event::Companion,owner,id,ents_[id].pos,master});
+    return true;
+}
+
+void World::updateCompanion(Entity& u) {
+    if (!u.companion) return;
+    auto* master=get(u.masterUnit);
+    if (!master || master->owner!=u.owner || master->kind!=Kind::Unit) {
+        u.masterUnit=-1; u.companion=false; u.target=-1; u.order=Order::Idle; u.path.clear();
+        return;
+    }
+    if (u.force || master->hidden || u.stance==Stance::Passive || u.stance==Stance::StandGround) return;
+    float range=cat_.unit(master->type).companionRange;
+    auto* target=get(master->target);
+    if (target && isEnemy(u.owner,target->owner) &&
+        (master->order==Order::Attack || master->order==Order::AttackMove || master->order==Order::Patrol) &&
+        dist(master->pos,target->pos)<=range*2.f && dist(u.pos,master->pos)<=range*2.f) {
+        if (u.target!=target->id || u.order!=Order::Attack) {
+            u.order=Order::Attack; u.target=target->id; u.path.clear();
+        }
+        return;
+    }
+    if (dist(u.pos,master->pos)>2.5f &&
+        (u.order==Order::Idle || u.order==Order::Move || dist(u.pos,master->pos)>range)) {
+        if (dist(u.goal,master->pos)>1.2f || u.order!=Order::Move) {
+            u.goal=master->pos; u.path.clear();
+        }
+        u.order=Order::Move; u.target=-1;
+    }
+}
+
+void World::updateContagion() {
+    struct Spread { int from, to; StatusEffect effect; };
+    std::vector<Spread> pending;
+    for (auto& source:ents_) {
+        if (!source.alive || source.hidden || source.kind!=Kind::Unit) continue;
+        for (auto& ef:source.effects) {
+            if (ef.contagionRadius<=0 || ef.left<=0 || ef.sourcePlayer<0) continue;
+            ef.spreadLeft-=Dt;
+            if (ef.spreadLeft>0) continue;
+            ef.spreadLeft=ef.contagionInterval;
+            for (const auto& other:ents_) {
+                if (!other.alive || other.hidden || other.id==source.id || other.kind!=Kind::Unit ||
+                    !isEnemy(ef.sourcePlayer,other.owner) || dist(source.pos,other.pos)>ef.contagionRadius) continue;
+                if (std::any_of(other.effects.begin(),other.effects.end(),[&](const auto& current){return current.ability==ef.ability;})) continue;
+                pending.push_back({source.id,other.id,ef});
+            }
+        }
+    }
+    for (auto& spread:pending) if (auto* target=get(spread.to)) {
+        if (std::any_of(target->effects.begin(),target->effects.end(),[&](const auto& current){return current.ability==spread.effect.ability;})) continue;
+        target->effects.push_back(spread.effect);
+        events.push_back({Event::Contagion,spread.effect.sourcePlayer,target->id,target->pos,spread.effect.ability});
     }
 }
 
@@ -857,13 +965,33 @@ void World::updateZones() {
         if (z.tickAccum>=0.5f) {
             z.tickAccum-=0.5f;
             for (auto& e : ents_) {
-                if (!e.alive || e.hidden || !isEnemy(z.owner,e.owner)) continue;
+                if (!e.alive || e.hidden || e.owner<0) continue;
                 if (dist(e.pos,z.pos)>z.radius) continue;
+                if (z.payload[0]>=0 || z.payload[1]>=0) {
+                    for (int ab:z.payload) {
+                        auto it=cat_.abilities.find(ab);
+                        if (!e.alive || it==cat_.abilities.end()) continue;
+                        const auto& a=it->second;
+                        bool enemy=isEnemy(z.owner,e.owner);
+                        if ((enemy ? !a.affectEnemies : !a.affectAllies) ||
+                            (e.kind==Kind::Unit ? !a.affectUnits : !a.affectBuildings)) continue;
+                        // Periodic direct values are per second, while timed modifiers refresh
+                        // only within this field. A zone never recurses into another cast.
+                        Ability pulse=a;
+                        if (!pulse.dot) pulse.damage*=.5f;
+                        if (!pulse.healOverTime) pulse.healthPercent*=.5f;
+                        pulse.duration=std::min(std::max(.55f,pulse.duration),std::max(.55f,z.left+.5f));
+                        applyEffectTo(e,pulse,z.owner);
+                    }
+                    continue;
+                }
+                if (!isEnemy(z.owner,e.owner)) continue;
                 if (z.dps>0) damage(e,z.dps*0.5f,z.damageClass,z.owner,-1);
                 if (z.burns && e.kind==Kind::Building) e.fire=std::min(1.f,e.fire+0.08f);
                 if (z.slows && e.kind==Kind::Unit) {
-                    StatusEffect sf; sf.left=1.f; sf.moveMult=0.55f; sf.sourcePlayer=z.owner;
-                    e.effects.push_back(sf);
+                    StatusEffect sf; sf.ability=z.ability; sf.left=1.f; sf.moveMult=0.55f; sf.sourcePlayer=z.owner;
+                    auto it=std::find_if(e.effects.begin(),e.effects.end(),[&](const auto& ef){return ef.ability==sf.ability;});
+                    if (it==e.effects.end()) e.effects.push_back(sf); else *it=sf;
                 }
             }
         }
@@ -1000,6 +1128,19 @@ float World::multiplier(const Entity& a,const Entity& t,const Weapon& w) const {
     else if (-dz>w.heightDiff) m*=w.up;    // striking uphill
     if (a.owner>=0 && size_t(a.owner)<players_.size()) m*=(1.f+players_[a.owner].damageBonus);
     for (const auto& ef : a.effects) m*=ef.damageMult;
+    if (a.kind==Kind::Unit) {
+        const auto& k=cat_.unit(a.type);
+        if (k.numOwnedWolves>0) {
+            int nearby=0;
+            for (const auto& p:ents_) if (p.alive && !p.hidden && p.companion && p.masterUnit==a.id &&
+                    p.owner==a.owner && dist(p.pos,a.pos)<=k.companionRange) ++nearby;
+            m*=1.f+k.companionBonus*std::min(k.numOwnedWolves,nearby);
+        }
+        if (a.companion) if (const auto* master=get(a.masterUnit); master && master->owner==a.owner && !master->hidden) {
+            const auto& mk=cat_.unit(master->type);
+            if (dist(a.pos,master->pos)<=mk.companionRange) m*=1.f+mk.companionBonus;
+        }
+    }
     if (t.kind==Kind::Building) m*=w.siege;
     else {
         Vec2 approach=sub(a.pos,t.pos);
@@ -1092,7 +1233,9 @@ void World::impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool 
         if (len(direction)<1e-4f) direction=sub(point,source.pos);
         direction=len(direction)>1e-4f ? mul(direction,1.f/len(direction)) : Vec2{1,0};
         events.push_back({Event::Hit,source.owner,e.id,point,w.type,before-e.hp,direction});
-        if (splash) knockback(e,at,source.pos,falloff);
+        float impulse=splash ? falloff : 0.f;
+        for (const auto& effect:source.effects) impulse=std::max(impulse,effect.hitKnockback*falloff);
+        if (impulse>0) knockback(e,at,source.pos,impulse);
         if (w.fire>0 && e.kind==Kind::Building && e.alive)
             e.fire=std::min(1.f,e.fire+w.fire/100.f*cat_.building(e.type).flammability*falloff);
     };
@@ -1130,6 +1273,17 @@ void World::damage(Entity& t,float amount,int damageClass,int sourcePlayer,int s
     if (!t.alive || amount<=0 || t.invincible) return;
     if (t.kind==Kind::Unit && t.abilityOn && t.ability>=0 && cat_.abilities.at(t.ability).invulnerable) return;
     for (const auto& ef : t.effects) if (ef.invulnerable) return;
+    if (sourceEntity>=0 && isEnemy(t.owner,sourcePlayer)) {
+        float reduction=0;
+        for (auto& ef:t.effects) if (ef.reactiveArmor>0 && ef.left>0) {
+            if (ef.reactiveLeft>0) reduction=std::max(reduction,ef.reactiveArmor);
+            else {
+                ef.reactiveLeft=std::min(ef.left,ef.reactiveDuration);
+                events.push_back({Event::Armor,t.owner,t.id,t.pos,ef.ability});
+            }
+        }
+        amount*=1.f-std::clamp(reduction,0.f,.9f);
+    }
     if (allowLink) for (const auto& ef:t.effects) {
         if (ef.left<=0 || ef.shareDamage<=0) continue;
         auto* linked=get(ef.linkTarget);
@@ -1348,8 +1502,12 @@ void World::applyEffectTo(Entity& target,const Ability& ef,int sourcePlayer) {
     s.concealed=ef.conceal;
     s.invulnerable=ef.invulnerable;
     s.dotDps=ef.dot ? std::max(4.f,ef.damage/std::max(1.f,s.left)) : 0.f;
-    s.healPerSecond=ef.healOverTime ? target.maxHp*ef.healthPercent/(100.f*s.left) : 0.f;
+    s.healPerSecond=ef.regenPerSecond+(ef.healOverTime ? target.maxHp*ef.healthPercent/(100.f*s.left) : 0.f);
     s.sourcePlayer=sourcePlayer;
+    s.feral=ef.feral; s.regenMult=ef.regenMult;
+    s.hitKnockback=ef.feral ? ef.knockback : 0.f;
+    s.reactiveArmor=ef.reactiveArmor; s.reactiveDuration=ef.reactiveDuration;
+    s.contagionRadius=ef.contagionRadius; s.contagionInterval=std::max(.1f,ef.contagionInterval); s.spreadLeft=s.contagionInterval;
     if (ef.cleanse && !isEnemy(sourcePlayer,target.owner)) {
         auto removed=std::erase_if(target.effects,harmful);
         if (removed) events.push_back({Event::Cleanse,sourcePlayer,target.id,target.pos,int(removed)});
@@ -1363,11 +1521,16 @@ void World::applyEffectTo(Entity& target,const Ability& ef,int sourcePlayer) {
         target.fire=std::min(1.f,target.fire+ef.fire*cat_.building(target.type).flammability);
     if (target.alive && (s.moveMult!=1 || s.attackMult!=1 || s.damageMult!=1 || s.losMult!=1 ||
         s.stunned || s.disarmed || s.concealed || s.invulnerable || s.dotDps>0 || s.healPerSecond>0 ||
+        s.feral || s.regenMult!=1.f || s.reactiveArmor>0 || s.contagionRadius>0 ||
         std::any_of(s.armorDelta.begin(),s.armorDelta.end(),[](float v){ return v!=0; }))) {
         // Refresh existing effect of the same ability instead of stacking infinitely.
         auto it=std::find_if(target.effects.begin(),target.effects.end(),[&](auto& x){ return x.ability==s.ability; });
         if (it!=target.effects.end()) *it=s; else target.effects.push_back(s);
         if (s.disarmed) events.push_back({Event::Disarm,sourcePlayer,target.id,target.pos,ef.type});
+        if (s.feral) events.push_back({Event::Feral,sourcePlayer,target.id,target.pos,ef.type});
+        if (!isEnemy(sourcePlayer,target.owner) && ef.affectAllies &&
+            (ef.damageMult>1.f || ef.moveMult>1.f || ef.regenMult>1.f || ef.healthPercent>0))
+            events.push_back({Event::Blessing,sourcePlayer,target.id,target.pos,ef.type});
     }
 }
 
@@ -1379,6 +1542,13 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
     if (!std::isfinite(center.x) || !std::isfinite(center.y) ||
         !grid_.inside(Grid::cellOf(center.x),Grid::cellOf(center.y)) ||
         (a.targetRange>0 && dist(u.pos,center)>a.targetRange)) return;
+    const Ability* sub=(a.createMagic>=0 && cat_.abilities.contains(a.createMagic)) ? &cat_.abilities.at(a.createMagic) : nullptr;
+    int object=a.magicObject>=0 ? a.magicObject : sub && sub->magicObject>=0 ? sub->magicObject :
+        !sub ? a.createMagic : -1;
+    auto magic=cat_.magicObjects.find(object);
+    const MagicKind* field=magic==cat_.magicObjects.end() ? nullptr : &magic->second;
+    if (field && field->maxPerPlayer>0 && std::count_if(zones_.begin(),zones_.end(),[&](const auto& z){
+            return z.owner==u.owner && z.magicType==object;})>=field->maxPerPlayer) return;
     Entity* partner=a.shareDamage>0 ? get(target) : nullptr;
     if (a.shareDamage>0 && (!partner || partner->id==u.id || partner->hidden || partner->kind!=Kind::Unit ||
         partner->owner<0 || isEnemy(u.owner,partner->owner) ||
@@ -1443,7 +1613,6 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
         applyEffectTo(u,a,u.owner);
     }
     // Area / targeted effect and direct damage or healing.
-    const Ability* sub=(a.createMagic>=0 && cat_.abilities.contains(a.createMagic)) ? &cat_.abilities.at(a.createMagic) : nullptr;
     float rad=std::max(a.range>0 ? a.range : 5.f, 2.f);
     std::set<int> affectedOwners;
     for (auto& e : ents_) {
@@ -1452,12 +1621,20 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
         bool enemy=isEnemy(u.owner,e.owner);
         if ((enemy && a.affectEnemies) || (!enemy && e.owner>=0 && a.affectAllies)) {
             applyEffectTo(e,a,u.owner);
-            if (sub && e.alive) applyEffectTo(e,*sub,u.owner);
+            if (sub && !field && e.alive) applyEffectTo(e,*sub,u.owner);
             if (enemy) {
                 affectedOwners.insert(e.owner);
                 float impulse=a.knockback>0 ? a.knockback : a.killSelf && a.damage>0 ? 1.f : 0.f;
                 if (e.alive && impulse>0) knockback(e,center,u.pos,impulse*std::max(.25f,1.f-dist(e.pos,center)/rad));
             }
+        }
+    }
+    if (a.companionHowl) {
+        for (auto& e:ents_) if (e.alive && e.companion && e.masterUnit==u.id && e.owner==u.owner &&
+            dist(e.pos,u.pos)<=cat_.unit(u.type).companionRange) {
+            Ability howl=a; howl.damage=0; howl.dot=false; howl.healthPercent=0;
+            howl.duration=a.duration>0 ? a.duration : 5.f; howl.damageMult=std::max(1.2f,a.damageMult);
+            howl.affectAllies=true; applyEffectTo(e,howl,u.owner);
         }
     }
     for (int owner:affectedOwners) {
@@ -1484,15 +1661,30 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
             events.push_back({Event::Steal,u.owner,u.id,center,a.type,rice+water+float(refund)});
     }
     // Spawn persistent magic zone for MagicObject abilities (Burning Tar, Caltrops, Mines, Zen Arrow, Smoke, Poison).
-    if (a.magicObject>=0 || sub) {
+    if (field || sub) {
         MagicZone z;
-        z.owner=u.owner; z.magicType=a.magicObject; z.ability=a.type;
+        z.owner=u.owner; z.magicType=field ? object : a.magicObject; z.ability=a.type;
         z.pos=center; z.radius=std::clamp(rad*.5f,3.f,9.f);
         z.left=sub && sub->duration>0 ? sub->duration : 10.f;
         z.dps=(a.damage>0 && !a.dot ? a.damage*.25f : (sub && sub->damage>0 && !sub->dot ? sub->damage*.2f : 0.f));
         z.reveals=a.revealStealth || (!a.affectEnemies && a.usage==2);
         z.slows=a.affectEnemies && (sub && sub->moveMult<1.f);
         z.burns=(a.damageClassIndex==3);
+        if (field) {
+            z.payload=field->abilities; z.radius=field->radius; z.left=field->duration;
+            z.visualEffect=field->effect; z.dps=0; z.slows=z.burns=false;
+        } else if (sub) z.payload={sub->type,-1};
+        auto classify=[&](const Ability& effect) {
+            if (effect.revealStealth) z.reveals=true;
+            if (effect.fire>0 || effect.damageClassIndex==3) z.style=ZoneStyle::Fire;
+            else if (effect.dot) z.style=ZoneStyle::Poison;
+            else if (effect.moveMult<1.f || effect.disableAttack) z.style=ZoneStyle::Frost;
+            else if (effect.affectAllies && (effect.healthPercent>0 || effect.damageMult>1.f || effect.regenMult>1.f)) z.style=ZoneStyle::Blessing;
+            else if (effect.damage>0) z.style=ZoneStyle::Shock;
+            else if (effect.revealStealth && z.style==ZoneStyle::Aura) z.style=ZoneStyle::Reveal;
+        };
+        classify(a);
+        for (int ab:z.payload) if (cat_.abilities.contains(ab)) classify(cat_.abilities.at(ab));
         zones_.push_back(z);
     }
     events.push_back({Event::Magic,u.owner,u.id,center,a.type});
@@ -1589,6 +1781,7 @@ void World::updateBuilding(Entity& b) {
         else if (b.fire>k.consume) b.fire=std::min(1.f,b.fire+.01f*Dt);
     }
     if (!b.complete) return;
+    if (produceCompanion(b,k)) return;
     // Watchtower: recharge tower power and let garrisoned units stand on top & shoot with +5 range & +5 height.
     if (k.watchtower) {
         b.towerCharge=std::min(1.f,b.towerCharge+0.02f*Dt);
@@ -1751,7 +1944,9 @@ void World::think(Entity& u) {
         if (u.stamina<=0) { u.stamina=0; u.abilityOn=false; }
     }
     // Health recovers slowly out of combat up to the unit's recovery cap.
-    if (seconds()-u.lastHit>regenDelay && u.hp<u.maxHp*k.regenCap) u.hp=std::min(u.maxHp*k.regenCap,u.hp+k.regen*Dt);
+    float regenMultiplier=1.f;
+    for (const auto& effect:u.effects) regenMultiplier*=effect.regenMult;
+    if (seconds()-u.lastHit>regenDelay && u.hp<u.maxHp*k.regenCap) u.hp=std::min(u.maxHp*k.regenCap,u.hp+k.regen*regenMultiplier*Dt);
     if (u.stagger>0) { u.stagger=std::max(0.f,u.stagger-Dt); u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     if (stunned) { u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     // A generic healer prioritizes wounded or debuffed nearby allies.

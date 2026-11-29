@@ -131,6 +131,13 @@ void Audio::speech(int unitType,SoundBank::Voice voice,float volume) {
 void Audio::impact(int weaponType,bool building,float volume) {
     play(load(sfx_,bank_.impact(weaponType,building,next())),volume*.6f,false,false,false);
 }
+bool Audio::effectEvent(int id,float volume) {
+    if (!device_ || id<0) return false;
+    auto clip=load(sfx_,bank_.event(id,next()));
+    if (!clip || clip->empty()) return false;
+    play(std::move(clip),volume,false,false,false);
+    return true;
+}
 void Audio::clanEffect(int clan,const std::string& column) {
     play(load(sfx_,bank_.clanEffect(clan,column,next())),.8f,false,false,false);
 }
@@ -147,7 +154,8 @@ void Audio::abilityCue(AbilityCue cue) {
         static constexpr std::array<Shape,size_t(AbilityCue::Count)> shapes{{
             {330,520,.17f,.04f}, {440,880,.24f,0}, {670,1050,.20f,.02f},
             {1000,300,.18f,.18f}, {250,500,.30f,.01f}, {920,420,.24f,.06f},
-            {140,45,.36f,.65f}, {90,440,.32f,.15f}, {160,75,.42f,.55f}, {550,105,.28f,.02f}
+            {140,45,.36f,.65f}, {90,440,.32f,.15f}, {160,75,.42f,.55f}, {550,105,.28f,.02f},
+            {190,100,.28f,.25f}, {140,320,.34f,.16f}, {110,180,.32f,.48f}, {510,220,.19f,.34f}, {390,860,.38f,.01f}
         }};
         const auto& shape=shapes[index];
         size_t count=size_t(rate*shape.length);

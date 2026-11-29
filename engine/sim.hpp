@@ -42,6 +42,10 @@ struct Ability {
     float targetRange{}, summonLifetime{}, summonRiceUpkeep{}, shareDamage{}, knockback{}, fire{};
     float stealRice{}, stealWater{}, upgradeRefund{};
     bool removeEnemyUpgrade{};
+    float contagionRadius{}, contagionInterval{1.f}, regenMult{1.f}, regenPerSecond{};
+    float reactiveArmor{}, reactiveDuration{3.f};
+    bool feral{}, companionHowl{};
+    int sourceEffect{-1}, targetEffect{-1};
 };
 struct TechniqueKind {
     int type{-1}, clan{-1}, building{-1}, rice{}, water{}, yinyang{};
@@ -60,6 +64,7 @@ struct UnitKind {
     int rice{}, water{}, yinyang{}, deathYY{};
     bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{}, organic{true};
     int mountType{-1}, defaultGear{-1}, numOwnedWolves{0};
+    float companionBonus{.1f}, companionRange{6.f};
     std::vector<int> gear;     // battle gear types this unit can use (including DefaultBattleGear)
     std::vector<int> innates;  // innate ability types from Data_UnitAndInnateAbilities
     std::array<int,3> needs{-1,-1,-1};
@@ -76,6 +81,7 @@ struct BuildingKind {
     int upgradeTo{-1}, upgradeRice{0}, upgradeWater{0};
     int dockUnit{-1}, dockCount{0}, dockAbility{-1}, dockSpawn{-1};
     float dockTime{25};
+    float companionTime{10.f}, companionRecruitRange{12.f};
     std::vector<Training> slots;
     std::vector<int> prerequisites;
     std::vector<int> techniques;
@@ -90,12 +96,19 @@ struct GearKind {
     bool eatPeasant{};   // Lotus corrupted gear acquired by consuming a peasant or Crypt
 };
 
+struct MagicKind {
+    int type{-1}, effect{-1}, maxPerPlayer{};
+    std::array<int,2> abilities{-1,-1};
+    float radius{4.f}, duration{10.f};
+};
+
 struct Catalog {
     std::map<int,UnitKind> units;
     std::map<int,BuildingKind> buildings;
     std::map<int,GearKind> gear;
     std::map<int,Ability> abilities;
     std::map<int,TechniqueKind> techniques;
+    std::map<int,MagicKind> magicObjects;
     int horseWildType{-1}, horseTrainedType{-1}, wolfType{-1};
     const Rules* rules{};
     std::vector<std::string> warnings;
@@ -125,6 +138,9 @@ struct StatusEffect {
     int sourcePlayer{-1};
     int linkTarget{-1};
     float shareDamage{}, linkRange{};
+    float contagionRadius{}, contagionInterval{1.f}, spreadLeft{};
+    float regenMult{1.f}, hitKnockback{}, reactiveArmor{}, reactiveDuration{3.f}, reactiveLeft{};
+    bool feral{};
 };
 
 struct Corpse {
@@ -143,6 +159,7 @@ struct Sweep {
     std::set<int> hit;
 };
 
+enum class ZoneStyle : uint8_t { Aura, Fire, Frost, Poison, Blessing, Reveal, Shock };
 struct MagicZone {
     int owner{-1}, magicType{-1}, ability{-1};
     Vec2 pos{};
@@ -150,6 +167,9 @@ struct MagicZone {
     float dps{0};
     int damageClass{4};
     bool reveals{}, slows{}, burns{};
+    std::array<int,2> payload{-1,-1};
+    int visualEffect{-1};
+    ZoneStyle style{ZoneStyle::Aura};
 };
 
 struct Entity {
@@ -171,6 +191,7 @@ struct Entity {
     float horseHp{0};
     int garrisonedIn{-1};     // Watchtower entity id when garrisoned
     int masterUnit{-1};       // owner unit id for summoned wolves
+    bool companion{};
     bool raised{};
     float summonLeft{}, summonRiceUpkeep{};
     float stamina{}, cooldown{}, work{}, lastHit{-100}, animTime{};
@@ -191,6 +212,7 @@ struct Entity {
     BuildingStage buildingStage{BuildingStage::Idle};
     float stageLeft{};
     float dockLeft{};
+    float companionLeft{};
     bool dockAimed{};
     Vec2 dockTarget{};
     std::deque<int> queue;     // units waiting inside
@@ -218,7 +240,7 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
@@ -306,6 +328,8 @@ public:
     bool abilityReady(const Entity& u,int abilityId) const;
     bool canCastAbility(const Entity& u,int abilityId) const;
     bool dockReady(const Entity& b) const;
+    int sacrificeCandidate(const Entity& b) const;
+    int ownedCompanions(int master) const;
     int trainingCandidate(const Entity& building,int output) const;
     int fogWidth() const { return fogW_; }
     int fogHeight() const { return fogH_; }
@@ -341,6 +365,9 @@ private:
     void think(Entity& u);
     void thinkWildlife(Entity& u);
     void updateZones();
+    void updateContagion();
+    void updateCompanion(Entity& u);
+    bool produceCompanion(Entity& b,const BuildingKind& k);
     void updateSweeps();
     void updateCorpsesAndSummons();
     void updateEffects(Entity& u);
