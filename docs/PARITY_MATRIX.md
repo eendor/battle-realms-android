@@ -71,3 +71,9 @@ The installed menu-specific UVA records have one frame each. The independent ani
 Projectile bindings now include the Data_Materials table and the optional declared UVA name. The native 131-row audit reports 104 model, 7 material, 11 usable effect and 9 oriented streak paths. Missing model type 17 uses a logged installed alternate descriptor from model row 330 rather than claiming the absent original model. Type 27 has ArtID=-1, no declared model, and is an intentional streak path when displayed. The material-art cannonball and stoneball have valid local texture records and are rendered as tangent-oriented sprites with a wake plus the referenced in-flight effect; they are not falsely represented as authored LMD meshes. Valid effect-only heads and sampled trails share the directional quad geometry, including camera-parallel direction. The 137 unavailable/unsupported external effect diagnostics remain unchanged; no missing resources were fabricated.
 
 Physical combat review confirmed the material-path blade and wake in consecutive inspected video frames (`generated/polish-material-retry/detail.jpg`, `ranged-volley.png`), plus type 22 model return-fire telemetry; see PROGRESS for heights and pitches.
+
+## Watchtower missile eligibility
+
+The AI no longer treats all garrison-capable fighters as ranged candidates: it checks the loaded missile weapon validity in addition to normal ownership and eligibility. Player-ordered melee lookouts remain valid for tower positioning, sight and power, but have no projectile or damage path. Failing-first tests using the installed melee-only and ranged unit bindings cover all three difficulties and both kinds of manual tower occupant. The existing range and height modifiers are unchanged.
+
+The complete skirmish visual/touch/victory gate passed on the WHPX-accelerated x86_64 emulator. See PROGRESS for results; this is a compatibility check of the independent engine, not an original executable behavior claim.

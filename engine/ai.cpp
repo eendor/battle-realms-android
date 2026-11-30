@@ -275,7 +275,8 @@ void Brain::tactics(World& w) {
             for (const auto& e:w.entities()) {
                 if (!e.alive || e.hidden || e.owner!=player_ || e.kind!=Kind::Unit) continue;
                 if (e.order==Order::Garrison && e.target==b.id) ++incoming;
-                if (!e.mounted && !cat.unit(e.type).peasant && cat.unit(e.type).canEnterWatchtower && available(e)) {
+                const auto& unit=cat.unit(e.type);
+                if (!e.mounted && !unit.peasant && unit.canEnterWatchtower && unit.missile.valid() && available(e)) {
                     float d=dist(e.pos,b.pos); if (d<best) { best=d; pick=e.id; }
                 }
             }

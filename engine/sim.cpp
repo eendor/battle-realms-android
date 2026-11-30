@@ -2028,7 +2028,7 @@ void World::updateBuilding(Entity& b) {
     }
     if (!b.complete) return;
     if (produceCompanion(b,k)) return;
-    // Watchtower: recharge tower power and let garrisoned units stand on top & shoot with +5 range & +5 height.
+    // All occupants are elevated lookouts; only actual ranged weapons can fire.
     if (k.watchtower) {
         b.towerCharge=std::min(1.f,b.towerCharge+0.02f*Dt);
         for (size_t gi=0;gi<b.garrison.size();++gi) {
@@ -2042,7 +2042,7 @@ void World::updateBuilding(Entity& b) {
             u->animTime+=Dt;
             if ((u->anim==Anim::Missile || u->anim==Anim::Melee) && u->animTime>0.9f) u->anim=Anim::Idle;
             const auto& uk=cat_.unit(u->type);
-            const Weapon& w=uk.missile.valid() ? uk.missile : uk.melee;
+            const Weapon& w=uk.missile;
             if (!w.valid() || u->cooldown>0 ||
                 std::any_of(u->effects.begin(),u->effects.end(),[](const auto& ef){return ef.disarmed || ef.stunned;})) continue;
             float range=std::max(6.f,w.maxRange+5.f);
@@ -2051,7 +2051,7 @@ void World::updateBuilding(Entity& b) {
             auto* t=get(tid);
             if (!t) continue;
             u->facing=std::atan2(t->pos.y-u->pos.y,t->pos.x-u->pos.x);
-            u->anim=uk.missile.valid() ? Anim::Missile : Anim::Melee;
+            u->anim=Anim::Missile;
             u->animTime=0;
             u->cooldown=w.recovery;
             float flight=std::max(.05f,dist(u->pos,t->pos)/w.projectileSpeed);

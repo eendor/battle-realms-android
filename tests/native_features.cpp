@@ -1307,6 +1307,9 @@ int main(int argc, char** argv) {
 
         TechniqueKind tech; tech.type=techId; tech.clan=0; tech.building=stableType; tech.rice=1; tech.seconds=.2f; tech.damageBonus=.1f;
         eco.techniques[techId]=tech; eco.buildings[stableType].techniques.push_back(techId);
+        // This planner fixture has ranged-capable riders, independent of
+        // the melee cavalry fixtures exercised earlier in this block.
+        eco.units[riderType].missile=rider.melee; eco.units[riderType].missile.maxRange=7;
         World planner(eco,arena,ms);
         int aiStable=planner.placeBuilding(0,stableType,{60,60},true);
         int aiTower=planner.placeBuilding(0,towerType,{66,60},true);
@@ -1320,6 +1323,65 @@ int main(int argc, char** argv) {
         check(planner.get(aiStable)->techResearch==techId,"Tactical AI did not start affordable technique research");
         check(planner.get(scout)->order==Order::MountHorse || planner.get(guard)->order==Order::MountHorse,"Tactical AI did not use a stored mount");
         check(planner.get(scout)->order==Order::Garrison || planner.get(guard)->order==Order::Garrison,"Tactical AI did not garrison a tower");
+
+        // Exercise the actual local weapon bindings; a nearer melee-only unit
+        // must not displace a farther ranged candidate in any AI difficulty.
+        auto melee=std::find_if(eco.units.begin(),eco.units.end(),[](const auto& entry) {
+            return canonical(entry.second.name)=="dragon spearman";
+        });
+        auto ranged=std::find_if(eco.units.begin(),eco.units.end(),[](const auto& entry) {
+            return canonical(entry.second.name)=="serpent crossbowman";
+        });
+        require(melee!=eco.units.end() && ranged!=eco.units.end(),"Missing real garrison weapon fixtures");
+        const int meleeType=melee->first, rangedType=ranged->first;
+        require(melee->second.canEnterWatchtower && melee->second.melee.valid() && !melee->second.missile.valid() &&
+                ranged->second.canEnterWatchtower && ranged->second.missile.valid(),"Unexpected garrison weapon bindings");
+        MatchSetup towerSetup=ms; towerSetup.scripted=true; towerSetup.fogOfWar=true;
+        eco.buildings[towerType].los=8;
+        for (auto difficulty:{Difficulty::Easy,Difficulty::Normal,Difficulty::Hard}) {
+            World selection(eco,arena,towerSetup);
+            int watch=selection.placeBuilding(0,towerType,{60,60},true);
+            int nearMelee=spawn(selection,0,meleeType,{58,60},true);
+            int farRanged=spawn(selection,0,rangedType,{54,60},true);
+            Profile defensive; defensive.cleverness=100; defensive.horses=0;
+            Brain defender(0,defensive,difficulty); defender.update(selection);
+            check(selection.get(nearMelee)->order!=Order::Garrison &&
+                  selection.get(farRanged)->order==Order::Garrison && selection.get(farRanged)->target==watch,
+                  "Tactical AI chose melee-only Spearman over ranged tower candidate");
+        }
+        World lookout(eco,arena,towerSetup);
+        int watch=lookout.placeBuilding(0,towerType,{60,60},true);
+        int guardId=spawn(lookout,0,meleeType,{58,60},true);
+        int target=spawn(lookout,1,fighterType,{64,60},true);
+        const float targetHp=lookout.get(target)->hp;
+        lookout.issue({Command::Garrison,0,{guardId},{},watch});
+        bool meleeShot=false;
+        for (int i=0;i<4*TickHz;++i) {
+            lookout.step();
+            meleeShot|=std::any_of(lookout.projectiles().begin(),lookout.projectiles().end(),[&](const auto& p){return p.source==guardId;});
+        }
+        check(lookout.get(guardId)->hidden && lookout.get(guardId)->garrisonedIn==watch &&
+              lookout.get(watch)->garrison.size()==1,"Manual melee lookout could not garrison");
+        check(!meleeShot && lookout.get(target)->hp==targetHp &&
+              std::none_of(lookout.events.begin(),lookout.events.end(),[&](const auto& e){return e.type==Event::Attack && e.entity==guardId;}),
+              "Manually garrisoned melee-only Spearman fired a projectile");
+        check(lookout.visible(0,{72,60}),"Melee lookout lost the tower line-of-sight bonus");
+        lookout.get(watch)->towerCharge=1;
+        lookout.issue({Command::TowerPower,0,{},lookout.get(target)->pos,watch});
+        check(lookout.get(watch)->towerCharge==0 &&
+              std::any_of(lookout.get(target)->effects.begin(),lookout.get(target)->effects.end(),[](const auto& e){return e.stunned;}),
+              "Melee lookout lost tower power");
+        int shooter=spawn(lookout,0,rangedType,{58,60},true);
+        lookout.issue({Command::Garrison,0,{shooter},{},watch});
+        bool missileShot=false;
+        for (int i=0;i<4*TickHz;++i) {
+            lookout.step();
+            missileShot|=std::any_of(lookout.projectiles().begin(),lookout.projectiles().end(),[&](const auto& p){
+                return p.source==shooter && p.weapon.type==ranged->second.missile.type && p.from.z>lookout.get(watch)->z+4;
+            });
+        }
+        check(missileShot && lookout.get(shooter)->garrisonedIn==watch,"Ranged tower occupant did not launch an elevated missile");
+        std::cout<<"watchtower_ranged_only_checked\n";
         std::cout<<"generic_pack4_behavior_checked\n";
         }
 
