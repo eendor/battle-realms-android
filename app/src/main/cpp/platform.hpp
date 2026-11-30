@@ -1,6 +1,7 @@
 #pragma once
 #include "archive.hpp"
 #include <SDL.h>
+#include <SDL_system.h>
 #include <android/log.h>
 #include <jni.h>
 #include <unistd.h>
@@ -12,6 +13,24 @@
 namespace br {
 template<class... A> void logInfo(const char* fmt,A... args) { __android_log_print(ANDROID_LOG_INFO,"BRSkirmish",fmt,args...); }
 template<class... A> void logWarn(const char* fmt,A... args) { __android_log_print(ANDROID_LOG_WARN,"BRSkirmish",fmt,args...); }
+
+// New, independently authored mission text is shipped as an app asset;
+// saved journals/progress stay in private Android storage.
+inline std::string missionAsset() {
+    auto* file=SDL_RWFromFile("missions/operations.mission","rb");
+    require(file,"Cannot open packaged independent mission definitions");
+    auto close=[](SDL_RWops* f){SDL_RWclose(f);};
+    std::unique_ptr<SDL_RWops,decltype(close)> handle(file,close);
+    Sint64 size=SDL_RWsize(file); require(size>0 && size<=1<<20,"Invalid mission asset size");
+    std::string text(size_t(size),'\0');
+    require(SDL_RWread(file,text.data(),1,text.size())==text.size(),"Short mission asset read");
+    return text;
+}
+inline std::string missionStorage(const std::string& id={}) {
+    const char* root=SDL_AndroidGetInternalStoragePath(); require(root && *root,"No private mission storage");
+    require(id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,"Invalid mission storage key");
+    return std::string(root)+(id.empty()?"/mission-progress.txt":"/mission-"+id+".save");
+}
 
 inline File fileFromFd(int fd) {
     require(fd>=0,"Folder provider could not open archive");

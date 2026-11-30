@@ -1047,7 +1047,168 @@ int main(int argc, char** argv) {
         rules.training.erase(structureType);
     }
 
-    require(parityFailures==0,"Combat parity assertions failed");
+    // Independent scripted mission, with no skirmish starting town or army.
+    {
+        Map map; map.width=map.height=65; map.tiles.resize(65*65); map.composition.fill(int8_t(Ground::Grass));
+        Catalog missionCat=catalog;
+        UnitKind scout; scout.type=11000; scout.attacks=false; scout.hp=100; scout.walk=5; scout.ground.fill(1);
+        missionCat.units[scout.type]=scout;
+        BuildingKind depot; depot.type=11001; depot.lo={-1,-1}; depot.hi={1,1};
+        missionCat.buildings[depot.type]=depot;
+        MatchSetup setup; setup.players={{0,false},{3,false}}; setup.scripted=true; setup.spawnWildlife=false;
+        const auto scripts=parseMissionScripts(R"MISSION(
+mission fixture "Beacon exercise" "synthetic" 0 3 42
+brief "Original synthetic rules"
+zone home -1 20 20 3
+zone beacon -1 30 20 3
+zone remote -1 90 90 4
+objective reach primary "Reach beacon"
+objective depot secondary "Destroy remote depot"
+objective survive bonus "Keep scouts alive"
+trigger init once
+when timer 0
+do spawn 0 unit 11000 2 home scouts
+do spawn 1 building 11001 1 remote depot
+do spawn 1 unit 11000 1 beacon visitor
+do flag started 1
+do reveal 0 remote
+end
+trigger ordered once
+when flag started == 1
+do counter sequence 1
+do order 0 unit any scouts move beacon
+do focus beacon
+do dialogue "Dispatcher" "Go to beacon." "" ""
+do music combat
+end
+trigger joined once
+when timer 1
+do transfer 1 unit any visitor 0
+do order 0 unit any visitor attack-move home
+end
+trigger reached once
+when enter 0 unit any scouts beacon
+do objective reach complete
+do flag reached 1
+do order 0 unit any scouts patrol home
+end
+trigger left once
+when exit 0 unit any scouts beacon
+when flag reached == 1
+do counter exits 1
+do conceal 0 remote
+end
+trigger waves repeat
+when interval 2
+when counter waves < 2
+do spawn 0 unit 11000 1 home reserves
+do counter waves 1
+end
+trigger depotdead once
+when death 1 building any depot >= 1
+do objective depot complete
+end
+trigger lost once
+when count 0 unit any scouts == 0
+when flag started == 1
+do objective survive failed
+do defeat 0
+end
+trigger won once
+when flag reached == 1
+when counter exits >= 1
+when death 1 building any depot >= 1
+when resource 0 rice >= 1
+when counter waves == 2
+do objective survive complete
+do victory 0
+end
+endmission
+)MISSION");
+        World w(missionCat,map,setup);
+        MissionRuntime runtime(scripts.front(),w);
+        check(runtime.group("scouts").size()==2 && runtime.group("depot").size()==1,"Mission initial groups were not spawned");
+        check(runtime.counter("sequence")==1,"Mission declaration-order condition/action dependency failed");
+        check(w.visible(0,{90,90}),"Mission reveal did not update real fog");
+        auto cues=runtime.takeCues();
+        check(cues.size()==3 && cues[0].kind==MissionActionKind::Focus && cues[1].kind==MissionActionKind::Dialogue &&
+              cues[2].kind==MissionActionKind::Music && cues[1].dialogue.text=="Go to beacon." && cues[2].music=="combat",
+              "Mission focus/dialogue/music cues missing or unordered");
+        std::vector<MissionJournalEntry> journal;
+        for (int i=0;i<160 && !w.over();++i) {
+            if (i==5) {
+                Command run{Command::SetRun,0,runtime.group("scouts")}; run.flag=true;
+                journal.push_back({w.tick(),run}); w.issue(run);
+            }
+            w.step(); runtime.update(w); w.events.clear();
+            if (i==49) {
+                MissionSave saved{scripts.front().id,runtime.save(),scripts.front().fingerprint,w.tick(),w.stateHash(),journal};
+                auto persisted=decodeMissionSave(encodeMissionSave(saved));
+                World loaded(missionCat,map,setup); MissionRuntime restored(scripts.front(),loaded);
+                replayMission(persisted,loaded,restored);
+                check(loaded.stateHash()==w.stateHash() && restored.save()==runtime.save(),"Mid-mission replay round trip diverged");
+                bool rejected=false;
+                try {
+                    World altered(missionCat,map,setup); MissionRuntime alteredRuntime(scripts.front(),altered);
+                    auto damaged=persisted; damaged.worldHash^=1;
+                    replayMission(damaged,altered,alteredRuntime);
+                } catch (const std::exception&) { rejected=true; }
+                check(rejected,"Mission replay accepted a damaged state hash");
+                for (int k=0;k<20;++k) {
+                    w.step(); runtime.update(w); w.events.clear();
+                    loaded.step(); restored.update(loaded); loaded.events.clear();
+                }
+                check(loaded.stateHash()==w.stateHash() && restored.save()==runtime.save(),"Restored active trigger timer/area state diverged");
+                i+=20;
+            }
+        }
+        check(runtime.counter("reached")==1 && runtime.counter("exits")==1,"Mission area enter/exit did not follow moving scouts");
+        check(runtime.group("visitor").size()==1 && w.get(runtime.group("visitor").front()) &&
+              w.get(runtime.group("visitor").front())->owner==0,"Mission faction transfer did not change real ownership");
+        check(runtime.group("reserves").size()==2 && runtime.counter("waves")==2,"Repeating timer did not spawn bounded reinforcement waves");
+        check(!w.visible(0,{90,90}),"Mission conceal failed to persist");
+        check(runtime.objectives()[0].state==ObjectiveState::Complete,"Mission primary objective did not complete");
+        if (!runtime.group("depot").empty()) w.destroy(runtime.group("depot").front());
+        w.step(); runtime.update(w);
+        check(w.over() && w.isWinner(0) && runtime.objectives()[1].state==ObjectiveState::Complete,"Mission death/resource conditions did not resolve victory");
+        World failure(missionCat,map,setup); MissionRuntime fail(scripts.front(),failure);
+        for (int id:fail.group("scouts")) failure.destroy(id);
+        failure.step(); fail.update(failure);
+        check(failure.over() && !failure.isWinner(0) && fail.objectives()[2].state==ObjectiveState::Failed,"Mission loss did not resolve scripted defeat");
+        bool malformed=false;
+        try { parseMissionScripts("mission invalid \"Missing zones\" map 0 3 1\nobjective x primary x\ntrigger a once\nwhen timer 1\ndo focus nonexistent\nend\nendmission\n"); }
+        catch (const std::exception&) { malformed=true; }
+        check(malformed,"Malformed mission with missing zone accepted");
+        auto proofDir=std::filesystem::current_path()/"generated"/"mission-tests";
+        std::filesystem::create_directories(proofDir);
+        auto progress=(proofDir/"progress.txt").string();
+        completeMission(progress,"fixture"); completeMission(progress,"other"); completeMission(progress,"fixture");
+        check(readMissionProgress(progress)==std::set<std::string>{"fixture","other"},"Mission unlock persistence did not survive repeat atomic writes");
+        auto savePath=(proofDir/"session.save").string();
+        auto encoded=encodeMissionSave({scripts.front().id,fail.save(),scripts.front().fingerprint,failure.tick(),failure.stateHash(),{}});
+        writeMissionFile(savePath,encoded);
+        check(readMissionFile(savePath)==encoded && decodeMissionSave(readMissionFile(savePath)).runtime==fail.save(),"Private mission file round trip failed");
+        std::cout<<"generic_pack5_behavior_checked\n";
+    }
+    {
+        auto path=std::filesystem::path(__FILE__).parent_path().parent_path()/"app/src/main/assets/missions/operations.mission";
+        auto missions=parseMissionScripts(readMissionFile(path.string()));
+        require(missions.size()==2 && missions[1].unlockAfter==missions[0].id,"Packaged mission branching metadata invalid");
+        for (auto& script:missions) {
+            auto t=loadTerrain(open,script.mapFile);
+            MatchSetup setup; setup.players={{script.playerClan,false},{script.enemyClan,false}};
+            setup.scripted=true; setup.spawnWildlife=false; setup.seed=script.seed;
+            World w(catalog,t.map,setup); MissionRuntime r(script,w); r.takeCues();
+            require(w.entities().size()==4,"Packaged mission spawned unexpected forces");
+            if (script.id=="supply_route") {
+                auto point=r.zoneCenter("survey"); w.issue({Command::Move,0,r.group("crew"),point});
+            }
+            for (int i=0;i<120*TickHz && !w.over();++i) { w.step(); r.update(w); r.takeCues(); w.events.clear(); }
+            require(w.over() && w.isWinner(0),"Packaged independent mission could not be won: "+script.id);
+        }
+        std::cout<<"mission_assets_ok scenarios="<<missions.size()<<"\n";
+    }
+    require(parityFailures==0,"Combat and mission behavioral assertions failed");
 
     // 3. Verify Campaign maps (Kenji Dragon, Kenji Serpent, Winter of the Wolf, Tutorials) + LTE parsing!
     int missionsChecked = 0;

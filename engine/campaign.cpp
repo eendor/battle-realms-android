@@ -2,6 +2,12 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <sstream>
+#include <iomanip>
+#include <charconv>
+#include <fstream>
+#include <filesystem>
+#include <limits>
 
 namespace br {
 
@@ -289,6 +295,479 @@ std::string CampaignRunner::objectiveStatus(const sim::World& world) const {
     std::string out = mission_.objective;
     if (enemiesLeft > 0) out += " (" + std::to_string(enemiesLeft) + " enemy structures left)";
     return out;
+}
+
+namespace {
+constexpr uint64_t maxMissionTicks=uint64_t(sim::TickHz)*60*120;
+constexpr size_t maxSaveSize=8u<<20;
+template<class T> T field(std::istream& in) {
+    T v{}; require(bool(in>>v),"Missing/invalid mission field"); return v;
+}
+std::string word(std::istream& in) {
+    std::string s; require(bool(in>>std::quoted(s)) && s.size()<=512,"Invalid mission text field"); return s;
+}
+void endLine(std::istream& in) { in>>std::ws; require(in.eof(),"Unexpected trailing mission fields"); }
+int bounded(std::istream& in,int lo,int hi) {
+    int v=field<int>(in); require(v>=lo && v<=hi,"Mission integer outside allowed range"); return v;
+}
+float real(std::istream& in,float lo,float hi) {
+    float v=field<float>(in); require(std::isfinite(v) && v>=lo && v<=hi,"Invalid mission coordinate"); return v;
+}
+MissionKind kind(std::istream& in) {
+    auto s=word(in); if (s=="unit") return MissionKind::Unit; if (s=="building") return MissionKind::Building;
+    require(s=="any","Unknown mission entity kind"); return MissionKind::Any;
+}
+MissionSelector selector(std::istream& in) {
+    MissionSelector s; s.owner=bounded(in,-2,7); s.kind=kind(in); s.type=word(in); s.group=word(in); return s;
+}
+bool compare(int a,const std::string& op,int b) {
+    if (op=="==") return a==b; if (op==">=") return a>=b; if (op=="<=") return a<=b;
+    if (op==">") return a>b; if (op=="<") return a<b; if (op=="!=") return a!=b;
+    throw std::runtime_error("Unknown mission comparison");
+}
+uint64_t ticks(std::istream& in) { return uint64_t(std::llround(real(in,0,7200)*sim::TickHz)); }
+MissionCondition parseCondition(std::istream& in) {
+    MissionCondition c; auto op=word(in);
+    if (op=="timer" || op=="interval") {
+        c.kind=op=="timer" ? ConditionKind::Timer : ConditionKind::Interval; c.ticks=ticks(in);
+        require(c.kind!=ConditionKind::Interval || c.ticks>0,"Zero mission interval");
+    } else if (op=="enter" || op=="exit" || op=="count" || op=="death") {
+        c.kind=op=="enter" ? ConditionKind::Enter : op=="exit" ? ConditionKind::Exit : op=="count" ? ConditionKind::Count : ConditionKind::Death;
+        c.select=selector(in);
+        if (c.kind==ConditionKind::Enter || c.kind==ConditionKind::Exit) c.key=word(in);
+        else { c.comparison=word(in); c.value=bounded(in,0,100000); compare(0,c.comparison,c.value); }
+    } else if (op=="resource" || op=="flag" || op=="counter") {
+        c.kind=op=="resource" ? ConditionKind::Resource : op=="flag" ? ConditionKind::Flag : ConditionKind::Counter;
+        if (c.kind==ConditionKind::Resource) c.player=bounded(in,0,7);
+        c.key=word(in); c.comparison=word(in); c.value=bounded(in,-1000000,1000000);
+        compare(0,c.comparison,c.value);
+        if (c.kind==ConditionKind::Resource) require(c.key=="rice" || c.key=="water" || c.key=="points","Unknown resource");
+        if (c.kind==ConditionKind::Flag) require(c.value==0 || c.value==1,"Flag must be boolean");
+    } else throw std::runtime_error("Unknown mission condition "+op);
+    return c;
+}
+MissionAction parseAction(std::istream& in) {
+    MissionAction a; auto op=word(in);
+    if (op=="spawn") {
+        a.kind=MissionActionKind::Spawn; a.player=bounded(in,-1,7); a.select.kind=kind(in); a.select.type=word(in);
+        require(a.select.kind!=MissionKind::Any && a.select.type!="any","Spawn needs a concrete entity type");
+        a.amount=bounded(in,1,64); a.key=word(in); a.value=word(in);
+    } else if (op=="order") {
+        a.kind=MissionActionKind::Order; a.select=selector(in); a.value=word(in); a.key=word(in);
+        require(a.value=="move" || a.value=="attack-move" || a.value=="patrol","Unknown mission group order");
+        require(a.select.owner>=0 && a.select.kind==MissionKind::Unit,"Orders need a unit owner");
+    } else if (op=="objective") {
+        a.kind=MissionActionKind::Objective; a.key=word(in); a.value=word(in);
+        require(a.value=="active" || a.value=="complete" || a.value=="failed","Unknown objective state");
+    } else if (op=="reveal" || op=="conceal") {
+        a.kind=op=="reveal" ? MissionActionKind::Reveal : MissionActionKind::Conceal; a.player=bounded(in,0,7); a.key=word(in);
+    } else if (op=="flag" || op=="counter") {
+        a.kind=op=="flag" ? MissionActionKind::Flag : MissionActionKind::Counter; a.key=word(in);
+        a.amount=bounded(in,op=="flag"?0:-1000000,op=="flag"?1:1000000);
+    } else if (op=="dialogue") {
+        a.kind=MissionActionKind::Dialogue; a.value=word(in); a.text=word(in); a.archive=word(in); a.member=word(in);
+        require(a.archive.empty() || (canonical(a.archive).starts_with("sound/dialogue/") && a.archive.find("..")==std::string::npos &&
+                canonical(a.archive).ends_with(".h2o")),"Dialogue archive outside approved runtime directory");
+    } else if (op=="music") {
+        a.kind=MissionActionKind::Music; a.value=word(in);
+        require(a.value=="combat" || a.value=="normal" || a.value=="auto","Unknown mission music mode");
+    } else if (op=="focus") {
+        a.kind=MissionActionKind::Focus; a.key=word(in);
+    } else if (op=="victory" || op=="defeat") {
+        a.kind=op=="victory" ? MissionActionKind::Victory : MissionActionKind::Defeat; a.player=bounded(in,0,7);
+    } else if (op=="transfer") {
+        a.kind=MissionActionKind::Transfer; a.select=selector(in); a.player=bounded(in,0,7);
+    } else throw std::runtime_error("Unknown mission action "+op);
+    return a;
+}
+uint64_t hashText(std::string_view s) {
+    uint64_t h=14695981039346656037ull; for (unsigned char c:s) { h^=c; h*=1099511628211ull; } return h;
+}
+int entityType(const sim::World& w,MissionKind k,int owner,const std::string& name) {
+    if (name=="any") return -1;
+    const auto& cat=w.catalog(); int id=-1;
+    auto [ptr,err]=std::from_chars(name.data(),name.data()+name.size(),id);
+    if (err!=std::errc{} || ptr!=name.data()+name.size()) {
+        int clan=owner>=0 && size_t(owner)<w.players().size() ? w.players()[owner].clan : -1;
+        if (k==MissionKind::Unit && name=="worker") {
+            for (auto& [type,u]:cat.units) if (u.clan==clan && u.peasant) { id=type; break; }
+        } else if (k==MissionKind::Unit && name=="fighter") {
+            for (auto& [type,u]:cat.units) if (u.clan==clan && u.attacks && !u.peasant && !u.hero && u.organic &&
+                (u.melee.valid() || u.missile.valid()) && cat.modelOf.contains(type)) { id=type; break; }
+        } else if (k==MissionKind::Building && name=="hut") {
+            for (auto& [type,b]:cat.buildings) if (b.clan==clan && b.hut) { id=type; break; }
+        } else if (cat.rules) id=k==MissionKind::Unit ? cat.rules->unitCode(name) : cat.rules->buildingCode(name);
+    }
+    require(id>=0 && (k==MissionKind::Unit ? cat.units.contains(id) : cat.buildings.contains(id)),"Unknown mission entity type "+name);
+    return id;
+}
+}
+
+std::vector<MissionScript> parseMissionScripts(std::string_view text) {
+    require(!text.empty() && text.size()<=1u<<20,"Invalid mission definition size");
+    std::istringstream lines{std::string(text)}; std::string line, section;
+    std::vector<MissionScript> out;
+    MissionScript* m=nullptr; MissionTrigger* t=nullptr; int lineNo=0;
+    auto unique=[](const auto& seq,const std::string& id) {
+        return std::none_of(seq.begin(),seq.end(),[&](const auto& e){return e.id==id;});
+    };
+    try {
+        while (std::getline(lines,line)) {
+            ++lineNo; std::istringstream in(line); std::string op; if (!(in>>op) || op.starts_with("#")) continue;
+            if (op=="mission") {
+                require(!m && !t && out.size()<32,"Nested/too many missions");
+                MissionScript s; s.id=word(in); s.title=word(in); s.mapFile=word(in);
+                s.playerClan=bounded(in,0,5); s.enemyClan=bounded(in,0,5); s.seed=field<uint32_t>(in);
+                require(!s.id.empty() && s.id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos &&
+                        unique(out,s.id) && s.seed>0 && !s.mapFile.empty(),"Invalid mission header");
+                out.push_back(std::move(s)); m=&out.back(); section=line+"\n";
+            } else {
+                require(m,"Mission directive outside mission"); section+=line+"\n";
+                if (op=="endmission") {
+                    require(!t && !m->triggers.empty() && !m->objectives.empty(),"Incomplete mission");
+                    auto zoneExists=[&](const std::string& id){return !unique(m->zones,id);};
+                    for (auto& tr:m->triggers) {
+                        for (auto& c:tr.conditions) {
+                            if (c.kind==ConditionKind::Enter || c.kind==ConditionKind::Exit) require(zoneExists(c.key),"Unknown condition zone "+c.key);
+                            require(c.select.kind!=MissionKind::Any || c.select.type=="any","Typed selector needs unit/building kind");
+                        }
+                        for (auto& a:tr.actions) {
+                            if (a.kind==MissionActionKind::Spawn || a.kind==MissionActionKind::Order || a.kind==MissionActionKind::Reveal ||
+                                a.kind==MissionActionKind::Conceal || a.kind==MissionActionKind::Focus) require(zoneExists(a.key),"Unknown action zone "+a.key);
+                            if (a.kind==MissionActionKind::Objective) require(!unique(m->objectives,a.key),"Unknown objective "+a.key);
+                        }
+                    }
+                    m->fingerprint=hashText(section); m=nullptr;
+                } else if (op=="trigger") {
+                    require(!t && m->triggers.size()<128,"Nested/too many triggers"); MissionTrigger tr;
+                    tr.id=word(in); auto repeat=word(in); require(unique(m->triggers,tr.id) && (repeat=="once" || repeat=="repeat"),"Invalid trigger header");
+                    tr.repeat=repeat=="repeat"; m->triggers.push_back(std::move(tr)); t=&m->triggers.back();
+                } else if (op=="end") {
+                    require(t && !t->conditions.empty() && !t->actions.empty(),"Empty trigger"); t=nullptr;
+                } else if (op=="when") {
+                    require(t && t->conditions.size()<16,"Condition outside trigger or limit exceeded"); t->conditions.push_back(parseCondition(in));
+                } else if (op=="do") {
+                    require(t && t->actions.size()<32,"Action outside trigger or limit exceeded"); t->actions.push_back(parseAction(in));
+                } else {
+                    require(!t,"Unexpected directive in trigger");
+                    if (op=="brief") m->briefing=word(in);
+                    else if (op=="unlock") m->unlockAfter=word(in);
+                    else if (op=="zone") {
+                        MissionZone z; z.id=word(in); z.anchor=bounded(in,-1,7); z.point={real(in,-1024,1024),real(in,-1024,1024)}; z.radius=real(in,.5f,512);
+                        require(unique(m->zones,z.id) && m->zones.size()<64,"Duplicate/too many mission zones"); m->zones.push_back(std::move(z));
+                    } else if (op=="objective") {
+                        MissionObjective o; o.id=word(in); auto cat=word(in); o.text=word(in);
+                        require(cat=="primary" || cat=="secondary" || cat=="bonus","Unknown objective category");
+                        o.category=cat=="primary" ? ObjectiveClass::Primary : cat=="secondary" ? ObjectiveClass::Secondary : ObjectiveClass::Bonus;
+                        require(unique(m->objectives,o.id) && m->objectives.size()<12 && !o.text.empty(),"Invalid mission objective"); m->objectives.push_back(std::move(o));
+                    } else throw std::runtime_error("Unknown mission directive "+op);
+                }
+            }
+            endLine(in);
+        }
+        require(!m && !t && !out.empty(),"Unterminated/empty mission definitions");
+        for (size_t i=0;i<out.size();++i) if (!out[i].unlockAfter.empty())
+            require(std::any_of(out.begin(),out.begin()+i,[&](const auto& s){return s.id==out[i].unlockAfter;}),"Unlock must refer to an earlier mission");
+    } catch (const std::exception& e) { throw std::runtime_error("Mission line "+std::to_string(lineNo)+": "+e.what()); }
+    return out;
+}
+
+MissionRuntime::MissionRuntime(const MissionScript& script,sim::World& world):script_(script),objectives_(script.objectives) {
+    auto player=[&](int id){require(id<0 || size_t(id)<world.players().size(),"Mission player missing");};
+    auto validateSelector=[&](const MissionSelector& s) {
+        player(s.owner);
+        if (s.type!="any") {
+            require(s.kind!=MissionKind::Any,"Typed selector needs entity kind");
+            if (s.owner<0 && (s.type=="worker" || s.type=="fighter" || s.type=="hut"))
+                throw std::runtime_error("Role selectors require a concrete owner");
+            entityType(world,s.kind,s.owner,s.type);
+        }
+    };
+    for (auto& t:script_.triggers) {
+        for (auto& c:t.conditions) { validateSelector(c.select); if (c.kind==ConditionKind::Resource) player(c.player); }
+        for (auto& a:t.actions) {
+            if (a.kind==MissionActionKind::Spawn) { player(a.player); entityType(world,a.select.kind,a.player,a.select.type); }
+            else { validateSelector(a.select); player(a.player); }
+        }
+    }
+    for (auto& z:script_.zones) {
+        Vec2 p=z.point;
+        if (z.anchor>=0) {
+            require(size_t(z.anchor)<world.players().size(),"Mission zone anchor missing");
+            auto start=world.players()[z.anchor].start; p={start.x+p.x,start.y+p.y};
+        }
+        if (!world.map().tryFloor(p.x,p.y) || !world.grid().open(p)) p=world.grid().nearestOpen(p,32);
+        require(world.map().tryFloor(p.x,p.y).has_value(),"Mission zone outside map");
+        centers_.emplace(z.id,p);
+    }
+    for (auto& t:script_.triggers) {
+        TriggerState s; s.occupants.resize(t.conditions.size()); states_.push_back(std::move(s));
+    }
+    // Snapshot initial membership without treating pre-existing occupants as an entry.
+    for (size_t i=0;i<script_.triggers.size();++i) for (size_t j=0;j<script_.triggers[i].conditions.size();++j)
+        condition(script_.triggers[i].conditions[j],states_[i],j,world);
+    update(world);
+}
+const MissionZone& MissionRuntime::zone(const std::string& key) const {
+    auto it=std::find_if(script_.zones.begin(),script_.zones.end(),[&](const auto& z){return z.id==key;});
+    require(it!=script_.zones.end(),"Unknown mission zone"); return *it;
+}
+int MissionRuntime::counter(const std::string& key) const {
+    auto it=counters_.find(key); return it==counters_.end()?0:it->second;
+}
+const std::vector<int>& MissionRuntime::group(const std::string& key) const {
+    static const std::vector<int> empty; auto it=groups_.find(key); return it==groups_.end()?empty:it->second;
+}
+std::vector<int> MissionRuntime::select(const MissionSelector& s,const sim::World& w,bool dead) const {
+    std::vector<int> out;
+    for (const auto& e:w.entities()) {
+        if (e.alive==dead || (s.owner!=-2 && e.owner!=s.owner) ||
+            (s.kind==MissionKind::Unit && e.kind!=sim::Kind::Unit) || (s.kind==MissionKind::Building && e.kind!=sim::Kind::Building)) continue;
+        if (s.type!="any" && entityType(w,s.kind,s.owner,s.type)!=e.type) continue;
+        if (s.group!="*" && std::find(group(s.group).begin(),group(s.group).end(),e.id)==group(s.group).end()) continue;
+        out.push_back(e.id);
+    }
+    return out;
+}
+bool MissionRuntime::condition(const MissionCondition& c,TriggerState& s,size_t i,const sim::World& w) {
+    switch (c.kind) {
+    case ConditionKind::Timer: return w.tick()>=c.ticks;
+    case ConditionKind::Interval: return w.tick()-s.lastFire>=c.ticks;
+    case ConditionKind::Count: case ConditionKind::Death:
+        return compare(int(select(c.select,w,c.kind==ConditionKind::Death).size()),c.comparison,c.value);
+    case ConditionKind::Enter: case ConditionKind::Exit: {
+        std::set<int> now; auto center=centers_.at(c.key); float r=zone(c.key).radius;
+        for (int id:select(c.select,w)) if (auto* e=w.get(id); e && !e->hidden && std::hypot(e->pos.x-center.x,e->pos.y-center.y)<=r) now.insert(id);
+        auto& old=s.occupants[i]; bool edge=false;
+        if (c.kind==ConditionKind::Enter) for (int id:now) edge|=!old.contains(id);
+        else for (int id:old) if (w.get(id)) edge|=!now.contains(id);
+        old=std::move(now); return edge;
+    }
+    case ConditionKind::Resource: {
+        require(size_t(c.player)<w.players().size(),"Mission resource player missing");
+        const auto& p=w.players()[c.player];
+        return compare(int(c.key=="rice" ? p.rice : c.key=="water" ? p.water : p.points),c.comparison,c.value);
+    }
+    case ConditionKind::Flag: case ConditionKind::Counter: return compare(counter(c.key),c.comparison,c.value);
+    }
+    return false;
+}
+void MissionRuntime::update(sim::World& world) {
+    if ((initialized_ && lastTick_==world.tick()) || world.over()) return;
+    require(world.tick()>=lastTick_,"Mission clock moved backwards");
+    initialized_=true; lastTick_=world.tick();
+    for (size_t i=0;i<script_.triggers.size();++i) {
+        const auto& t=script_.triggers[i]; auto& s=states_[i]; if (s.fired && !t.repeat) continue;
+        bool ready=true, periodic=false;
+        for (size_t j=0;j<t.conditions.size();++j) {
+            bool met=condition(t.conditions[j],s,j,world); ready=ready && met;
+            periodic|=t.conditions[j].kind==ConditionKind::Interval || t.conditions[j].kind==ConditionKind::Enter || t.conditions[j].kind==ConditionKind::Exit;
+        }
+        if (!ready) s.armed=true;
+        if (!ready || (!s.armed && !periodic)) continue;
+        s.fired=true; s.armed=false; s.lastFire=world.tick();
+        for (const auto& a:t.actions) { action(a,world); if (world.over()) break; }
+        if (world.over()) break;
+    }
+}
+
+// Action execution and persistence are kept separate from parsing and scheduling.
+void MissionRuntime::action(const MissionAction& a,sim::World& w) {
+    auto player=[&](int p,bool neutral=false) {
+        require((neutral && p==-1) || (p>=0 && size_t(p)<w.players().size()),"Mission action player missing");
+    };
+    switch (a.kind) {
+    case MissionActionKind::Spawn: {
+        player(a.player,true);
+        int type=entityType(w,a.select.kind,a.player,a.select.type);
+        Vec2 center=centers_.at(a.key);
+        auto& g=groups_[a.value]; require(g.size()+a.amount<=4096 && w.entities().size()+a.amount<=65536,"Mission reinforcement limit exceeded");
+        for (int i=0;i<a.amount;++i) {
+            if (a.select.kind==MissionKind::Unit) {
+                int side=int(std::ceil(std::sqrt(float(a.amount))));
+                Vec2 at{center.x+(i%side-(side-1)*.5f)*1.5f,center.y+(i/side-(side-1)*.5f)*1.5f};
+                at=w.grid().nearestOpen(at,32); require(w.grid().open(at),"No open reinforcement position");
+                g.push_back(w.spawnUnit(a.player,type,at));
+            } else {
+                bool found=false; Vec2 at{};
+                for (int ring=0;ring<=16 && !found;++ring) {
+                    for (int y=-ring;y<=ring && !found;++y) for (int x=-ring;x<=ring && !found;++x) {
+                        if (std::max(std::abs(x),std::abs(y))!=ring) continue;
+                        at={center.x+x*2.f,center.y+y*2.f};
+                        found=w.map().tryFloor(at.x,at.y) && w.canPlace(a.player,type,at);
+                    }
+                }
+                require(found,"No valid scripted building site");
+                int id=w.placeBuilding(a.player,type,at,true); g.push_back(id);
+                w.events.push_back({sim::Event::Built,a.player,id,at,type});
+            }
+        }
+        break;
+    }
+    case MissionActionKind::Order: {
+        player(a.select.owner);
+        auto ids=select(a.select,w);
+        auto command=a.value=="move" ? sim::Command::Move : a.value=="patrol" ? sim::Command::Patrol : sim::Command::AttackMove;
+        w.issue({command,a.select.owner,std::move(ids),centers_.at(a.key)});
+        break;
+    }
+    case MissionActionKind::Objective:
+        for (auto& o:objectives_) if (o.id==a.key) o.state=a.value=="complete" ? ObjectiveState::Complete : a.value=="failed" ? ObjectiveState::Failed : ObjectiveState::Active;
+        break;
+    case MissionActionKind::Reveal: case MissionActionKind::Conceal:
+        player(a.player); w.missionFog(a.player,centers_.at(a.key),zone(a.key).radius,a.kind==MissionActionKind::Reveal); break;
+    case MissionActionKind::Flag: counters_[a.key]=a.amount; break;
+    case MissionActionKind::Counter:
+        counters_[a.key]=int(std::clamp<int64_t>(int64_t(counter(a.key))+a.amount,-1000000,1000000)); break;
+    case MissionActionKind::Dialogue: {
+        MissionCue cue; cue.kind=a.kind; cue.dialogue.speaker=a.value; cue.dialogue.text=a.text;
+        cue.dialogue.archive=a.archive; cue.dialogue.wavHint=a.member; cues_.push_back(std::move(cue)); break;
+    }
+    case MissionActionKind::Music: {
+        music_=a.value; MissionCue cue; cue.kind=a.kind; cue.music=music_; cues_.push_back(std::move(cue)); break;
+    }
+    case MissionActionKind::Focus: {
+        MissionCue cue; cue.kind=a.kind; cue.point=centers_.at(a.key); cues_.push_back(std::move(cue)); break;
+    }
+    case MissionActionKind::Victory: case MissionActionKind::Defeat: {
+        player(a.player); int team=w.players()[a.player].team;
+        if (a.kind==MissionActionKind::Victory) {
+            require(std::none_of(objectives_.begin(),objectives_.end(),[](const auto& o){return o.category==ObjectiveClass::Primary && o.state!=ObjectiveState::Complete;}),"Scripted victory requires completed primary objectives");
+        } else {
+            int rival=-1; for (const auto& p:w.players()) if (p.team!=team) { rival=p.team; break; }
+            team=rival;
+        }
+        for (auto& o:objectives_) if (o.state==ObjectiveState::Active) o.state=ObjectiveState::Failed;
+        w.finishCampaign(team); break;
+    }
+    case MissionActionKind::Transfer:
+        player(a.player); for (int id:select(a.select,w)) w.transferMissionEntity(id,a.player); break;
+    }
+    require(counters_.size()<=256 && groups_.size()<=128 && cues_.size()<=512,"Mission state limit exceeded");
+}
+std::vector<MissionCue> MissionRuntime::takeCues() { std::vector<MissionCue> result; result.swap(cues_); return result; }
+
+std::string MissionRuntime::save() const {
+    std::ostringstream out;
+    out<<"MISSION-RUNTIME 1 "<<script_.fingerprint<<' '<<lastTick_<<' '<<initialized_<<' '<<std::quoted(music_)<<'\n';
+    out<<objectives_.size()<<'\n';
+    for (auto& o:objectives_) out<<std::quoted(o.id)<<' '<<int(o.state)<<'\n';
+    out<<counters_.size()<<'\n';
+    for (auto& [k,v]:counters_) out<<std::quoted(k)<<' '<<v<<'\n';
+    out<<groups_.size()<<'\n';
+    for (auto& [k,ids]:groups_) {
+        out<<std::quoted(k)<<' '<<ids.size(); for (int id:ids) out<<' '<<id; out<<'\n';
+    }
+    out<<states_.size()<<'\n';
+    for (auto& s:states_) {
+        out<<s.fired<<' '<<s.armed<<' '<<s.lastFire<<' '<<s.occupants.size()<<'\n';
+        for (auto& ids:s.occupants) { out<<ids.size(); for (int id:ids) out<<' '<<id; out<<'\n'; }
+    }
+    return out.str();
+}
+void MissionRuntime::restore(std::string_view data,const sim::World& world) {
+    require(data.size()<=maxSaveSize,"Mission state too large");
+    std::istringstream in{std::string(data)};
+    require(word(in)=="MISSION-RUNTIME" && field<int>(in)==1 && field<uint64_t>(in)==script_.fingerprint,"Mission state version/definition mismatch");
+    auto tick=field<uint64_t>(in); require(tick==world.tick(),"Mission state tick mismatch");
+    bool initialized=bounded(in,0,1)!=0; auto music=word(in);
+    require(initialized && (music.empty() || music=="auto" || music=="combat" || music=="normal"),"Invalid mission state header");
+    auto objectives=objectives_; auto states=states_;
+    require(field<size_t>(in)==objectives.size(),"Mission objective count mismatch");
+    for (auto& o:objectives) { require(word(in)==o.id,"Mission objective ID mismatch"); o.state=ObjectiveState(bounded(in,0,2)); }
+    std::map<std::string,int> counters;
+    for (int n=bounded(in,0,256);n>0;--n) { auto k=word(in); require(counters.emplace(k,bounded(in,-1000000,1000000)).second,"Duplicate mission counter"); }
+    std::map<std::string,std::vector<int>> groups;
+    auto id=[&]{int value=bounded(in,0,65535); require(world.entityRecord(value),"Unknown mission saved entity"); return value;};
+    for (int n=bounded(in,0,128);n>0;--n) {
+        auto k=word(in); std::vector<int> ids;
+        for (int count=bounded(in,0,4096);count>0;--count) ids.push_back(id());
+        require(groups.emplace(k,std::move(ids)).second,"Duplicate mission saved group");
+    }
+    require(field<size_t>(in)==states.size(),"Mission trigger count mismatch");
+    for (auto& s:states) {
+        s.fired=bounded(in,0,1)!=0; s.armed=bounded(in,0,1)!=0; s.lastFire=field<uint64_t>(in);
+        require(s.lastFire<=tick && field<size_t>(in)==s.occupants.size(),"Invalid mission trigger timer/condition count");
+        for (auto& ids:s.occupants) {
+            ids.clear(); for (int n=bounded(in,0,65536);n>0;--n) require(ids.insert(id()).second,"Duplicate area member");
+        }
+    }
+    endLine(in);
+    objectives_=std::move(objectives); states_=std::move(states); counters_=std::move(counters); groups_=std::move(groups);
+    lastTick_=tick; initialized_=initialized; music_=std::move(music); cues_.clear();
+}
+
+std::string encodeMissionSave(const MissionSave& s) {
+    require(s.tick<=maxMissionTicks && s.commands.size()<=100000,"Mission replay save exceeds limits");
+    std::ostringstream out; out<<std::setprecision(std::numeric_limits<float>::max_digits10);
+    out<<"MISSION-SAVE 1 "<<std::quoted(s.missionId)<<' '<<s.fingerprint<<' '<<s.tick<<' '<<s.worldHash<<'\n'
+       <<std::quoted(s.runtime)<<'\n'<<s.commands.size()<<'\n';
+    for (auto& e:s.commands) {
+        const auto& c=e.command;
+        out<<e.tick<<' '<<int(c.type)<<' '<<c.player<<' '<<c.point.x<<' '<<c.point.y<<' '<<c.target<<' '<<c.value<<' '<<c.force<<' '<<c.flag<<' '<<c.units.size();
+        for (int id:c.units) out<<' '<<id; out<<'\n';
+    }
+    auto data=out.str(); require(data.size()<=maxSaveSize,"Mission replay save too large"); return data;
+}
+MissionSave decodeMissionSave(std::string_view data) {
+    require(data.size()<=maxSaveSize,"Mission replay save too large"); std::istringstream in{std::string(data)};
+    require(word(in)=="MISSION-SAVE" && field<int>(in)==1,"Unsupported mission save");
+    MissionSave s; s.missionId=word(in); s.fingerprint=field<uint64_t>(in); s.tick=field<uint64_t>(in); s.worldHash=field<uint64_t>(in);
+    require(s.tick<=maxMissionTicks && bool(in>>std::quoted(s.runtime)),"Invalid mission replay header");
+    uint64_t last=0;
+    for (int n=bounded(in,0,100000);n>0;--n) {
+        MissionJournalEntry e; auto& c=e.command;
+        e.tick=field<uint64_t>(in); require(e.tick>=last && e.tick<=s.tick,"Unordered/out-of-range mission command"); last=e.tick;
+        c.type=sim::Command::Type(bounded(in,0,int(sim::Command::Patrol))); c.player=bounded(in,0,7);
+        c.point={real(in,-4096,4096),real(in,-4096,4096)}; c.target=bounded(in,-1,65535);
+        c.value=bounded(in,-1,1000000); c.force=bounded(in,0,1)!=0; c.flag=bounded(in,0,1)!=0;
+        for (int count=bounded(in,0,4096);count>0;--count) c.units.push_back(bounded(in,0,65535));
+        s.commands.push_back(std::move(e));
+    }
+    endLine(in); return s;
+}
+void replayMission(const MissionSave& s,sim::World& w,MissionRuntime& runtime) {
+    require(s.missionId==runtime.script().id && s.fingerprint==runtime.script().fingerprint &&
+            w.tick()==0 && s.tick<=maxMissionTicks,"Mission replay definition/clock mismatch");
+    size_t next=0;
+    for (;;) {
+        while (next<s.commands.size() && s.commands[next].tick==w.tick()) {
+            const auto& c=s.commands[next++].command;
+            require(c.player==0 && !w.over(),"Invalid replay command owner/state");
+            w.issue(c);
+        }
+        if (w.tick()==s.tick) break;
+        require(!w.over(),"Mission replay ended before saved tick");
+        w.step(); runtime.update(w); w.events.clear(); runtime.takeCues();
+    }
+    require(next==s.commands.size() && w.stateHash()==s.worldHash && runtime.save()==s.runtime,"Mission replay state diverged");
+    runtime.restore(s.runtime,w); w.events.clear(); runtime.takeCues();
+}
+void writeMissionFile(const std::string& path,std::string_view text) {
+    require(text.size()<=maxSaveSize,"Mission file too large");
+    const std::filesystem::path final(path), temp(path+".tmp");
+    { std::ofstream out(temp,std::ios::binary|std::ios::trunc); require(bool(out),"Cannot open mission temporary file");
+      out.write(text.data(),std::streamsize(text.size())); out.flush(); require(bool(out),"Cannot write mission file"); }
+    std::filesystem::rename(temp,final);
+}
+std::string readMissionFile(const std::string& path) {
+    std::ifstream in(path,std::ios::binary|std::ios::ate); if (!in) return {};
+    auto n=in.tellg(); require(n>=0 && n<=std::streamoff(maxSaveSize),"Mission file too large");
+    std::string text(size_t(n),'\0'); in.seekg(0); in.read(text.data(),std::streamsize(text.size()));
+    require(bool(in),"Cannot read mission file"); return text;
+}
+std::set<std::string> readMissionProgress(const std::string& path) {
+    auto data=readMissionFile(path); if (data.empty()) return {};
+    std::istringstream in(data); require(word(in)=="MISSION-PROGRESS" && field<int>(in)==1,"Invalid mission progress version");
+    std::set<std::string> completed;
+    for (int n=bounded(in,0,128);n>0;--n) require(completed.insert(word(in)).second,"Duplicate mission completion");
+    endLine(in); return completed;
+}
+void completeMission(const std::string& path,const std::string& id) {
+    auto completed=readMissionProgress(path); completed.insert(id); require(completed.size()<=128,"Mission progress limit");
+    std::ostringstream out; out<<"MISSION-PROGRESS 1 "<<completed.size()<<'\n';
+    for (auto& s:completed) out<<std::quoted(s)<<'\n';
+    writeMissionFile(path,out.str());
 }
 
 }

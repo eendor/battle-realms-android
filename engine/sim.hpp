@@ -281,6 +281,7 @@ struct MatchSetup {
     uint32_t seed{1};
     bool fogOfWar{true};
     bool spawnWildlife{true};
+    bool scripted{false}; // scenario defines its own initial forces and victory
 };
 
 class World {
@@ -348,7 +349,9 @@ public:
     uint32_t random();
     float multiplier(const Entity& attacker,const Entity& target,const Weapon& w) const;
     void destroy(int id) { if (auto* e=get(id)) killed(*e,-1); }  // scenario setup and scripted removal
-    void finishCampaign(int winningTeam) { finished_=true; winningTeam_=winningTeam; winner_=winningTeam; }
+    void finishCampaign(int winningTeam);
+    void missionFog(int player,Vec2 center,float radius,bool reveal);
+    bool transferMissionEntity(int id,int owner);
     int repairs() const { return repairs_; }  // non-finite unit positions repaired by sanitize()
 private:
     const Catalog& cat_;
@@ -370,6 +373,10 @@ private:
     int winner_{-2}, winningTeam_{-2};
     bool finished_{};
     bool fogEnabled_{true};
+    bool scripted_{};
+    struct FogOverride { int player; Vec2 center; float radius; bool reveal; };
+    std::vector<FogOverride> missionFog_;
+    void applyMissionFog();
     int repairs_{};
     void stepBody();
     void sanitize();

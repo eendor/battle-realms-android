@@ -1,0 +1,118 @@
+# Original independent mission definitions. Uses the player's local terrain.
+# Coordinates relative to player start (anchor 0/1); -1 means absolute.
+mission relay_watch "Relay Watch" "[ZE] Crescent Island.bre" 0 3 56731
+brief "Establish a small relay station, keep its crew safe through the patrol window, and check the nearby survey marker."
+zone home 0 0 0 4
+zone relay 0 7 2 4
+zone approach 0 13 4 4
+objective hold primary "Keep at least one relay guard alive until the relief arrives."
+objective survey secondary "Move a guard to the survey marker."
+objective reserve bonus "Keep both original guards alive."
+trigger initial once
+when timer 0
+do spawn 0 unit fighter 2 home guard
+do spawn 0 unit worker 2 home crew
+do reveal 0 relay
+do reveal 0 approach
+do focus home
+do dialogue "Dispatcher" "Guard the relay. A relief team will arrive shortly. The survey marker is optional." "" ""
+end
+trigger marker once
+when enter 0 unit any guard relay
+do objective survey complete
+do flag survey 1
+do dialogue "Dispatcher" "Survey marker checked." "" ""
+end
+trigger raid once
+when timer 15
+do spawn 1 unit fighter 1 approach raid
+do order 1 unit any raid attack-move home
+do music combat
+do focus approach
+do dialogue "Dispatcher" "Movement near the approach. Keep the relay crew safe." "" ""
+end
+trigger relief once
+when timer 35
+do spawn 0 unit fighter 2 home relief
+do order 0 unit any relief patrol relay
+do music normal
+do dialogue "Dispatcher" "Relief team has arrived." "" ""
+end
+trigger lost once
+when count 0 unit any guard == 0
+do objective hold failed
+do objective reserve failed
+do defeat 0
+end
+trigger bonus_lost once
+when death 0 unit any guard >= 1
+do objective reserve failed
+end
+trigger bonus_done once
+when timer 40
+when count 0 unit any guard >= 2
+do objective reserve complete
+end
+trigger complete once
+when timer 40
+when count 0 unit any guard >= 1
+do objective hold complete
+do victory 0
+end
+endmission
+
+mission supply_route "Supply Route" "[ZE] Crescent Island.bre" 0 3 67319
+unlock relay_watch
+brief "Escort a small mobile crew to the survey site. A hostile patrol will approach after a delay; reach the site before the deadline."
+zone home 0 0 0 4
+zone survey 0 10 4 4
+zone approach 0 17 6 4
+objective escort primary "Guide the crew into the survey area."
+objective guard secondary "Keep the two escort guards alive."
+objective time bonus "Arrive before the patrol is dispatched."
+trigger setup once
+when timer 0
+do spawn 0 unit worker 2 home crew
+do spawn 0 unit fighter 2 home guard
+do reveal 0 survey
+do focus home
+do dialogue "Dispatcher" "Bring the mobile crew to the marked survey area." "" ""
+end
+trigger patrol once
+when timer 25
+do spawn 1 unit fighter 2 approach patrol
+do order 1 unit any patrol attack-move survey
+do flag patrol 1
+do objective time failed
+do music combat
+end
+trigger guard_loss once
+when death 0 unit any guard >= 1
+do objective guard failed
+end
+trigger failure once
+when count 0 unit any crew == 0
+do objective escort failed
+do defeat 0
+end
+trigger deadline once
+when timer 120
+do objective escort failed
+do defeat 0
+end
+trigger arrive_bonus once
+when enter 0 unit any crew survey
+when flag patrol == 0
+do objective time complete
+end
+trigger arrive_guard once
+when enter 0 unit any crew survey
+when count 0 unit any guard >= 2
+do objective guard complete
+end
+trigger arrive once
+when enter 0 unit any crew survey
+do objective escort complete
+do victory 0
+end
+endmission

@@ -46,7 +46,7 @@ std::vector<Vec2> startPositions(const Map& map,size_t players) {
 }
 
 World::World(const Catalog& catalog,const Map& map,const MatchSetup& setup)
-    : cat_(catalog), map_(map), rng_(setup.seed ? setup.seed : 1), fogEnabled_(setup.fogOfWar) {
+    : cat_(catalog), map_(map), rng_(setup.seed ? setup.seed : 1), fogEnabled_(setup.fogOfWar), scripted_(setup.scripted) {
     grid_.build(map);
     ents_.reserve(4096);
     fogW_=map.width-1; fogH_=map.height-1;
@@ -85,6 +85,10 @@ World::World(const Catalog& catalog,const Map& map,const MatchSetup& setup)
         rice_.push_back(node);
     }
     for (auto& p : players_) {
+        if (scripted_) {
+            p.spawnLeft=std::max(1000,rules.spawnMilliseconds(p.clan,0,cap(p.id),0));
+            continue;
+        }
         int row=clanRow(p.clan)*3+std::clamp(setup.town,0,2);
         const auto& town=rules.startingTowns.at(row);
         // Lay the town out on a spiral around the authored start.
@@ -176,6 +180,13 @@ uint64_t World::stateHash() const {
         mix(uint64_t(int(s.pos.x*100))); mix(uint64_t(int(s.pos.y*100)));
         mix(uint64_t(int(s.destination.x*100))); mix(uint64_t(int(s.destination.y*100)));
         mix(uint64_t(int(s.left*100))); for (int id:s.hit) mix(id+1);
+    }
+    if (scripted_) {
+        mix(finished_); mix(winner_+2); mix(winningTeam_+2);
+        for (const auto& f:missionFog_) {
+            mix(f.player); mix(uint64_t(int(f.center.x*100))); mix(uint64_t(int(f.center.y*100)));
+            mix(uint64_t(int(f.radius*100))); mix(f.reveal);
+        }
     }
     return h;
 }
@@ -792,7 +803,7 @@ void World::stepBody() {
     updateSweeps();
     updateProjectiles();
     if (tick_%int(fogEvery)==0) updateFog();
-    if (tick_%TickHz==0) checkVictory();
+    if (!scripted_ && tick_%TickHz==0) checkVictory();
 }
 
 void World::updateCrops() {
@@ -1480,9 +1491,47 @@ void World::checkVictory() {
     }
 }
 
+void World::finishCampaign(int winningTeam) {
+    if (finished_) return;
+    finished_=true; winningTeam_=winningTeam; winner_=-1;
+    for (const auto& p:players_) if (p.team==winningTeam) { winner_=p.id; break; }
+}
+
+void World::missionFog(int player,Vec2 center,float radius,bool reveal) {
+    require(player>=0 && size_t(player)<players_.size() && map_.tryFloor(center.x,center.y) &&
+            std::isfinite(radius) && radius>0 && radius<=512,"Invalid mission fog region");
+    std::erase_if(missionFog_,[&](const auto& f){return f.player==player && f.center.x==center.x && f.center.y==center.y && f.radius==radius;});
+    require(missionFog_.size()<128,"Too many mission fog overrides");
+    missionFog_.push_back({player,center,radius,reveal});
+    applyMissionFog();
+}
+
+void World::applyMissionFog() {
+    for (const auto& f:missionFog_) {
+        int cx=int(f.center.x/Map::tileSize), cy=int(f.center.y/Map::tileSize), r=int(f.radius/Map::tileSize)+1;
+        for (int y=std::max(0,cy-r);y<=std::min(fogH_-1,cy+r);++y)
+            for (int x=std::max(0,cx-r);x<=std::min(fogW_-1,cx+r);++x) {
+                float dx=(x+.5f)*Map::tileSize-f.center.x, dy=(y+.5f)*Map::tileSize-f.center.y;
+                if (dx*dx+dy*dy<=f.radius*f.radius) fog_[f.player][size_t(y)*fogW_+x]=f.reveal ? 2 : 0;
+            }
+    }
+}
+
+bool World::transferMissionEntity(int id,int owner) {
+    auto* e=get(id);
+    if (!e || e->hidden || owner<0 || size_t(owner)>=players_.size() ||
+        e->training>=0 || !e->queue.empty() || !e->garrison.empty() || e->masterUnit>=0) return false;
+    if (e->kind==Kind::Unit && e->owner>=0) issue({Command::Stop,e->owner,{id}});
+    e=get(id); e->owner=owner; e->target=-1; e->order=Order::Idle; e->job=Resource::None;
+    e->path.clear(); e->goal=e->guardPost=e->pos;
+    for (auto& r:rice_) if (r.field==id) r.owner=owner;
+    return true;
+}
+
 void World::updateFog() {
     if (!fogEnabled_) {
         for (auto& f : fog_) std::fill(f.begin(),f.end(),uint8_t(2));
+        applyMissionFog();
         return;
     }
     for (size_t p=0;p<players_.size();++p) {
@@ -1522,6 +1571,7 @@ void World::updateFog() {
             for (int y=std::max(0,cy-2);y<=std::min(fogH_-1,cy+2);++y)
                 for (int x=std::max(0,cx-2);x<=std::min(fogW_-1,cx+2);++x) f[size_t(y)*fogW_+x]=std::max<uint8_t>(f[size_t(y)*fogW_+x],1);
     }
+    applyMissionFog();
 }
 
 int World::nearestEnemy(const Entity& u,float range) const {

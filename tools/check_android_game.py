@@ -17,7 +17,7 @@ ACT = {name: i for i, name in enumerate(
     "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army BoxSelect Minimap "
     "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build WaterRice BuildPick Confirm CancelMode "
     "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait Dismount Ungarrison TowerPower "
-    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol InvertPan".split())}
+    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol InvertPan Objectives SaveMission".split())}
 COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9, "Patrol": 27}
 
 

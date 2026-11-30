@@ -14,6 +14,7 @@
 #include <chrono>
 #include <map>
 #include <numbers>
+#include <sstream>
 
 using namespace br;
 using namespace br::sim;
@@ -32,6 +33,8 @@ constexpr float kMarkerSeconds=1.4f;   // lifetime of an order's ground ripple a
 struct Args {
     MenuChoice::Mode mode{MenuChoice::Mode::Skirmish};
     std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"}, missionId;
+    std::optional<MissionScript> missionScript;
+    bool resumeMission{};
     int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0}, difficulty{1};
     bool autoplay{}, left{}, twist{}, invertPan{}, audio{true}, menu{}, fogOfWar{true};
     std::vector<sim::PlayerSlot> slots;
@@ -65,13 +68,14 @@ struct Match {
     Catalog catalog;
     std::map<std::string,Model> models;
     std::unique_ptr<World> world;
-    std::unique_ptr<CampaignRunner> campaign;
+    std::unique_ptr<MissionRuntime> campaign;
+    std::vector<MissionJournalEntry> missionJournal;
     std::vector<Brain> brains;
     Args args;
     Profile enemyProfile, ownProfile;
     Match(const OpenAsset& open,const Args& a)
         : rules(open("Battle Realms.xlsx")),
-          terrain(a.mode==MenuChoice::Mode::Campaign ? loadCampaignTerrain(open,a.map) : loadTerrain(open,a.map)),
+          terrain(loadTerrain(open,a.map)),
           args(a) {
         catalog=Catalog::build(rules);
         Archive archive(open("Models/Models.H2O"));
@@ -103,6 +107,13 @@ struct Match {
         enemyProfile=profile(a.profile);
         ownProfile=profile("kenji");
         restart();
+        if (campaign && args.resumeMission) {
+            const auto saved=decodeMissionSave(readMissionFile(missionStorage(campaign->script().id)));
+            replayMission(saved,*world,*campaign); missionJournal=saved.commands;
+            logInfo("mission_restored id=%s tick=%llu hash=%llu",campaign->script().id.c_str(),
+                    (unsigned long long)world->tick(),(unsigned long long)world->stateHash());
+            args.resumeMission=false;
+        }
     }
     void restart() {
         MatchSetup setup;
@@ -115,6 +126,11 @@ struct Match {
         setup.town=args.town; setup.army=args.army; setup.fogOfWar=args.fogOfWar;
         setup.seed=(args.lan && args.lan->active()) ? args.lan->lobby().seed
                    : (uint32_t(Clock::now().time_since_epoch().count()&0x7fffffff)|1);
+        if (args.mode==MenuChoice::Mode::Campaign) {
+            require(args.missionScript.has_value(),"Missing independent mission definition");
+            setup.scripted=true; setup.spawnWildlife=false; setup.fogOfWar=true; setup.seed=args.missionScript->seed;
+            setup.slots={{args.missionScript->playerClan,false,0,0,"Player"},{args.missionScript->enemyClan,false,1,4,"Hostile patrol"}};
+        }
         world=std::make_unique<World>(catalog,terrain.map,setup);
         brains.clear();
         for (size_t i=0;i<world->players().size();++i) {
@@ -124,9 +140,17 @@ struct Match {
             }
         }
         campaign.reset();
+        missionJournal.clear();
         if (args.mode==MenuChoice::Mode::Campaign) {
-            if (const auto* m=findMission(args.missionId)) campaign=std::make_unique<CampaignRunner>(*m,*world);
+            campaign=std::make_unique<MissionRuntime>(*args.missionScript,*world);
+            logInfo("mission_started id=%s seed=%u",campaign->script().id.c_str(),setup.seed);
         }
+    }
+    void saveMission() {
+        require(campaign && !world->over(),"No active mission to save");
+        MissionSave s{campaign->script().id,campaign->save(),campaign->script().fingerprint,world->tick(),world->stateHash(),missionJournal};
+        writeMissionFile(missionStorage(s.missionId),encodeMissionSave(s));
+        logInfo("mission_saved id=%s tick=%llu hash=%llu commands=%zu",s.missionId.c_str(),(unsigned long long)s.tick,(unsigned long long)s.worldHash,s.commands.size());
     }
 };
 
@@ -134,7 +158,8 @@ enum class Act {
     None, Pause, Resume, Restart, Exit, HudUp, HudDown, LeftHand, Twist, North,
     Group, Zen, Idle, Army, BoxSelect, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
     Stances, Multi, Build, WaterRice, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
-    Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue, Patrol, InvertPan
+    Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue, Patrol, InvertPan,
+    Objectives, SaveMission
 };
 enum class Look : uint8_t { Plain, Round, Tile, Pill, Chip };
 struct Button {
@@ -262,7 +287,9 @@ private:
     int bloodHits_{}, bloodPools_{};
     std::map<int,int> earlyConstruction_;
     std::optional<DialogueCue> dialogue_;
+    std::deque<DialogueCue> dialogueQueue_;
     float dialogueUntil_{0};
+    bool objectivesOpen_{true};
     uint32_t lanTurn_{0};
     bool lanWaiting_{false};
     bool stancesOpen_{};
@@ -353,7 +380,7 @@ private:
     std::vector<std::array<float,3>> minimap_;
     int miniW_{}, miniH_{};
     bool logged_{}, overLogged_{}, toMenu_{};
-    std::string layoutSignature_, cameraSignature_;
+    std::string layoutSignature_, cameraSignature_, missionObjectiveSignature_;
     float cameraMoved_{-1};
     float combatUntil_{};
     Vec2 mouseDown_{}; bool mouseDrag_{}, mouseLeft_{};
@@ -383,12 +410,15 @@ private:
         mode_=Mode::Normal; force_=false; paused_=false; boxMode_=false; prev_.clear(); fx_.clear(); overLogged_=false;
         bloodBursts_.clear(); buildingHits_.clear(); bloodHits_=bloodPools_=0;
         earlyConstruction_.clear();
-        dialogue_.reset(); lanTurn_=0; lanWaiting_=false;
+        dialogue_.reset(); dialogueQueue_.clear(); dialogueUntil_=0; objectivesOpen_=true; lanTurn_=0; lanWaiting_=false;
+        missionObjectiveSignature_.clear();
+        if (audio_) audio_->stopDialogue();
         auto start=w().players()[me()].start;
         cam_.focus={start.x,start.y,m_.terrain.map.floor(start.x,start.y)};
         float inches=float(h_)/std::max(1.f,density_*160.f);
         cam_.half=std::clamp(4.2f*inches,9.f,15.f); cam_.yaw=defaultYaw;
-        if (audio_) audio_->music(w().players()[me()].clan,false);
+        if (audio_) audio_->music(w().players()[me()].clan,m_.campaign && m_.campaign->music()=="combat");
+        missionCues();
         renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
     }
     void toast(const std::string& s) { toast_=s; toastUntil_=clock_+2.8f; }
@@ -397,10 +427,38 @@ private:
         if (m_.args.lan && m_.args.lan->active()) {
             m_.args.lan->queueLocalCommand(c);
         } else {
+            if (m_.campaign && !w().over()) m_.missionJournal.push_back({w().tick(),c});
             w().issue(c);
         }
         ++commands_;
         logInfo("command type=%d units=%zu target=%d value=%d point=%.1f,%.1f",int(c.type),c.units.size(),c.target,c.value,c.point.x,c.point.y);
+    }
+    void missionCues() {
+        if (!m_.campaign) return;
+        std::string signature;
+        for (const auto& objective:m_.campaign->objectives()) signature+=objective.id+":"+std::to_string(int(objective.state))+";";
+        if (signature!=missionObjectiveSignature_) {
+            missionObjectiveSignature_=std::move(signature);
+            for (const auto& objective:m_.campaign->objectives()) logInfo("mission_objective id=%s state=%d",objective.id.c_str(),int(objective.state));
+        }
+        for (auto& cue:m_.campaign->takeCues()) {
+            if (cue.kind==MissionActionKind::Dialogue) {
+                dialogueQueue_.push_back(std::move(cue.dialogue));
+            } else if (cue.kind==MissionActionKind::Focus) {
+                auto p=cue.point;
+                cam_.focus={p.x,p.y,m_.terrain.map.floor(p.x,p.y)};
+                logInfo("mission_focus x=%.2f y=%.2f",p.x,p.y);
+            } else if (cue.kind==MissionActionKind::Music && audio_) {
+                audio_->music(w().players()[me()].clan,cue.music=="combat" || (cue.music=="auto" && clock_<combatUntil_));
+            }
+        }
+        if (dialogue_ && clock_>=dialogueUntil_) { dialogue_.reset(); if (audio_) audio_->stopDialogue(); }
+        if (!dialogue_ && !dialogueQueue_.empty()) {
+            dialogue_=std::move(dialogueQueue_.front()); dialogueQueue_.pop_front();
+            dialogueUntil_=clock_+std::clamp(3.f+float(dialogue_->text.size())*.055f,5.f,14.f);
+            if (audio_ && !dialogue_->archive.empty()) audio_->dialogue([&](const std::string& p){return os_.open(p);},dialogue_->archive,dialogue_->wavHint);
+            logInfo("mission_dialogue speaker=%s",dialogue_->speaker.c_str());
+        }
     }
     void voice(SoundBank::Voice v) {
         if (!audio_ || selection_.empty()) return;
@@ -600,12 +658,12 @@ void Game::layout() {
     if (w().over()) {
         float bh=std::min(U*1.05f,(B-T)*.11f), bw=std::min(5.6f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY+bh*.95f;
         add(Act::Restart,-1,x,y,bw,bh,"Play again").look=Look::Pill;
-        add(Act::Exit,-1,x,y+bh*1.12f,bw,bh,"Back to setup").look=Look::Pill;
+        add(Act::Exit,-1,x,y+bh*1.12f,bw,bh,m_.campaign?"Back to missions":"Back to setup").look=Look::Pill;
         return;
     }
     if (paused_) {
         float bh=std::min(U*.92f,(B-T)*.095f), step=bh*1.1f;
-        float bw=std::min(6.4f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY-step*2.85f;
+        float bw=std::min(6.4f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY-step*(m_.campaign?3.35f:2.85f);
         add(Act::Resume,-1,x,y,bw,bh,"Resume").look=Look::Pill; y+=step;
         add(Act::Restart,-1,x,y,bw,bh,"Restart").look=Look::Pill; y+=step;
         add(Act::HudDown,-1,x,y,bw*.48f,bh,"HUD -").look=Look::Pill;
@@ -613,7 +671,8 @@ void Game::layout() {
         add(Act::LeftHand,-1,x,y,bw*.48f,bh,left_ ? "Left-hand on" : "Left-hand off",left_).look=Look::Pill;
         add(Act::Twist,-1,x+bw*.52f,y,bw*.48f,bh,twist_ ? "Twist on" : "Twist off",twist_).look=Look::Pill; y+=step;
         add(Act::InvertPan,-1,x,y,bw,bh,invertPan_ ? "Invert Pan: on" : "Invert Pan: off",invertPan_).look=Look::Pill; y+=step;
-        add(Act::Exit,-1,x,y,bw,bh,"Quit to setup").look=Look::Pill;
+        if (m_.campaign) { add(Act::SaveMission,-1,x,y,bw,bh,"Save mission").look=Look::Pill; y+=step; }
+        add(Act::Exit,-1,x,y,bw,bh,m_.campaign?"Quit to missions":"Quit to setup").look=Look::Pill;
         return;
     }
     const float G=P*.5f;   // gap between thumb-zone controls
@@ -835,13 +894,16 @@ void Game::layout() {
         }
         if (row<=2 && art_.demolish) { put(Act::Demolish,-1,col,row,art_.demolish,"Demolish"); }
     }
-    if (m_.campaign && m_.campaign->alignmentPromptActive()) {
-        float bw=U*4.8f, bh=U*1.0f, cy=T+U*2.4f;
-        add(Act::ChooseDragon,-1,w_*.5f-bw-P,cy,bw,bh,"Defend Peasants (Dragon)").look=Look::Pill;
-        add(Act::ChooseSerpent,-1,w_*.5f+P,cy,bw,bh,"Join Bandits (Serpent)").look=Look::Pill;
+    float missionBottom=T+U*1.45f;
+    if (m_.campaign) {
+        float ow=std::min((R-L)*.46f,U*8.f);
+        float oh=U*(.52f+(objectivesOpen_ ? .29f*float(m_.campaign->objectives().size()):0));
+        // Keep objective touches away from the left control groups and bottom command clusters.
+        add(Act::Objectives,-1,midX-ow*.5f,missionBottom,ow,oh,"").look=Look::Tile;
+        missionBottom+=oh+P;
     }
     if (dialogue_ && clock_<dialogueUntil_) {
-        float dw=std::min(w_*.6f,U*11.f), dh=U*1.65f, dx=(w_-dw)*.5f, dy=T+U*1.35f;
+        float dw=std::min((R-L)*.58f,U*11.f), dh=U*1.4f, dx=midX-dw*.5f, dy=missionBottom;
         add(Act::DismissDialogue,-1,dx,dy,dw,dh,"").look=Look::Tile;
     }
     // --- Bottom-centre: the selected-unit card between the two thumb clusters
@@ -885,6 +947,12 @@ void Game::drawWorld() {
     auto& world=w();
     const auto& cat=m_.catalog;
     float t=clock_;
+    if (m_.campaign) for (const auto& z:m_.campaign->script().zones) {
+        Vec2 p=m_.campaign->zoneCenter(z.id);
+        if (!world.explored(me(),p)) continue;
+        Vec3 at{p.x,p.y,m_.terrain.map.floor(p.x,p.y)+.10f};
+        renderer_->disc(at,z.radius,{.33f,.85f,1.f,.65f},false);
+    }
     // Trees, rocks and ruins placed by the map, under the fog of war like the terrain.
     for (auto& p : props_) {
         if (!world.explored(me(),{p.pos.x,p.pos.y})) continue;
@@ -1711,10 +1779,23 @@ void Game::drawOverlay() {
     }
     cv.text(cx-tw*.5f+2,ty+2,title,ts,{0,0,0,.85f});
     cv.text(cx-tw*.5f,ty,title,ts,over && !won ? Rgba{1,.45f,.35f,1} : Rgba{1,.88f,.5f,1});
+    if (!over && m_.campaign && clock_<toastUntil_) {
+        float fs=F*.85f;
+        cv.text(cx-cv.measure(toast_,fs)*.5f,std::min(ty+ts*1.25f,y0-fs*1.2f),toast_,fs,{1,.9f,.65f,1});
+    }
     if (over) {
         const auto& pl=world.players()[me()];
         char line[128];
         std::snprintf(line,sizeof line,"%.1f minutes    kills %d    losses %d    Yin-Yang %d",world.seconds()/60,pl.kills,pl.losses,pl.points);
+        if (m_.campaign) {
+            int done[3]{}, total[3]{};
+            for (const auto& objective:m_.campaign->objectives()) {
+                int category=int(objective.category);
+                ++total[category];
+                if (objective.state==ObjectiveState::Complete) ++done[category];
+            }
+            std::snprintf(line,sizeof line,"Primary %d/%d    Secondary %d/%d    Bonus %d/%d",done[0],total[0],done[1],total[1],done[2],total[2]);
+        }
         float fs=F*.95f;
         fs*=std::min(1.f,(pw-2*U*.4f)/std::max(1.f,cv.measure(line,fs)));
         float lw=cv.measure(line,fs);
@@ -1729,6 +1810,14 @@ void Game::drawHud() {
     const float U=u(), P=pad(), F=font();
     auto& world=w();
     const auto& cat=m_.catalog;
+    if (m_.campaign && !world.over() && !paused_) for (const auto& z:m_.campaign->script().zones) {
+        Vec2 p=m_.campaign->zoneCenter(z.id);
+        if (!world.explored(me(),p)) continue;
+        auto s=project({p.x,p.y,m_.terrain.map.floor(p.x,p.y)+.25f});
+        float fs=F*.75f, tw=cv.measure(z.id,fs);
+        if (s.x-tw*.5f>safeL() && s.x+tw*.5f<safeR() && s.y>safeT()+U*1.1f && s.y<safeB()-U*3.f)
+            cv.text(s.x-tw*.5f,s.y-fs*.5f,z.id,fs,{.6f,.92f,1,1});
+    }
     // Health and stamina bars for selected, damaged and running units
     std::set<int> sel(selection_.begin(),selection_.end());
     for (auto& e : world.entities()) {
@@ -1822,14 +1911,6 @@ void Game::drawHud() {
             chrome_.panel(cv,x0-m,y0-m,x1-x0+2*m,y1-y0+2*m,density_,.90f,true);
         }
     }
-    // Campaign objective banner & voiced dialogue subtitle box
-    if (m_.campaign && !paused_ && !world.over()) {
-        std::string obj=m_.campaign->objectiveStatus(world);
-        float osz=F*.72f, ow=cv.measure(obj,osz)+2*P;
-        cv.rect(w_*.5f-ow*.5f,T+U*.72f,ow,osz*1.55f,{.07f,.06f,.05f,.82f});
-        cv.frame(w_*.5f-ow*.5f,T+U*.72f,ow,osz*1.55f,1.2f*density_,{.85f,.68f,.35f,.85f});
-        cv.text(w_*.5f-ow*.5f+P,T+U*.72f+osz*.22f,obj,osz,{.92f,.98f,.82f,1});
-    }
     if (lanWaiting_ && !paused_ && !world.over()) {
         std::string msg="Waiting for LAN players...";
         float mw=cv.measure(msg,F)+2*P;
@@ -1839,6 +1920,24 @@ void Game::drawHud() {
     for (auto& b : buttons_) {
         if (b.act==Act::Minimap) { drawMinimap(b); continue; }
         if (b.act==Act::Selection) { drawCard(b); continue; }
+        if (b.act==Act::Objectives && m_.campaign) {
+            chrome_.panel(cv,b.x,b.y,b.w,b.h,density_,.92f,true);
+            auto& objectives=m_.campaign->objectives();
+            int done=int(std::count_if(objectives.begin(),objectives.end(),[](const auto& o){return o.state==ObjectiveState::Complete;}));
+            std::string title="Objectives "+std::to_string(done)+"/"+std::to_string(objectives.size())+(objectivesOpen_?"   [-]":"   [+]");
+            cv.text(b.x+P,b.y+U*.10f,title,F*.85f,{1,.88f,.55f,1});
+            if (objectivesOpen_) {
+                float y=b.y+U*.49f;
+                for (const auto& o:objectives) {
+                    std::string line=(o.category==ObjectiveClass::Primary?"Primary":o.category==ObjectiveClass::Secondary?"Secondary":"Bonus");
+                    line+=(o.state==ObjectiveState::Complete?" [Done] ":o.state==ObjectiveState::Failed?" [Failed] ":" [Active] "); line+=o.text;
+                    float fs=F*.70f; fs*=std::min(1.f,(b.w-2*P)/std::max(1.f,cv.measure(line,fs)));
+                    cv.text(b.x+P,y,line,fs,o.state==ObjectiveState::Complete?Rgba{.58f,.95f,.58f,1}:o.state==ObjectiveState::Failed?Rgba{1,.48f,.38f,1}:Rgba{.94f,.92f,.83f,1});
+                    y+=U*.29f;
+                }
+            }
+            continue;
+        }
         if (b.act==Act::DismissDialogue && dialogue_) {
             chrome_.panel(cv,b.x,b.y,b.w,b.h,density_,.94f,true);
             Sprite dp=sprite(dialogue_->portrait);
@@ -1846,8 +1945,16 @@ void Game::drawHud() {
             if (dp) cv.image(dp.tex,px0,py0,ps,ps,dp.uv);
             float tx=px0+(dp ? ps+P : 0), tw=b.x+b.w-P-tx;
             cv.text(tx,b.y+P*.7f,dialogue_->speaker,F*.88f,{1,.88f,.48f,1});
-            cv.text(tx,b.y+P*.7f+F*1.05f,dialogue_->text.substr(0,std::min<size_t>(dialogue_->text.size(),78)),F*.72f,{.96f,.94f,.86f,1});
-            if (dialogue_->text.size()>78) cv.text(tx,b.y+P*.7f+F*1.9f,dialogue_->text.substr(78),F*.72f,{.96f,.94f,.86f,1});
+            cv.text(b.x+b.w-P-cv.measure("Tap to skip",F*.72f),b.y+P*.7f,"Tap to skip",F*.72f,{.82f,.81f,.72f,1});
+            float fs=F*.75f, yy=b.y+U*.48f; std::string line;
+            std::istringstream words(dialogue_->text); std::string word;
+            while (words>>word) {
+                std::string next=line.empty()?word:line+" "+word;
+                if (!line.empty() && cv.measure(next,fs)>tw) { cv.text(tx,yy,line,fs,{.96f,.94f,.86f,1}); yy+=fs*1.2f; line=word; }
+                else line=std::move(next);
+                if (yy+fs>b.y+b.h-P) break;
+            }
+            if (!line.empty() && yy+fs<=b.y+b.h-P) cv.text(tx,yy,line,fs,{.96f,.94f,.86f,1});
             continue;
         }
         if (world.over() || paused_) continue;
@@ -2213,9 +2320,12 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     case Act::Upgrade: if (auto* bd=selectedBuilding()) { issue({Command::UpgradeBuilding,0,{},bd->pos,bd->id,b.value}); toast("Upgraded building!"); } break;
     case Act::Demolish: if (auto* bd=selectedBuilding()) { issue({Command::Demolish,0,{},bd->pos,bd->id}); selection_.clear(); } break;
     case Act::Technique: if (auto* bd=selectedBuilding()) { issue({Command::BuyTechnique,0,{},bd->pos,bd->id,b.value}); toast("Researching technique"); } break;
-    case Act::ChooseDragon: if (m_.campaign) { m_.campaign->chooseAlignment(true); toast("You stand with the Dragon Clan!"); } break;
-    case Act::ChooseSerpent: if (m_.campaign) { m_.campaign->chooseAlignment(false); toast("You embrace the Serpent Clan!"); } break;
-    case Act::DismissDialogue: dialogue_.reset(); break;
+    case Act::Objectives: objectivesOpen_=!objectivesOpen_; logInfo("mission_objectives_open value=%d",int(objectivesOpen_)); break;
+    case Act::DismissDialogue: dialogue_.reset(); if (audio_) audio_->stopDialogue(); logInfo("%s","mission_dialogue_skipped"); missionCues(); break;
+    case Act::SaveMission:
+        try { m_.saveMission(); toast("Mission saved"); }
+        catch (const std::exception& e) { toast("Save failed"); logWarn("mission_save_failed %s",e.what()); }
+        break;
     case Act::CallPeasant: if (auto* bd=selectedBuilding()) issue({Command::CallPeasant,0,{},bd->pos,bd->id,b.value}); break;
     case Act::Summon: if (auto* bd=selectedBuilding()) issue({Command::Summon,0,{},bd->pos,bd->id,b.value}); break;
     case Act::Gear: if (auto* bd=selectedBuilding()) issue({Command::BuyGear,0,{},bd->pos,bd->id,b.value}); break;
@@ -2677,13 +2787,7 @@ void Game::simulate(float dt) {
         for (auto& e : ents) prev_[e.id]=e.pos;
         stage("ai",[&]{ for (auto& b : m_.brains) b.update(w()); });
         stage("sim_step",[&]{ w().step(); });
-        if (m_.campaign) {
-            if (const auto* cue=m_.campaign->update(w())) {
-                dialogue_=*cue;
-                dialogueUntil_=clock_+9.f;
-                if (audio_) audio_->dialogue([&](const std::string& p){ return os_.open(p); },cue->archive,cue->wavHint);
-            }
-        }
+        if (m_.campaign) { m_.campaign->update(w()); missionCues(); }
         stage("events",[&]{ events(); });
         accumulator_-=Dt; ++steps;
         if (w().tick()%4==0) renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
@@ -2695,7 +2799,13 @@ void Game::simulate(float dt) {
         if (w().over()) break;
     }
     if (accumulator_>Dt*4) accumulator_=0;
-    if (audio_) audio_->music(w().players()[me()].clan,clock_<combatUntil_);
+    if (m_.campaign) missionCues();
+    if (audio_) {
+        bool combat=clock_<combatUntil_;
+        if (m_.campaign && m_.campaign->music()=="combat") combat=true;
+        else if (m_.campaign && m_.campaign->music()=="normal") combat=false;
+        audio_->music(w().players()[me()].clan,combat);
+    }
     std::erase_if(selection_,[&](int id){ auto* e=w().get(id); return !e || e->hidden; });
 }
 
@@ -2759,6 +2869,10 @@ Game::Outcome Game::run() {
             logInfo("match_over winner=%d team=%d clan=%d seconds=%.0f kills=%d,%d sounds_played=%d sounds_decoded=%d audio_device=%d",win,
                     w().winningTeam(),win>=0 && size_t(win)<w().players().size() ? w().players()[win].clan : -1,w().seconds(),k0,k1,
                     audio_ ? audio_->played() : 0,audio_ ? audio_->decoded() : 0,audio_ && audio_->ready() ? 1 : 0);
+            if (m_.campaign && w().isWinner(me())) {
+                try { completeMission(missionStorage(),m_.campaign->script().id); logInfo("mission_unlocked id=%s",m_.campaign->script().id.c_str()); }
+                catch (const std::exception& e) { logWarn("mission_progress_failed %s",e.what()); }
+            }
             if (audio_) audio_->clanSpeech(w().players()[me()].clan,w().isWinner(me()) ? "SpeechFXVictory" : "SpeechFXLoss");
         }
         auto present=Clock::now();
@@ -2840,12 +2954,21 @@ extern "C" int SDL_main(int argc,char** argv) {
                 args.town=choice.town; args.army=choice.army; args.speed=choice.speed;
                 args.fogOfWar=choice.fogOfWar; args.slots=choice.slots;
                 args.localPlayer=choice.localPlayer; args.missionId=choice.missionId;
+                args.missionScript=choice.missionScript; args.resumeMission=choice.resumeMission;
                 args.lan=choice.lan; args.difficulty=choice.difficulty;
                 platform.saveSettings(args.hud,args.left,args.twist,args.invertPan);
             }
             menu->loading(args.map,"Reading terrain, models, audio and the workbook",0.45f);
             auto t0=Clock::now();
-            auto match=std::make_unique<Match>([&](const std::string& p){ return platform.open(p); },args);
+            std::unique_ptr<Match> match;
+            try { match=std::make_unique<Match>([&](const std::string& p){ return platform.open(p); },args); }
+            catch (const std::exception& e) {
+                if (args.mode!=MenuChoice::Mode::Campaign || !args.resumeMission) throw;
+                logWarn("mission_resume_failed reason=%s",e.what());
+                menu->reportMissionError("Saved mission could not be restored.");
+                args.resumeMission=choice.resumeMission=false;
+                showMenu=true; atSetup=true; continue;
+            }
             menu->loading(args.map,"Preparing battlefield",0.92f);
             for (auto& w : match->terrain.warnings) logWarn("asset_warning %s",w.c_str());
             for (auto& w : match->catalog.warnings) logWarn("asset_warning %s",w.c_str());

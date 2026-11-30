@@ -52,8 +52,8 @@ Menu::Menu(SDL_Window* window,Platform& os) : window_(window), os_(os) {
         }
         std::sort(maps_.begin(),maps_.end(),[](auto& a,auto& b){ return lower(mapTitle(a))<lower(mapTitle(b)); });
     } catch (const std::exception& e) { logWarn("menu_maps reason=%s",e.what()); }
-    try { singleLevels_=std::make_unique<Archive>(os.open("Levels/Levels_Single.H2O")); }
-    catch (const std::exception&) {}
+    try { missions_=parseMissionScripts(missionAsset()); }
+    catch (const std::exception& e) { missionStatus_=e.what(); logWarn("mission_definitions %s",e.what()); }
     try {
         for (auto& n : os.list("AIProfiles")) if (n.ends_with(".ini")) profiles_.push_back(n.substr(0,n.size()-4));
         std::sort(profiles_.begin(),profiles_.end());
@@ -281,6 +281,11 @@ void Menu::drawSetup(const MenuChoice& c) {
     fitText(cv,midL,B-barH,midW,barH,vs,U*.34f,parchment,true);
 }
 
+const MissionScript* Menu::chosenMission(const std::string& id) const {
+    for (auto& m:missions_) if (m.id==id) return &m;
+    return missions_.empty() ? nullptr : &missions_.front();
+}
+
 void Menu::drawCampaign(const MenuChoice& c) {
     auto& cv=*canvas_;
     float W=float(w_), H=float(h_), U=u();
@@ -288,22 +293,16 @@ void Menu::drawCampaign(const MenuChoice& c) {
     float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
-    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Story Campaigns",U*.48f,gold);
-    // Campaign tabs across top
-    float tabY=T+headH+U*.12f, tabH=U*.76f, tabGap=U*.14f;
-    const char* tabs[]={"Kenji (Dragon)","Kenji (Serpent)","Winter of the Wolf","Tutorials"};
-    const char* tids[]={"camp.tab.0","camp.tab.1","camp.tab.2","camp.tab.3"};
-    float tabW=(R-L-3*tabGap)/4;
-    for (int i=0;i<4;++i) {
-        float tx=L+float(i)*(tabW+tabGap);
-        hits_.push_back({tids[i],tx,tabY,tabW,tabH});
-        chrome_.plate(cv,tx,tabY,tabW,tabH,tabs[i],U*.30f,pressed_==tids[i],true,int(c.campaign)==i);
-    }
-    float top=tabY+tabH+U*.16f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.16f, ph=bottom-top;
+    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Scripted Operations",U*.48f,gold);
+    float top=T+headH+U*.20f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.16f, ph=bottom-top;
     float listW=(R-L)*.40f, gap=U*.22f, detX=L+listW+gap, detW=R-detX;
-    const auto& missions=campaignMissions(c.campaign);
-    const MissionDef* chosen=findMission(c.missionId);
-    if (!chosen || chosen->campaign!=c.campaign) chosen=&missions.front();
+    const auto& missions=missions_;
+    const MissionScript* chosen=chosenMission(c.missionId);
+    if (!chosen) {
+        fitText(cv,L+U*.3f,top,R-L-U*.6f,U*1.0f,missionStatus_.empty()?"No mission definitions":missionStatus_,U*.32f,parchment);
+        hits_.push_back({"setup.back",L,B-barH,U*4.8f,barH});
+        chrome_.plate(cv,L,B-barH,U*4.8f,barH,"Back",U*.42f,pressed_=="setup.back"); return;
+    }
     // Chapter list
     chrome_.panel(cv,L,top,listW,ph,density_);
     float pad=U*.24f, rowH=U*.72f, lx=L+pad, ly=top+pad, lw=listW-2*pad, lh=ph-2*pad;
@@ -318,14 +317,15 @@ void Menu::drawCampaign(const MenuChoice& c) {
         if (sel) cv.rect(lx,vis0,lw,vis1-vis0,{.62f,.42f,.12f,.55f});
         else if (i%2) cv.rect(lx,vis0,lw,vis1-vis0,{0,0,0,.16f});
         if (ry+rowH*.5f>=ly && ry+rowH*.5f<=ly+lh) {
-            fitText(cv,lx+U*.1f,ry,lw-U*.2f,rowH,missions[i].title,U*.30f,sel ? gold : parchment);
+            std::string label=missions[i].title+(completedMissions_.contains(missions[i].id)?"  [Complete]":!unlocked(missions[i])?"  [Locked]":savedMissions_.contains(missions[i].id)?"  [Saved]":"");
+            fitText(cv,lx+U*.1f,ry,lw-U*.2f,rowH,label,U*.30f,!unlocked(missions[i]) ? dim : sel ? gold : parchment);
         }
     }
     // Mission preview + story briefing
     chrome_.panel(cv,detX,top,detW,ph,density_);
     float px=detX+pad, py=top+pad, pw=detW-2*pad;
     float ps=std::min(pw*.38f,ph*.46f);
-    if (auto s=preview(chosen->mapFile,true)) cv.image(s.tex,px,py,ps,ps,s.uv);
+    if (auto s=preview(chosen->mapFile)) cv.image(s.tex,px,py,ps,ps,s.uv);
     else cv.rect(px,py,ps,ps,{0,0,0,.6f});
     cv.frame(px-2,py-2,ps+4,ps+4,2*density_,{.85f,.68f,.34f,1});
     float tx=px+ps+U*.24f, tw=detX+detW-pad-tx;
@@ -353,13 +353,25 @@ void Menu::drawCampaign(const MenuChoice& c) {
     drawWrapped(chosen->briefing,tx,py+U*.90f,tw,objTop-U*.08f,U*.26f,parchment);
     float oy=std::max(py+ps+U*.15f,objTop);
     fitText(cv,px,oy,pw,U*.34f,"Objective:",U*.30f,gold);
-    drawWrapped(chosen->objective,px,oy+U*.36f,pw,top+ph-pad*.6f,U*.26f,{.88f,1,.78f,1});
+    std::string objective;
+    for (auto& o:chosen->objectives) if (o.category==ObjectiveClass::Primary) { if (!objective.empty()) objective+="; "; objective+=o.text; }
+    drawWrapped(objective,px,oy+U*.36f,pw,top+ph-pad*.6f,U*.26f,{.88f,1,.78f,1});
     // Bottom bar
     float bw=std::min(U*4.8f,W*.22f);
     hits_.push_back({"setup.back",L,B-barH,bw,barH});
     chrome_.plate(cv,L,B-barH,bw,barH,"Back",U*.42f,pressed_=="setup.back");
-    hits_.push_back({"camp.start",R-bw*1.25f,B-barH,bw*1.25f,barH});
-    chrome_.plate(cv,R-bw*1.25f,B-barH,bw*1.25f,barH,"Begin Chapter",U*.42f,pressed_=="camp.start",true,true);
+    if (unlocked(*chosen)) {
+        hits_.push_back({"camp.start",R-bw*1.25f,B-barH,bw*1.25f,barH});
+        if (savedMissions_.contains(chosen->id)) {
+            hits_.push_back({"camp.resume",R-bw*2.4f-U*.14f,B-barH,bw*1.15f,barH});
+            chrome_.plate(cv,R-bw*2.4f-U*.14f,B-barH,bw*1.15f,barH,"Resume saved",U*.36f,pressed_=="camp.resume");
+        }
+    }
+    chrome_.plate(cv,R-bw*1.25f,B-barH,bw*1.25f,barH,unlocked(*chosen)?"Begin Mission":"Locked",U*.42f,pressed_=="camp.start",unlocked(*chosen),true);
+    if (!missionStatus_.empty()) {
+        float left=L+bw+U*.15f, right=R-bw*(savedMissions_.contains(chosen->id)?2.4f:1.25f)-U*.23f;
+        if (right>left) fitText(cv,left,B-barH,right-left,barH,missionStatus_,U*.25f,{1,.55f,.38f,1});
+    }
 }
 
 void Menu::drawLan(const MenuChoice& c) {
@@ -533,27 +545,20 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
         start=true;
         return true;
     }
-    if (id=="camp.start") {
-        const auto& list=campaignMissions(c.campaign);
-        const MissionDef* m=findMission(c.missionId);
-        if (!m || m->campaign!=c.campaign) m=&list.front();
+    if (id=="camp.start" || id=="camp.resume") {
+        const auto* m=chosenMission(c.missionId);
+        if (!m || !unlocked(*m) || (id=="camp.resume" && !savedMissions_.contains(m->id))) return false;
         c.mode=MenuChoice::Mode::Campaign;
         c.missionId=m->id;
+        c.missionScript=*m; c.resumeMission=id=="camp.resume";
         c.map=m->mapFile;
-        c.clan=m->playerClan; c.enemy=m->enemyClan; c.profile=m->enemyAiProfile;
-        c.town=m->startingTown; c.army=m->startingArmy;
+        c.clan=m->playerClan; c.enemy=m->enemyClan; c.profile="shinja";
         c.slots.clear();
-        c.slots.push_back({m->playerClan,false,0,0,"Hero"});
-        for (int e=0;e<m->enemyCount;++e) c.slots.push_back({m->enemyClan,true,1,4+e,"Enemy "+std::to_string(e+1)});
+        c.slots.push_back({m->playerClan,false,0,0,"Player"});
+        c.slots.push_back({m->enemyClan,false,1,4,"Hostile patrol"});
         c.localPlayer=0;
         c.lan.reset();
         start=true;
-        return true;
-    }
-    if (id.starts_with("camp.tab.")) {
-        c.campaign=CampaignId(std::stoi(id.substr(9)));
-        c.missionId=campaignMissions(c.campaign).front().id;
-        scroll_=0;
         return true;
     }
     if (id=="lan.host") {
@@ -681,7 +686,18 @@ void Menu::logLayout(int hud) {
 }
 
 bool Menu::run(MenuChoice& c,bool atSetup) {
-    screen_=atSetup ? Screen::Setup : Screen::Title;
+    signature_.clear(); // A new menu visit must emit fresh hit-test geometry, even if unchanged.
+    screen_=atSetup ? (c.mode==MenuChoice::Mode::Campaign ? Screen::Campaign : Screen::Setup) : Screen::Title;
+    try {
+        completedMissions_=readMissionProgress(missionStorage()); savedMissions_.clear();
+        for (const auto& m:missions_) {
+            try {
+                auto data=readMissionFile(missionStorage(m.id)); if (data.empty()) continue;
+                auto s=decodeMissionSave(data);
+                if (s.missionId==m.id && s.fingerprint==m.fingerprint) savedMissions_.insert(m.id);
+            } catch (const std::exception& e) { logWarn("mission_save_ignored id=%s reason=%s",m.id.c_str(),e.what()); }
+        }
+    } catch (const std::exception& e) { missionStatus_=e.what(); logWarn("mission_progress reason=%s",e.what()); }
     if (std::find(maps_.begin(),maps_.end(),c.map)==maps_.end() && !maps_.empty()) c.map=maps_.front();
     if (auto it=std::find(maps_.begin(),maps_.end(),c.map); it!=maps_.end()) scroll_=std::max(0.f,float(it-maps_.begin()-2)*u()*.72f);
     os_.text("showStatus","");
@@ -738,8 +754,8 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                     }
                 } else if (t.hit=="camp.list") {
                     for (auto& h : hits_) if (h.id=="camp.list" && h.contains(px,py)) {
-                        int row=int((py-h.y+scroll_)/(u()*.76f));
-                        const auto& list=campaignMissions(c.campaign);
+                        int row=int((py-h.y+scroll_)/(u()*.72f));
+                        const auto& list=missions_;
                         if (row>=0 && row<int(list.size())) { c.missionId=list[size_t(row)].id; }
                     }
                 } else if (!t.hit.empty()) {

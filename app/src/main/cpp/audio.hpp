@@ -25,6 +25,7 @@ public:
     void clanSpeech(int clan,const std::string& column);
     void abilityCue(AbilityCue cue);
     void dialogue(const OpenAsset& open,const std::string& archivePath,const std::string& wavHint);
+    void stopDialogue();
     void pause(bool paused);
     void pump();
     int played() const { return played_; }

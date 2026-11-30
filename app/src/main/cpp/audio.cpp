@@ -258,9 +258,10 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
             auto c=canonical(m.path);
             if (!c.ends_with(".wav")) continue;
             lib.names.emplace(c,m.path);
-            if (pick.empty()) pick=c;
+            if (hint.empty() && pick.empty()) pick=c;
             if (!hint.empty() && c.find(hint)!=c.npos) { pick=c; break; }
         }
+        if (pick.empty()) { warn("dialogue_member_missing "+wavHint); return; }
         if (!pick.empty() && !stream(lib,pick,1.f,false,false)) {
             SDL_LockAudioDevice(device_);
             dialogueStream_.reset();
@@ -270,6 +271,12 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
     } catch (const std::exception& e) {
         warn("dialogue_audio "+archivePath+" "+e.what());
     }
+}
+void Audio::stopDialogue() {
+    if (!device_) return;
+    SDL_LockAudioDevice(device_);
+    dialogueStream_.reset(); std::erase_if(voices_,[](auto& v){return v.speech;});
+    SDL_UnlockAudioDevice(device_);
 }
 void Audio::pause(bool paused) { if (device_) SDL_PauseAudioDevice(device_,paused ? 1 : 0); }
 }

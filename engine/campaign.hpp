@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <map>
+#include <set>
 
 namespace br {
 
@@ -76,5 +78,104 @@ private:
     bool choseDragon_{true};
     bool waveSent_{false};
 };
+
+// Original declarative scenario format. All values are validated before use.
+enum class MissionKind { Unit, Building, Any };
+enum class ObjectiveState { Active, Complete, Failed };
+enum class ObjectiveClass { Primary, Secondary, Bonus };
+struct MissionObjective {
+    std::string id, text;
+    ObjectiveClass category{};
+    ObjectiveState state{};
+};
+struct MissionZone { std::string id; int anchor{-1}; Vec2 point{}; float radius{}; };
+struct MissionSelector { int owner{-2}; MissionKind kind{MissionKind::Any}; std::string type{"any"}, group{"*"}; };
+enum class ConditionKind { Timer, Interval, Enter, Exit, Count, Death, Resource, Flag, Counter };
+struct MissionCondition {
+    ConditionKind kind{};
+    MissionSelector select;
+    std::string key, comparison{">="};
+    int player{}, value{};
+    uint64_t ticks{};
+};
+enum class MissionActionKind { Spawn, Order, Objective, Reveal, Conceal, Flag, Counter, Dialogue, Music, Focus, Victory, Defeat, Transfer };
+struct MissionAction {
+    MissionActionKind kind{};
+    MissionSelector select;
+    std::string key, value, text, archive, member;
+    int player{}, amount{};
+};
+struct MissionTrigger {
+    std::string id;
+    bool repeat{};
+    std::vector<MissionCondition> conditions;
+    std::vector<MissionAction> actions;
+};
+struct MissionScript {
+    std::string id, title, mapFile, briefing, unlockAfter;
+    int playerClan{}, enemyClan{3};
+    uint32_t seed{1};
+    uint64_t fingerprint{};
+    std::vector<MissionZone> zones;
+    std::vector<MissionObjective> objectives;
+    std::vector<MissionTrigger> triggers;
+};
+std::vector<MissionScript> parseMissionScripts(std::string_view text);
+struct MissionCue {
+    MissionActionKind kind{};
+    DialogueCue dialogue;
+    std::string music;
+    Vec2 point{};
+};
+class MissionRuntime {
+public:
+    MissionRuntime(const MissionScript& script,sim::World& world);
+    void update(sim::World& world);
+    const MissionScript& script() const { return script_; }
+    const std::vector<MissionObjective>& objectives() const { return objectives_; }
+    int counter(const std::string& key) const;
+    const std::vector<int>& group(const std::string& key) const;
+    std::vector<MissionCue> takeCues();
+    std::string save() const;
+    void restore(std::string_view data,const sim::World& world);
+    uint64_t lastTick() const { return lastTick_; }
+    const std::string& music() const { return music_; }
+    Vec2 zoneCenter(const std::string& id) const { return centers_.at(id); }
+private:
+    struct TriggerState {
+        bool fired{}, armed{true};
+        uint64_t lastFire{};
+        std::vector<std::set<int>> occupants;
+    };
+    MissionScript script_;
+    std::vector<MissionObjective> objectives_;
+    std::map<std::string,Vec2> centers_;
+    std::map<std::string,int> counters_;
+    std::map<std::string,std::vector<int>> groups_;
+    std::vector<TriggerState> states_;
+    std::vector<MissionCue> cues_;
+    std::string music_;
+    uint64_t lastTick_{};
+    bool initialized_{};
+    std::vector<int> select(const MissionSelector&,const sim::World&,bool dead=false) const;
+    bool condition(const MissionCondition&,TriggerState&,size_t,const sim::World&);
+    void action(const MissionAction&,sim::World&);
+    const MissionZone& zone(const std::string& key) const;
+};
+
+struct MissionJournalEntry { uint64_t tick{}; sim::Command command; };
+struct MissionSave {
+    std::string missionId, runtime;
+    uint64_t fingerprint{}, tick{}, worldHash{};
+    std::vector<MissionJournalEntry> commands;
+};
+std::string encodeMissionSave(const MissionSave& save);
+MissionSave decodeMissionSave(std::string_view data);
+void replayMission(const MissionSave& save,sim::World& world,MissionRuntime& runtime);
+// Atomic filesystem persistence; paths are supplied by the application's private storage.
+void writeMissionFile(const std::string& path,std::string_view text);
+std::string readMissionFile(const std::string& path);
+std::set<std::string> readMissionProgress(const std::string& path);
+void completeMission(const std::string& path,const std::string& id);
 
 }

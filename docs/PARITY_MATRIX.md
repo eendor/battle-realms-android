@@ -16,3 +16,18 @@ Baseline: `97a2d971618fbd514376c3a41634370cfceceac4`. This is an independent eng
 The static IDA loader metadata inventory completed for all 68 binaries (the executable and 67 DLLs), without running them or exporting proprietary code. Temporary analysis copies and logs remained in ignored `generated/pack4-static/`. The audio header inventory found 12 archives with 12,767 WAV members: 9,682 direct mono and 42 direct stereo 44.1 kHz Microsoft ADPCM members, and 3,043 compressed archive members. Compressed members need expansion of their encoded WAV bytes; their PCM can still be decoded incrementally. The inventory does not prove every file can be played.
 
 Pack 4 implementation adds renewable crop stock with stable node IDs, escorted and health-preserving mounts, distance-based charge and trample, difficulty/profile-based AI tactics and independently authored map waypoints, bounded PCM streaming, and a generic rate/lifetime/motion/opacity/size emitter model. The installed LFX numerical schema, original LTE goals and script VM opcodes, and full workbook-column semantics remain unverified/unimplemented. No reduction in the 137 unsupported/missing effect diagnostics is claimed. The acceptance tests are the engine behavioral assertions, asset decoder regressions and Android device gate. This matrix deliberately distinguishes facts from independent design defaults and unresolved compatibility gaps.
+
+## Pack 5 — independent mission runtime
+
+Baseline `5625ccff092ec50e4ba9fdec373e622a12ccd79b`. This increment does not infer any proprietary DLL trigger tables, opcodes or story scripts. Legacy metadata readers remain read-only; the active menu uses the independent definitions in `app/src/main/assets/missions/operations.mission`.
+
+| Independent requirement | Implementation and evidence | Remaining scope |
+| --- | --- | --- |
+| Conditions and scheduling | `MissionRuntime::condition/update`: fixed-tick ordered AND conditions, timer/interval, region edges, alive/dead unit/building counts, resources, flags and counters. Native synthetic fixture checks declaration-order dependencies and restored timer/occupancy state. | No recovered original VM or opcode compatibility. |
+| Simulation actions | `MissionRuntime::action`, `World::missionFog/finishCampaign/transferMissionEntity`: real spawns, group orders, faction transfer, region visibility, objective state and victory/defeat. Native assertions check actual world state and both original operations. | No original authored story levels or game-specific quest reproduction. |
+| Presentation | `Game::missionCues/drawHud/drawOverlay` and `Menu::drawCampaign`: objective status and collapse, subtitle queue/skip, terrain focus/markers, scripted music and optional streamed local dialogue. | Packaged dialogue is text-only; archive-linked spoken cues are supported but not proof of complete original dialogue coverage. |
+| Persistence | `MissionRuntime::save/restore`, `encodeMissionSave/decodeMissionSave/replayMission`, private atomic file APIs and menu unlocks. Tests verify identical saved state/hash, continuation, malformed input and damaged replay rejection. | Version 1 bounded replay saves use the same mission, data and engine version; no original save compatibility. |
+
+The Pack 4 independent LFX/AI/workbook limitations above remain unchanged. The 137 unsupported/missing effect diagnostics are still present; Pack 5 does not claim strict workbook/campaign parity.
+
+Verification: all native and Python host gates, the signed ARM64 build, the focused mission device gate (exact saved hash and scripted victory/unlock), and the full phone skirmish gate passed on `192.168.1.114:41017`. See `docs/PROGRESS.md` for the measured results and local evidence paths.
