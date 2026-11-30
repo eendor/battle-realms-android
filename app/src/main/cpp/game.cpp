@@ -1357,6 +1357,18 @@ void Game::drawWorld() {
                 }
                 if (!drawn) renderer_->streak(p,direction,fiery ? .8f : .6f,fiery ? .18f : .10f,head);
             }
+            bool beam=art!=m_.catalog.projectileArt.end() && art->second.motionTrailBeam;
+            if (beam) {
+                const auto points=s.trailPoints(f);
+                for (size_t i=1;i<points.size();++i) {
+                    const auto a=points[i-1],b=points[i];
+                    if (!world.visible(me(),{a.x,a.y}) || !world.visible(me(),{b.x,b.y})) continue;
+                    auto d=a-b;
+                    float length=std::sqrt(dot(d,d)), fade=1.f-float(i-1)/float(points.size());
+                    if (length>1e-4f)
+                        renderer_->streak(a,d*(1.f/length),length,.105f*fade,{head.r,head.g,head.b,.8f*fade});
+                }
+            }
             if (art!=m_.catalog.projectileArt.end() && f>.02f) {
                 // Sample behind the head on the same arc. These additive
                 // frames cannot replace the projectile or drift above it.
@@ -1374,9 +1386,9 @@ void Game::drawWorld() {
             auto screen=project(p);
             if (screen.x>=0 && screen.x<w_ && screen.y>=0 && screen.y<h_ &&
                 projectileVisualLogged_.emplace(s.weapon.projectile,direction.z>=0).second)
-                logInfo("projectile_visual type=%d mesh=%d yaw=%.3f pitch=%.3f launch=%.2f aim=%.2f screen=%.0f,%.0f world=%.2f,%.2f visual=%s",s.weapon.projectile,
+                logInfo("projectile_visual type=%d mesh=%d yaw=%.3f pitch=%.3f launch=%.2f aim=%.2f screen=%.0f,%.0f world=%.2f,%.2f visual=%s trail=%s flight=%.3f",s.weapon.projectile,
                         int(mesh!=projectileModels_.end()),std::atan2(direction.y,direction.x),
-                        std::atan2(direction.z,std::hypot(direction.x,direction.y)),s.from.z,s.to.z,screen.x,screen.y,p.x,p.y,visual);
+                        std::atan2(direction.z,std::hypot(direction.x,direction.y)),s.from.z,s.to.z,screen.x,screen.y,p.x,p.y,visual,beam?"beam":"asset",s.flight);
         }
     }
     if (mode_==Mode::Place) {

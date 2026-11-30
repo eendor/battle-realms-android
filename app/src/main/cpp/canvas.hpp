@@ -26,6 +26,7 @@ public:
     void image(GLuint tex,float x,float y,float w,float h,Uv uv,Rgba tint={1,1,1,1});
     // Pixel-space quad with arbitrary corners (for rotated arrows and ripples).
     void imageQuad(GLuint tex,const std::array<float,8>& xy,Uv uv,Rgba tint);
+    void imageTriangle(GLuint tex,const std::array<float,6>& xy,const std::array<float,6>& uv,Rgba tint);
     GLuint upload(int w,int h,const uint8_t* rgba);
     float measure(const std::string& s,float px) const;
     void end();

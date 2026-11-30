@@ -1,4 +1,5 @@
 #include "skin.hpp"
+#include "menu_motion.hpp"
 #include <algorithm>
 
 namespace br {
@@ -8,6 +9,12 @@ std::string stemOf(const std::string& path) {
     if (auto d=p.rfind('.'); d!=p.npos) p.resize(d);
     return p;
 }
+namespace {
+// Preserve the cursor namespace instead of shadowing ordinary menu/HUD stems.
+std::string uvaKey(const std::string& name) {
+    return canonical(name).starts_with("cursors/") ? "cursors/"+stemOf(name) : stemOf(name);
+}
+}
 
 Skin::Skin(File file,Canvas& canvas,int clan) : archive_(std::make_unique<Archive>(std::move(file))), canvas_(canvas) {
     // Enum_ClanType: 0 Dragon, 2 Lotus, 3 Serpent, 5 Wolf.
@@ -15,7 +22,7 @@ Skin::Skin(File file,Canvas& canvas,int clan) : archive_(std::make_unique<Archiv
     letter_=clanName_[0];
     for (auto& m : archive_->list()) {
         auto p=canonical(m.path);
-        if (p.ends_with(".uva") && !p.starts_with("cursors/")) uvaPath_.emplace(stemOf(p),m.path);
+        if (p.ends_with(".uva")) uvaPath_.emplace(uvaKey(p),m.path);
         else if (p.ends_with(".tga")) tgaPath_.emplace(stemOf(p),m.path);
     }
 }
@@ -38,7 +45,7 @@ Skin::Tex* Skin::texture(const std::string& name) {
 }
 
 Sprite Skin::get(const std::string& name,uint32_t frame) {
-    auto key=stemOf(name);
+    auto key=uvaKey(name);
     auto u=uvas_.find(key);
     if (u==uvas_.end()) {
         auto p=uvaPath_.find(key);
@@ -64,7 +71,7 @@ Sprite Skin::crop(const std::string& name,float x,float y,float w,float h) {
 SpriteSequence Skin::sequence(const std::string& name) {
     SpriteSequence out;
     if (!get(name)) return out;
-    const auto& u=uvas_.at(stemOf(name));
+    const auto& u=uvas_.at(uvaKey(name));
     out.interval=u.interval;
     for (uint32_t i=0;i<u.frames;++i) {
         auto f=u.frame(i);
@@ -75,6 +82,44 @@ SpriteSequence Skin::sequence(const std::string& name) {
         }
     }
     return out;
+}
+PlaneMesh Skin::plane(const std::string& descriptor) {
+    try {
+        ModelLibrary models(*archive_);
+        auto mesh=models.load(descriptor,descriptor,warnings,true);
+        const auto& img=mesh.texture;
+        require(img.w>0 && img.h>0 && img.rgba.size()==size_t(img.w)*img.h*4 &&
+                mesh.indices.size()%3==0 && !mesh.indices.empty(),"Missing planar model texture or triangles");
+        PlaneMesh out;
+        out.vertices=std::move(mesh.vertices);
+        std::vector<std::array<float,2>> planar;
+        for (const auto& v:out.vertices) {
+            require(std::isfinite(v.p.x) && std::isfinite(v.p.y) && std::isfinite(v.p.z) &&
+                    std::isfinite(v.uv.x) && std::isfinite(v.uv.y),"Nonfinite planar vertex");
+            planar.push_back({v.p.x,-v.p.z});
+        }
+        auto center=circularMenuCenter(planar);
+        for (auto& v:out.vertices) {
+            v.p.x-=center[0]; v.p.z+=center[1];
+            out.radius=std::max(out.radius,std::hypot(v.p.x,v.p.z));
+        }
+        require(out.radius>1e-5f,"Empty planar model bounds");
+        // Painter order for a front-facing orthographic view along +Y.
+        std::vector<std::array<uint16_t,3>> triangles;
+        for (size_t i=0;i<mesh.indices.size();i+=3) {
+            std::array<uint16_t,3> t{mesh.indices[i],mesh.indices[i+1],mesh.indices[i+2]};
+            require(std::all_of(t.begin(),t.end(),[&](auto n){return n<out.vertices.size();}),"Invalid planar index");
+            triangles.push_back(t);
+        }
+        auto depth=[&](const auto& t){return out.vertices[t[0]].p.y+out.vertices[t[1]].p.y+out.vertices[t[2]].p.y;};
+        std::stable_sort(triangles.begin(),triangles.end(),[&](const auto& a,const auto& b){return depth(a)>depth(b);});
+        for (const auto& t:triangles) out.indices.insert(out.indices.end(),t.begin(),t.end());
+        out.tex=canvas_.upload(img.w,img.h,img.rgba.data());
+        return out;
+    } catch (const std::exception& e) {
+        warnings.push_back("menu_plane_failed name="+descriptor+" reason="+e.what());
+        return {};
+    }
 }
 SpriteSequence Skin::sequence(const WorldSprite& asset) {
     SpriteSequence out;

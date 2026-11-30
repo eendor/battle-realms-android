@@ -19,7 +19,10 @@ def main():
     args = cli.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     d = Device(args.serial, args.out)
-    assert d.run("shell", "getprop", "ro.product.cpu.abi").strip() == "arm64-v8a"
+    abi = d.run("shell", "getprop", "ro.product.cpu.abi").strip()
+    expected = "x86_64" if args.serial.startswith("emulator-") else "arm64-v8a"
+    if abi != expected:
+        raise SystemExit(f"Expected {expected} test APK/device, got {abi}")
     d.run("shell", "am", "force-stop", PACKAGE)
     d.run("logcat", "-c")
     d.run("shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1")
@@ -35,13 +38,27 @@ def main():
 
     try:
         d.wait(r"menu_sequences glow=[2-9]\d* spark=[2-9]\d* flame=\d+", 120)
+        d.wait(r"menu_emblem yin_triangles=[1-9]\d* yang_triangles=[1-9]\d* ring_triangles=[1-9]\d* cursor_frames=[1-9]\d*",120)
         capture("title", "01")
+        b, _ = d.wait(r"menu_emblem_bounds cx=(\d+) cy=(\d+) radius=(\d+)",20)
+        cx, cy, radius = map(int,b.groups())
+        # Compare only the inner emblem, not the background's ambient flame.
+        crop = (cx-radius//2,cy-radius//2,cx+radius//2,cy+radius//2)
         time.sleep(.8)
         d.shot("01-title-later")
         with Image.open(args.out / "01-title.png") as a, Image.open(args.out / "01-title-later.png") as b:
-            difference = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
-            if not difference.getbbox():
-                raise SystemExit("Title images did not change across the animation interval")
+            difference = ImageChops.difference(a.convert("RGB").crop(crop), b.convert("RGB").crop(crop))
+            changed = sum(1 for px in difference.getdata() if max(px)>20)
+            if changed < (crop[2]-crop[0])*(crop[3]-crop[1])*.05:
+                raise SystemExit("Emblem region did not visibly advance across the animation interval")
+        phases = [float(x) for x in re.findall(r"menu_motion screen=title [^\n]*emblem_angle=([\d.]+)",d.log())]
+        if len(set(phases))<2:
+            d.wait(r"menu_motion screen=title [^\n]*emblem_angle=",20)
+            time.sleep(2.2)
+            phases = [float(x) for x in re.findall(r"menu_motion screen=title [^\n]*emblem_angle=([\d.]+)",d.log())]
+        if len(set(phases))<2:
+            raise SystemExit("Missing independent emblem phase progression")
+        print(f"emblem: {changed} changed inner pixels; phase samples {phases[-2:]}")
         for number, screen, button in (
             ("02", "setup", "title.skirmish"),
             ("03", "campaign", "title.campaign"),

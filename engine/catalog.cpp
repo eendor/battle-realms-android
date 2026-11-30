@@ -56,6 +56,7 @@ Catalog Catalog::build(const Rules& rules) {
         ProjectileArt art;
         art.artType=whole(row,"ArtType"); art.artId=whole(row,"ArtID");
         art.inFlightEffect=whole(row,"EffectInFlight");
+        art.motionTrailBeam=whole(row,"MotionTrailBeam",0)>0;
         art.scale=std::clamp(float(num(row,"ScaleInitial",1)),.1f,4.f);
         if (art.artType==2) {
             art.descriptor=descriptor(art.artId);

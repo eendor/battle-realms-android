@@ -34,6 +34,37 @@ void Chrome::loadAmbient(Skin& k,EffectLibrary& effects) {
     if (const auto* s=effects.sprite("big flame.UVA")) ambientFlame=k.sequence(*s);
     animateMenu=true;
 }
+void Chrome::loadEmblem(Skin& k) {
+    menuYin=k.plane("Main_menu_yin.lmd");
+    menuYang=k.plane("Main_menu_yang.lmd");
+    menuRing=k.plane("Main_menu_ring.lmd");
+    menuCursor=k.sequence("Cursors/Cursor_Menu.UVA");
+}
+void Chrome::emblem(Canvas& cv,float cx,float cy,float radius) const {
+    if (!menuYin || !menuYang || !menuRing || radius<=0) return;
+    float scale=radius/std::max({menuYin.radius,menuYang.radius,menuRing.radius});
+    auto render=[&](const PlaneMesh& mesh,float angle) {
+        for (size_t i=0;i<mesh.indices.size();i+=3) {
+            std::array<float,6> xy{},uv{};
+            for (size_t j=0;j<3;++j) {
+                const auto& v=mesh.vertices[mesh.indices[i+j]];
+                auto p=rotateMenuPoint(v.p.x,-v.p.z,angle);
+                xy[j*2]=cx+p[0]*scale; xy[j*2+1]=cy+p[1]*scale;
+                uv[j*2]=v.uv.x; uv[j*2+1]=v.uv.y;
+            }
+            cv.imageTriangle(mesh.tex,xy,uv,{1,1,1,1});
+        }
+    };
+    render(menuRing,0);
+    render(menuYin,motion.emblemAngle);
+    render(menuYang,motion.emblemAngle);
+}
+void Chrome::pointer(Canvas& cv,float x,float y,float size) const {
+    auto s=menuCursor.sample(motion.time);
+    if (!s || motion.pointerOpacity<=0) return;
+    float scale=size/std::max(s.w,s.h);
+    cv.image(s.tex,x,y,s.w*scale,s.h*scale,s.uv,{1,1,1,motion.pointerOpacity});
+}
 
 void Chrome::background(Canvas& cv,float w,float h,float time) const {
     cv.rect(0,0,w,h,{.035f,.03f,.03f,1});

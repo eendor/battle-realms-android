@@ -65,6 +65,9 @@ void Menu::loadGraphics() {
     try {
         skin_=std::make_unique<Skin>(os_.open("Interface/Interface.H2O"),*canvas_,0);
         chrome_.load(*skin_);
+        chrome_.loadEmblem(*skin_);
+        logInfo("menu_emblem yin_triangles=%zu yang_triangles=%zu ring_triangles=%zu cursor_frames=%zu",
+                chrome_.menuYin.indices.size()/3,chrome_.menuYang.indices.size()/3,chrome_.menuRing.indices.size()/3,chrome_.menuCursor.frames.size());
         try {
             EffectLibrary effects(os_.open("Effects/Effects.H2O"),os_.open("Textures/Textures.H2O"));
             chrome_.loadAmbient(*skin_,effects);
@@ -133,6 +136,11 @@ void Menu::drawTitle() {
     float bw=std::min(sw*.38f,U*7.4f), bh=std::min(U*.96f,availH/7.f), gap=bh*.18f;
     float totalH=6*bh+5*gap;
     float x=cx-bw/2, y=startY+(availH-totalH)*0.4f;
+    // Leave the central title, buttons and footer unchanged. The side
+    // margin is wide enough for an independent, noninteractive emblem.
+    float side=x-L;
+    emblemBounds_={L+side*.5f,y+totalH*.5f,std::min(side*.37f,totalH*.40f)};
+    chrome_.emblem(cv,emblemBounds_[0],emblemBounds_[1],emblemBounds_[2]);
     for (int i=0;i<6;++i) {
         hits_.push_back({ids[i],x,y,bw,bh});
         chrome_.plate(cv,x,y,bw,bh,items[i],std::min(U*.44f,bh*.46f),pressed_==ids[i],true,i==0 || i==1);
@@ -711,6 +719,8 @@ void Menu::logLayout(int hud) {
     const char* names[]={"title","setup","campaign","lan","lobby","options"};
     logInfo("menu_layout screen=%s hits=%zu viewport=%dx%d insets=%d,%d,%d,%d hud=%d",names[int(screen_)],hits_.size(),w_,h_,insets_[0],insets_[1],insets_[2],insets_[3],hud);
     for (auto& h : hits_) logInfo("menu_hit id=%s x=%.0f y=%.0f w=%.0f h=%.0f",h.id.c_str(),h.x,h.y,h.w,h.h);
+    if (screen_==Screen::Title)
+        logInfo("menu_emblem_bounds cx=%.0f cy=%.0f radius=%.0f",emblemBounds_[0],emblemBounds_[1],emblemBounds_[2]);
 }
 
 bool Menu::run(MenuChoice& c,bool atSetup) {
@@ -748,6 +758,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         if (menuAudio->played()>before) logInfo("menu_audio cue=%s played=%d decoded=%d",name,menuAudio->played(),menuAudio->decoded());
     };
     MenuMotion motion;
+    float pointerX=0,pointerY=0;
     std::string highlight;
     auto measuredScreen=screen_;
     float frameTime=0;
@@ -764,6 +775,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
             if (e.type==SDL_QUIT) return false;
             if (e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_APP_DIDENTERBACKGROUND) {
                 active=false; touches.clear(); pressed_.clear(); highlight.clear(); dragging_=false;
+                motion.pointerOpacity=0;
                 frameTime=0; frames=0;
                 if (menuAudio) menuAudio->pause(true);
                 continue;
@@ -782,11 +794,11 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 hits_.clear(); touches.clear(); pressed_.clear(); highlight.clear();
             }
             float px=0, py=0;
-            bool down=false, up=false, motion=false;
+            bool down=false, up=false, moving=false;
             SDL_FingerID fid=0;
             if (e.type==SDL_FINGERDOWN || e.type==SDL_FINGERUP || e.type==SDL_FINGERMOTION) {
                 px=e.tfinger.x*float(w_); py=e.tfinger.y*float(h_); fid=e.tfinger.fingerId;
-                down=e.type==SDL_FINGERDOWN; up=e.type==SDL_FINGERUP; motion=e.type==SDL_FINGERMOTION;
+                down=e.type==SDL_FINGERDOWN; up=e.type==SDL_FINGERUP; moving=e.type==SDL_FINGERMOTION;
             } else if ((e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_MOUSEBUTTONUP) && e.button.which!=SDL_TOUCH_MOUSEID) {
                 int lw,lh; SDL_GetWindowSize(window_,&lw,&lh);
                 px=float(e.button.x)*float(w_)/float(std::max(1,lw)); py=float(e.button.y)*float(h_)/float(std::max(1,lh));
@@ -800,8 +812,9 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 bool isList=(hit=="list" || hit=="camp.list");
                 pressed_=isList ? "" : hit;
                 if (!pressed_.empty()) { highlight=pressed_; cue("press"); }
+                pointerX=px; pointerY=py; motion.point();
                 if (isList) { dragging_=true; dragStart_=py; scrollStart_=scroll_; }
-            } else if (motion) {
+            } else if (moving) {
                 auto it=touches.find(fid);
                 if (it==touches.end()) continue;
                 if (std::hypot(px-it->second.x,py-it->second.y)>10*density_) { it->second.moved=true; if (it->second.hit!="list" && it->second.hit!="camp.list") pressed_.clear(); }
@@ -893,6 +906,17 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
             for (const auto& h:hits_) if (h.id==highlight && h.w>4 && h.h>4)
                 canvas_->frame(h.x+2,h.y+2,h.w-4,h.h-4,2.f*density_,{1,.76f,.32f,.7f*motion.pressAmount});
         } else if (pressed_.empty()) highlight.clear();
+        if (motion.pointerOpacity>0) {
+            float size=u()*.46f;
+            // The cursor is transient and decorative: paint only the outer
+            // corner of a hit target, never the button label or notch.
+            float x=pointerX+size*.3f, y=pointerY+size*.3f;
+            for (const auto& h:hits_) if (h.contains(pointerX,pointerY)) {
+                x=h.x+h.w-size; y=h.y+h.h-size; break;
+            }
+            chrome_.pointer(*canvas_,std::clamp(x,safeL(),std::max(safeL(),safeR()-size)),
+                            std::clamp(y,safeT(),std::max(safeT(),safeB()-size)),size);
+        }
         if (motion.veil()>0) canvas_->rect(0,0,float(w_),float(h_),{0,0,0,motion.veil()});
         canvas_->end();
         SDL_GL_SwapWindow(window_);
@@ -900,10 +924,10 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         frameTime+=elapsed; ++frames;
         if (frameTime>=2.f) {
             const char* names[]={"title","setup","campaign","lan","lobby","options"};
-            logInfo("menu_motion screen=%s fps=%.1f frames=%d time=%.2f glow_frame=%zu flame_frame=%zu",
+            logInfo("menu_motion screen=%s fps=%.1f frames=%d time=%.2f glow_frame=%zu flame_frame=%zu emblem_angle=%.4f",
                     names[int(screen_)],frames/frameTime,frames,motion.time,
                     sequenceFrameIndex(chrome_.ambientGlow.frames.size(),chrome_.ambientGlow.interval,clock_),
-                    sequenceFrameIndex(chrome_.ambientFlame.frames.size(),chrome_.ambientFlame.interval,clock_));
+                    sequenceFrameIndex(chrome_.ambientFlame.frames.size(),chrome_.ambientFlame.interval,clock_),motion.emblemAngle);
             frameTime=0; frames=0;
         }
     }

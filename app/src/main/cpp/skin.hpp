@@ -21,6 +21,14 @@ struct SpriteSequence {
         return frames.empty()?Sprite{}:frames[sequenceFrameIndex(frames.size(),interval,seconds,phase)];
     }
 };
+// Orthographic presentation of a local textured planar mesh (X/Z plane).
+struct PlaneMesh {
+    GLuint tex{};
+    std::vector<Vertex> vertices;
+    std::vector<uint16_t> indices;
+    float radius{};
+    explicit operator bool() const { return tex && radius>0 && !indices.empty(); }
+};
 class Skin {
 public:
     Skin(File archive,Canvas& canvas,int clan);
@@ -28,6 +36,7 @@ public:
     Sprite get(const std::string& name,uint32_t frame=0);
     SpriteSequence sequence(const std::string& name);
     SpriteSequence sequence(const WorldSprite& asset);
+    PlaneMesh plane(const std::string& descriptor);
     // Clan record: "Button_Cancel" -> Dragon_Button_Cancel for the player's clan.
     Sprite clan(const std::string& suffix) { return get(clanName_+"_"+suffix); }
     // A pixel rectangle on a named atlas (for regions of the console backings that have no record).

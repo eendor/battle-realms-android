@@ -149,6 +149,13 @@ void Canvas::imageQuad(GLuint tex,const std::array<float,8>& p,Uv uv,Rgba c) {
     verts_.insert(verts_.end(),{a,b,d,b,e,d});
     draws_.back().count+=6;
 }
+void Canvas::imageTriangle(GLuint tex,const std::array<float,6>& p,const std::array<float,6>& uv,Rgba c) {
+    if (!tex) return;
+    bind(tex);
+    for (size_t i=0;i<6;i+=2)
+        verts_.push_back({p[i],p[i+1],uv[i],uv[i+1],c.r,c.g,c.b,c.a,2});
+    draws_.back().count+=3;
+}
 float Canvas::measure(const std::string& s,float px) const {
     float w=0, k=px/float(cellH_);
     for (unsigned char ch : s) w+=advance_[ch>=32 && ch<128 ? ch-32 : 0]*k;

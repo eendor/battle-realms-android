@@ -18,11 +18,16 @@ struct Chrome {
     Sprite clanBtn, clanBtnDown, clanHLink, clanVLink;
     std::array<Sprite,4> clanCorner;
     SpriteSequence ambientGlow, ambientSpark, ambientFlame;
+    SpriteSequence menuCursor;
+    PlaneMesh menuYin, menuYang, menuRing;
     MenuMotion motion;
     bool animateMenu{};
 
     void load(Skin& skin);
     void loadAmbient(Skin& skin,EffectLibrary& effects);
+    void loadEmblem(Skin& skin);
+    void emblem(Canvas& cv,float cx,float cy,float radius) const;
+    void pointer(Canvas& cv,float x,float y,float size) const;
     void background(Canvas& cv,float w,float h,float time) const;
     void logo(Canvas& cv,float x,float y,float w,float h) const;
     void panel(Canvas& cv,float x,float y,float w,float h,float density,float alpha=1,bool clanStyle=false) const;

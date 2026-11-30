@@ -39,19 +39,50 @@ int main(int argc, char** argv) {
         MenuMotion motion;
         motion.advance(.05f,true,true);
         check(motion.pressAmount>0 && motion.pressAmount<1,"Menu press response snaps instead of easing");
+        check(motion.emblemAngle>0,"Menu emblem phase did not advance");
         motion.advance(.05f,true,false);
         check(motion.pressAmount>0 && motion.pressAmount<1,"Menu release does not decay");
         motion.enter();
         check(motion.veil()>.2f,"Menu screen entry has no transition");
         const float start=motion.time;
+        const float phase=motion.emblemAngle;
         motion.advance(1,false,false);
         check(motion.time==start,"Suspended menu clock advanced");
+        check(motion.emblemAngle==phase,"Suspended emblem rotated");
         for (int i=0;i<60;++i) motion.advance(1.f/60.f,true,false);
         check(motion.veil()==0 && motion.pressAmount<.01f,"Menu transition did not settle");
+        check(motion.emblemAngle>phase,"Emblem stayed still through 60 presented frames");
+        const auto rotated=rotateMenuPoint(2,0,motion.emblemAngle);
+        check(std::abs(std::hypot(rotated[0],rotated[1])-2)<.001f && rotated[1]>0,
+              "Projected menu rotation changed radius or did not advance");
+        std::vector<std::array<float,2>> decoration{{3,-2},{3.3f,-2}};
+        for (int i=0;i<=16;++i) {
+            float a=float(i)*MenuMotion::revolution/32.f;
+            decoration.push_back({3+2*std::cos(a),-2+2*std::sin(a)});
+        }
+        auto center=circularMenuCenter(decoration);
+        check(std::hypot(center[0]-3,center[1]+2)<.06f,"Circular menu art did not recover a displaced arc center");
+        motion.point();
+        motion.advance(.05f,true,true);
+        check(motion.pointerOpacity>0 && motion.pointerOpacity<1,"Menu pointer does not fade");
+        for (int i=0;i<600;++i) motion.advance(1.f/60.f,true,false);
+        check(motion.emblemAngle>=0 && motion.emblemAngle<MenuMotion::revolution && motion.pointerOpacity==0,
+              "Menu phase or pointer lifetime is unbounded");
         EffectLibrary fx(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
         const auto* stone=fx.material("Projectiles/Stoneball.tga");
         check(stone && stone->image && stone->frames.size()==1,"Direct material art was not loaded");
         Archive ui(open("Interface/Interface.H2O"));
+        ModelLibrary menuModels(ui);
+        for (const char* name:{"Main_menu_yin.lmd","Main_menu_yang.lmd","Main_menu_ring.lmd"}) {
+            std::vector<std::string> warnings;
+            auto mesh=menuModels.load(name,name,warnings,true);
+            check(warnings.empty() && !mesh.vertices.empty() && !mesh.indices.empty() &&
+                  mesh.texture.w>0 && mesh.texture.h>0 && mesh.texture.rgba.size()==size_t(mesh.texture.w)*mesh.texture.h*4 &&
+                  std::all_of(mesh.indices.begin(),mesh.indices.end(),[&](auto index){return index<mesh.vertices.size();}),
+                  "Local menu mesh could not be projected with valid textured triangles");
+        }
+        auto cursor=parseUva(ui.read("Cursors/Cursor_Menu.UVA"));
+        check(cursor.frames>0 && !cursor.texture.empty(),"Local menu cursor binding unavailable");
         for (const char* name:{"Effects/Flame_Glow.UVA","Effects/spark02.UVA"}) {
             auto a=parseUva(ui.read(name));
             check(a.frames>1 && a.interval>0 && a.frame(sequenceFrameIndex(a.frames,a.interval,a.interval*1.1f))!=a.frame(0),
@@ -175,14 +206,32 @@ int main(int argc, char** argv) {
         }
         require(dot(alignDirection({0,1,0},{0,-1,0}).rotate({0,1,0}),{0,-1,0})>.999f,"Antiparallel projectile alignment failed");
         require(catalog.projectileArt.size()==rules.projectiles.size(),"Missing projectile art row");
+        const auto& crossbow=catalog.unit(21);
+        require(crossbow.missile.valid() && crossbow.missile.cls==2 && crossbow.missile.projectile==22,
+                "Installed crossbow weapon is not ballistic");
+        require(!catalog.projectileArt.at(crossbow.missile.projectile).modelKey.empty(),
+                "Installed crossbow bolt has no actual model");
+        require(catalog.projectileArt.at(crossbow.missile.projectile).motionTrailBeam,
+                "Declared crossbow motion trail flag is not bound");
         EffectLibrary effects(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
         int models=0,materials=0,fx=0,streaks=0;
+        int beams=0;
         for (const auto& [id,art]:catalog.projectileArt) {
             const auto& row=rules.projectiles.at(id);
+            require(art.motionTrailBeam==(row.number("MotionTrailBeam")>0),"Projectile beam column lost in catalog");
+            beams+=int(art.motionTrailBeam);
             Projectile shot{0,1,2,Weapon{}, {2,3,4},{12,17,5},0,1.3f};
             shot.weapon.gravity=float(row.number("Gravity"));
             for (float f:{0.f,.2f,.5f,.8f,1.f}) {
                 auto p=shot.posAt(f),d=shot.direction(f);
+                const auto wake=shot.trailPoints(f);
+                require(dot(wake.front()-p,wake.front()-p)<1e-6f,"Projectile beam separated from head");
+                auto back=shot.posAt(std::max(0.f,f-.15f/shot.flight));
+                require(dot(wake.back()-back,wake.back()-back)<1e-6f,"Projectile beam did not follow age-clamped arc");
+                for (size_t i=1;i<wake.size();++i) {
+                    auto expected=shot.posAt(std::lerp(f,std::max(0.f,f-.15f/shot.flight),float(i)/float(wake.size()-1)));
+                    require(dot(wake[i]-expected,wake[i]-expected)<1e-6f,"Projectile trail segment off curve");
+                }
                 require(std::isfinite(dot(d,d)) && dot(d,d)>.99f,"Nonfinite projectile tangent");
                 if (!art.modelKey.empty())
                     require(dot(alignDirection(art.axis,d).rotate(art.axis),d)>.999f,"Installed projectile model axis misaligned");
@@ -212,7 +261,7 @@ int main(int argc, char** argv) {
         require(models+materials+fx+streaks==int(rules.projectiles.size()) && materials>0 && fx>0 && streaks>0,
                 "Full projectile visual routes not covered");
         std::cout<<"projectile_visual_coverage rows="<<rules.projectiles.size()<<" models="<<models<<" materials="<<materials
-                 <<" effects="<<fx<<" streaks="<<streaks<<"\n";
+                 <<" effects="<<fx<<" streaks="<<streaks<<" beams="<<beams<<"\n";
     }
     {
         int poses=0,clips=0,moving=0;
@@ -607,6 +656,28 @@ int main(int argc, char** argv) {
                 check(ranged.transferMissionEntity(target,0),"Could not transfer target while projectile was airborne");
                 advance(ranged,40);
                 check(ranged.get(target)->hp==before,"Projectile or continued attack damaged a newly allied target");
+            }
+        }
+        {
+            // Installed ranged unit binding, independent flat arena. Neither
+            // a synthetic weapon nor another projectile can satisfy this test.
+            World ranged(testCatalog,arena,ms);
+            int shooter=spawn(ranged,0,21,{54,60});
+            int target=spawn(ranged,1,fighterType,{63,60},true);
+            float health=ranged.get(target)->hp;
+            ranged.issue({Command::Attack,0,{shooter},{},target}); ranged.step();
+            check(!ranged.projectiles().empty() && ranged.get(target)->hp==health,
+                  "Crossbow did not produce a delayed airborne shot");
+            if (!ranged.projectiles().empty()) {
+                const auto shot=ranged.projectiles().front();
+                check(shot.weapon.projectile==22 && shot.flight>Dt && shot.from.z>.5f && shot.to.z>.3f &&
+                      shot.posAt(.5f).z>(shot.from.z+shot.to.z)*.5f &&
+                      ranged.get(shooter)->anim==Anim::Missile,
+                      "Crossbow shot lost the model binding, arc, body heights or release animation");
+                advance(ranged,2);
+                check(ranged.get(target)->hp==health,"Crossbow dealt hitscan damage before arrival");
+                advance(ranged,int(std::ceil(shot.flight/Dt))+2);
+                check(ranged.get(target)->hp<health,"Crossbow bolt never dealt damage on arrival");
             }
         }
         {

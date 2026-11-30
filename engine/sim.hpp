@@ -106,6 +106,7 @@ struct MagicKind {
 };
 struct ProjectileArt {
     int artType{-1}, artId{-1}, inFlightEffect{-1};
+    bool motionTrailBeam{};
     std::string descriptor, modelKey, alternateDescriptor, material, uva;
     float scale{1.f};
     Vec3 axis{0,1,0};
@@ -261,6 +262,16 @@ struct Projectile {
         Vec3 d=posAt(f+.005f)-posAt(f-.005f);
         if (dot(d,d)<1e-10f) d=to-from;
         return dot(d,d)>1e-10f ? normalized(d) : Vec3{1,0,0};
+    }
+    // Presentation-only wake: a short time window on the actual ballistic
+    // curve, never extended behind the weapon release point.
+    std::array<Vec3,4> trailPoints(float f,float seconds=.15f) const {
+        f=std::clamp(f,0.f,1.f);
+        float start=flight>0 ? std::max(0.f,f-std::max(0.f,seconds)/flight) : f;
+        std::array<Vec3,4> points{};
+        for (size_t i=0;i<points.size();++i)
+            points[i]=posAt(std::lerp(f,start,float(i)/float(points.size()-1)));
+        return points;
     }
 };
 

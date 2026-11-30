@@ -48,6 +48,7 @@ private:
     std::unique_ptr<Canvas> canvas_;
     std::unique_ptr<Skin> skin_;
     Chrome chrome_;
+    std::array<float,3> emblemBounds_{};
     std::array<Sprite,4> crests_;
     std::unique_ptr<Archive> levels_, singleLevels_;
     std::vector<std::string> maps_, profiles_;
