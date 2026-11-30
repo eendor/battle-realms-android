@@ -23,6 +23,7 @@ inline const char* eventName(Event::Type type) {
     case Event::Companion: return "Companion"; case Event::Feral: return "Feral";
     case Event::Armor: return "Armor"; case Event::Blessing: return "Blessing";
     case Event::Charge: return "Charge"; case Event::Trample: return "Trample";
+    case Event::Damage: return "Damage";
     }
     return "Unknown";
 }
@@ -57,6 +58,13 @@ inline EventFeedback inspectEventFeedback(const World& world,const Map& terrain,
     Vec2 pos=ev.pos;
     bool fog=false, floor=false;
     switch (ev.type) {
+    case Event::Damage:
+        result.subject=world.entityRecord(ev.entity);
+        if (!result.subject || !std::isfinite(ev.damage) || ev.damage<=0) return fail("invalid damage event");
+        if (result.subject->owner<0 || size_t(result.subject->owner)>=world.players().size()) return fail("damage owner index out of range");
+        if (auto z=terrain.tryFloor(pos.x,pos.y)) result.ground=*z;
+        else return fail("invalid damage position");
+        break;
     case Event::Died: case Event::Hit:
         result.subject=world.entityRecord(ev.entity);
         if (!result.subject) return fail("entity index out of range");

@@ -31,6 +31,11 @@ inline std::string missionStorage(const std::string& id={}) {
     require(id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string::npos,"Invalid mission storage key");
     return std::string(root)+(id.empty()?"/mission-progress.txt":"/mission-"+id+".save");
 }
+inline std::string privateStorage(const char* leaf) {
+    const char* root=SDL_AndroidGetInternalStoragePath();
+    require(root && *root,"No private app storage");
+    return std::string(root)+"/"+leaf;
+}
 
 inline File fileFromFd(int fd) {
     require(fd>=0,"Folder provider could not open archive");

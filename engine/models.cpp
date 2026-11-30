@@ -162,7 +162,9 @@ void Model::pose(float seconds,Anim anim,BonePalette& palette) const {
     const auto& s = rig.value();
     const Clip& clip = s.clip(anim);
     bool loopsInPlace = anim==Anim::Walk || anim==Anim::Run || anim==Anim::MntWalk || anim==Anim::MntRun || anim==Anim::RiceWalk || anim==Anim::WaterWalk;
-    bool oneShot=anim==Anim::Death || anim==Anim::BldgConstruct || anim==Anim::BldgDestroy || anim==Anim::BldgRuins;
+    bool oneShot=anim==Anim::Death || anim==Anim::Melee || anim==Anim::Missile ||
+        anim==Anim::MntMelee || anim==Anim::MntMissile ||
+        anim==Anim::BldgConstruct || anim==Anim::BldgDestroy || anim==Anim::BldgRuins;
     float time=clip.duration<=0 ? 1.f : oneShot ? std::clamp(seconds/clip.duration,0.f,1.f)
                                                : std::fmod(seconds,clip.duration)/clip.duration;
     auto& origin=palette.shifts;
@@ -707,7 +709,7 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
     }
 }
 
-Model ModelLibrary::load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings) {
+Model ModelLibrary::load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings,bool rigidAllowed) {
     auto lmd=find(descriptor);
     require(lmd.has_value(),"Missing model descriptor "+descriptor);
     auto names=descriptorNames(archive_.read(*lmd));
@@ -775,7 +777,11 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     } else for (auto& n : names) if (n.ends_with(".tga") && stem(n).ends_with("_damaged")) {
         if (auto dp=find(n)) { try { m.damagedTexture=decodeTga(archive_.read(*dp)); } catch (const std::exception&) {} break; }
     }
-    if (!skeleton.empty() && !chosenWeight.empty()) {
+    // Rigid projectile meshes often declare a position skeleton but no skin
+    // weights at all. There is nothing to skin: draw them as rigid geometry.
+    const bool hasWeights=find(chosenWeight).has_value() ||
+        std::any_of(weights.begin(),weights.end(),[&](const auto& w){return find(w).has_value();});
+    if (!skeleton.empty() && !chosenWeight.empty() && (!rigidAllowed || hasWeights)) {
         try {
             auto lsk=find(skeleton), lwt=find(chosenWeight);
             require(lsk && lwt,"missing skeleton "+skeleton+(lsk?"(ok)":"(none)")+" or weights "+chosenWeight+(lwt?"(ok)":"(none)"));
@@ -803,7 +809,7 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
             if (!rescued) warnings.push_back("model_animation model="+descriptor+" fallback=bind_pose reason="+error.what());
         }
     }
-    if (!m.rig) attachBuilding(m,archive_.read(*lmd),descriptor,skeleton,warnings);
+    if (!m.rig && !rigidAllowed) attachBuilding(m,archive_.read(*lmd),descriptor,skeleton,warnings);
     if (m.rig && !m.rig->rigidBuilding) {
         // LOD 0 = _HP mesh (bit 0 = 1u); LOD 1 = base mesh (bit 1 = 2u); if no _HP exists on this unit, bit 0 is valid.
         bool hasHpCandidate=std::any_of(weights.begin(),weights.end(),[](auto& w){ return stem(w).ends_with("_hp"); });

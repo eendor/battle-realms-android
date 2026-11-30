@@ -22,7 +22,7 @@ struct Weapon {
     float damage{}, recovery{1}, minRange{}, maxRange{}, aoe{}, siege{1}, fire{};
     float heightDiff{1.2f}, up{1}, down{1};
     int cls{-1}, damageClass{-1}, projectile{-1};
-    float projectileSpeed{20}, gravity{6};
+    float projectileSpeed{20}, gravity{6}, launchHeight{};
     bool homing{true};
     bool valid() const { return type>=0; }
 };
@@ -58,6 +58,7 @@ struct UnitKind {
     std::string name, descriptor, portrait;  // portrait: Data_Units UnitPortrait UVA
     float hp{100}, regen{}, regenCap{1}, stamina{100}, recovery{}, runDrain{};
     float walk{2}, run{4}, los{16}, losForest{.5f}, radius{.45f}, up{1}, down{1};
+    float releaseHeight{1.5f}, bodyHeight{1.f};
     std::array<float,size_t(Ground::Count)> ground{};
     std::array<float,6> armor{1,1,1,1,1,1};  // Enum_DamageClassType order
     Weapon melee, missile;
@@ -75,6 +76,7 @@ struct BuildingKind {
     std::string name, symbol, descriptor, icon;  // icon: Data_Buildings BuildingPortrait UVA
     float hp{500}, los{25}, buildTime{30}, maxFire{8}, extinguish{.25f}, consume{.85f}, destroyTime{1.25f};
     float flammability{1};
+    float bodyHeight{1.f};
     std::array<float,6> armor{1,1,1,1,1,1};
     Vec2 lo{-3,-3}, hi{3,3};
     int rice{}, water{};
@@ -102,6 +104,11 @@ struct MagicKind {
     std::array<int,2> abilities{-1,-1};
     float radius{4.f}, duration{10.f};
 };
+struct ProjectileArt {
+    int artType{-1}, artId{-1}, inFlightEffect{-1};
+    std::string descriptor, modelKey;
+    Vec3 axis{0,1,0};
+};
 
 struct Catalog {
     std::map<int,UnitKind> units;
@@ -110,10 +117,12 @@ struct Catalog {
     std::map<int,Ability> abilities;
     std::map<int,TechniqueKind> techniques;
     std::map<int,MagicKind> magicObjects;
+    std::map<int,ProjectileArt> projectileArt;
     int horseWildType{-1}, horseTrainedType{-1}, wolfType{-1};
     int cropCapacity{60000}, cropGrowPerTick{10}, cropWaterGrowPerTick{30};
     const Rules* rules{};
     std::vector<std::string> warnings;
+    std::vector<std::string> projectileDiagnostics; // absent external art, not a model decoding failure
     std::map<int,std::string> modelOf, buildingModelOf;  // unit/building type -> model cache key
     static Catalog build(const Rules& rules);
     // Loads the clans' rigs and meshes for root-motion speeds, radii and footprints.
@@ -229,6 +238,9 @@ struct Entity {
     int gearResearch{-1}; float gearLeft{};
     int techResearch{-1}; float techLeft{};
     Vec2 rally{};
+    Resource rallyResource{Resource::None};
+    int rallyNode{-1};
+    bool rallySet{};
 };
 struct RiceNode {
     Vec2 pos; int owner{-1}; int field{-1}; int user{-1}; uint32_t unreachable{};
@@ -236,7 +248,20 @@ struct RiceNode {
     int stock{}, capacity{60000}; uint64_t lastHarvest{}; bool active{true};
     float fullness() const { return float(stock)/std::max(1,capacity); }
 };
-struct Projectile { int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight; };
+struct Projectile {
+    int owner, source, target; Weapon weapon; Vec3 from, to; float time, flight, sourceGroundZ{};
+    Vec3 posAt(float f) const {
+        f=std::clamp(f,0.f,1.f);
+        Vec3 p=from+(to-from)*f;
+        p.z+=weapon.gravity*.8f*flight*flight*f*(1-f);
+        return p;
+    }
+    Vec3 direction(float f) const {
+        Vec3 d=posAt(f+.005f)-posAt(f-.005f);
+        if (dot(d,d)<1e-10f) d=to-from;
+        return dot(d,d)>1e-10f ? normalized(d) : Vec3{1,0,0};
+    }
+};
 
 struct Player {
     int id{}, clan{}, team{}, colorIndex{};
@@ -251,13 +276,13 @@ struct Player {
     float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
-struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing, Charge, Trample } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
+struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing, Charge, Trample, Damage } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
 
 struct Command {
     enum Type { Move, AttackMove, Attack, Gather, Build, Repair, Enter, Stop, SetStance, SetRun, BuyGear,
                 ToggleAbility, UseAbility, Summon, CallPeasant, Extinguish,
                 TameHorse, MountHorse, Dismount, Garrison, Ungarrison, TowerPower,
-                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility, WaterRice, Patrol } type{Move};
+                BuyTechnique, UpgradeBuilding, Demolish, SelectAbility, WaterRice, Patrol, SetRally } type{Move};
     int player{};
     std::vector<int> units;
     Vec2 point{};
@@ -394,6 +419,7 @@ private:
     void updateEffects(Entity& u);
     void moveUnit(Entity& u,float speed);
     bool travel(Entity& u,Vec2 to,float reach);
+    bool approach(Entity& u,Vec2 to,float reach);
     void setPath(Entity& u,Vec2 to);
     void attack(Entity& u,Entity& t);
     void impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool splash);
@@ -404,9 +430,12 @@ private:
     int nearestEnemy(const Entity& u,float range) const;
     int nearestDropOff(const Entity& u) const;
     int findRice(const Entity& u);
-    Vec2 waterPoint(const Entity& u) const;
+    std::optional<Vec2> waterPoint(const Entity& u) const;
+    bool waterSource(Vec2 at,int owner) const;
     void updateBuilding(Entity& b);
     void updateProjectiles();
+    Vec3 projectileAim(const Entity& e) const;
+    void launchProjectile(const Entity& source,const Entity& target,const Weapon& weapon,float flight);
     void updateFog();
     void spawnPeasants();
     void killed(Entity& e,int byPlayer);
@@ -414,6 +443,7 @@ private:
     void checkVictory();
     void startTraining(Entity& b);
     void finishTraining(Entity& b);
+    void applyRally(Entity& u,const Entity& building);
     void block(const Entity& b,bool on);
     float speedOf(const Entity& u) const;
     void applyAbility(Entity& u,const Ability& a,Vec2 at,int target);

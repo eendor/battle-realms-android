@@ -5,6 +5,32 @@
 #include <numbers>
 
 namespace br {
+// Rigid assets have no universal authored forward axis. Use their principal
+// bounding-box extent; near-spherical models use the normal +Y convention.
+inline Vec3 longModelAxis(std::span<const Vertex> vertices) {
+    if (vertices.empty()) return {0,1,0};
+    Vec3 lo=vertices.front().p,hi=lo;
+    for (const auto& v:vertices) {
+        lo={std::min(lo.x,v.p.x),std::min(lo.y,v.p.y),std::min(lo.z,v.p.z)};
+        hi={std::max(hi.x,v.p.x),std::max(hi.y,v.p.y),std::max(hi.z,v.p.z)};
+    }
+    Vec3 d=hi-lo;
+    if (d.x>d.y*1.1f && d.x>d.z) return {1,0,0};
+    if (d.z>d.y*1.1f && d.z>d.x) return {0,0,1};
+    return {0,1,0};
+}
+inline Quat alignDirection(Vec3 axis,Vec3 direction) {
+    axis=normalized(axis); direction=normalized(direction);
+    if (dot(axis,axis)<.5f || dot(direction,direction)<.5f) return {};
+    float cosine=std::clamp(dot(axis,direction),-1.f,1.f);
+    if (cosine<-.99999f) {
+        Vec3 n=normalized(cross(axis,std::abs(axis.x)<.9f ? Vec3{1,0,0} : Vec3{0,1,0}));
+        return {0,n.x,n.y,n.z};
+    }
+    Vec3 n=cross(axis,direction);
+    float scale=std::sqrt(2.f*(1.f+cosine));
+    return {scale*.5f,n.x/scale,n.y/scale,n.z/scale};
+}
 // The inner and outer edges both follow the ground. The fixed mesh stays
 // small enough to stream for each visible marker with no per-marker allocation.
 inline constexpr int groundRingSegments=64;

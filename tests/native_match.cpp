@@ -374,6 +374,61 @@ int crash(int seeds) {
     return 0;
 }
 
+// Longer multiplayer stress: two identical simulations execute each AI and
+// malformed command sequence. Compare peers every second, not just at victory.
+int stress(int seconds) {
+    const int clans[]={0,2,3,5};
+    auto profile=parseProfile(text(root/"AIProfiles/Kenji.ini"));
+    for (auto [map,players]:std::vector<std::pair<std::string,int>>{
+        {"Old Gods Land (4).bre",4},{"After the Eruption (8).bre",8}}) {
+        Fixture f(map,{0,2,3,5});
+        MatchSetup setup; setup.seed=72317+players; setup.army=2; setup.town=1;
+        require(f.map.maxPlayers>=uint32_t(players),"Stress map insufficient player slots");
+        for (int i=0;i<players;++i) setup.slots.push_back({clans[i%4],true,i%2,i,"Stress "+std::to_string(i)});
+        World a(f.catalog,f.map,setup), b(f.catalog,f.map,setup);
+        std::vector<Brain> first,second;
+        for (int i=0;i<players;++i) {
+            first.emplace_back(i,profile,Difficulty(i%3)); second.emplace_back(i,profile,Difficulty(i%3));
+        }
+        size_t peak=0,shots=0; int commands=0,built=0,trained=0;
+        for (int t=0;t<seconds*TickHz && !a.over();++t) {
+            if (t%(TickHz*5)==0) {
+                const float bad=std::numeric_limits<float>::quiet_NaN();
+                for (World* w:{&a,&b}) {
+                    const auto h=w->stateHash();
+                    w->issue({Command::Build,0,{-1,999999},{bad,0},-1,999999});
+                    w->issue({Command::Move,-1,{0},{10,10}});
+                    w->issue({Command::Attack,players+10,{0},{},-2});
+                    require(w->stateHash()==h,"Invalid commands changed simulation state");
+                }
+                commands+=3;
+            }
+            for (auto& brain:first) brain.update(a);
+            for (auto& brain:second) brain.update(b);
+            a.step(); b.step();
+            for (const auto& ev:a.events) { built+=ev.type==Event::Built; trained+=ev.type==Event::Trained; }
+            a.events.clear(); b.events.clear();
+            peak=std::max(peak,a.entities().size()); shots=std::max(shots,a.projectiles().size());
+            if (t%TickHz==0) {
+                require(a.stateHash()==b.stateHash() && a.over()==b.over(),"Multiplayer peer desync at tick "+std::to_string(t));
+                require(a.repairs()==0,"Spontaneous coordinate repair in multiplayer stress");
+                for (const auto& e:a.entities()) if (e.alive) {
+                    require(e.owner>=-1 && e.owner<players && e.id>=0 && size_t(e.id)<a.entities().size(),"Invalid live entity reference");
+                    require(std::isfinite(e.pos.x) && std::isfinite(e.pos.y) && std::isfinite(e.z) &&
+                            std::isfinite(e.hp) && e.hp>0,"Nonfinite/dead live entity");
+                }
+            }
+            if (t%(TickHz*120)==0) std::cout<<"stress "<<players<<"P seconds="<<a.seconds()<<" entities="<<peak<<std::endl;
+        }
+        require(a.stateHash()==b.stateHash() && a.repairs()==0,"Final multiplayer peer mismatch");
+        require(built>0 && trained>0,"Multiplayer stress never exercised construction/training");
+        std::cout<<"stress_pass map="<<map<<" players="<<players<<" seconds="<<a.seconds()<<" built="<<built
+                 <<" trained="<<trained<<" peak_entities="<<peak<<" peak_shots="<<shots<<" invalid_commands="<<commands
+                 <<" winner="<<a.winner()<<" hash="<<a.stateHash()<<std::endl;
+    }
+    return 0;
+}
+
 int main(int argc,char** argv) {
     try {
         if (argc<3) return 2;
@@ -381,6 +436,7 @@ int main(int argc,char** argv) {
         std::string mode=argv[2];
         if (mode=="scenario") return scenario();
         if (mode=="crash") return crash(argc>3 ? std::stoi(argv[3]) : 12);
+        if (mode=="stress") return stress(argc>3 ? std::stoi(argv[3]) : 1200);
         if (mode=="melee") return melee();
         if (mode=="match") return match(argc>3 ? std::stof(argv[3]) : 7200.f,argc>4 ? argv[4] : "[ZE] Crescent Island.bre",
                                         argc>5 ? std::stoi(argv[5]) : 0,argc>6 ? std::stoi(argv[6]) : 3,argc>7 ? uint32_t(std::stoul(argv[7])) : 7);

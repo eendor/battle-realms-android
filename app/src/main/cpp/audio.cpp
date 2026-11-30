@@ -13,6 +13,7 @@ Audio::Audio(const Rules& rules,const OpenAsset& open)
     : bank_(rules) {
     auto index=[&](const char* path) {
         Library lib;
+        lib.id=canonical(path);
         try {
             lib.archive=std::make_shared<Archive>(open(path));
             for (auto& m : lib.archive->list()) {
@@ -45,7 +46,8 @@ void Audio::warn(std::string message) {
 
 Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
     if (name.empty() || !lib.archive) return {};
-    if (auto it=cache_.find(name); it!=cache_.end()) return it->second;
+    auto key=audioCacheKey(lib.id,name);
+    if (auto it=cache_.find(key); it!=cache_.end()) return it->second;
     auto member=lib.names.find(name);
     if (member==lib.names.end()) { warn("audio_missing "+name); return {}; }
     try {
@@ -75,22 +77,22 @@ Audio::Clip Audio::load(Library& lib,const std::string& name,bool keep) {
         auto pcm=std::make_shared<std::vector<int16_t>>(out/2);
         ++decoded_;
         std::memcpy(pcm->data(),work.data(),pcm->size()*2);
-        if (keep) {
+        if (keep && pcm->size()<=cacheLimit) {
             if (cachedSamples_+pcm->size()>cacheLimit) { cache_.clear(); cachedSamples_=0; }
-            cache_.emplace(name,pcm); cachedSamples_+=pcm->size();
+            cache_.emplace(key,pcm); cachedSamples_+=pcm->size();
         }
         return pcm;
     } catch (const std::exception& e) { warn("audio_read "+name+" "+e.what()); return {}; }
 }
 
-void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music) {
+void Audio::play(Clip clip,float gain,bool loop,bool speech,bool music,bool dialogue) {
     if (!clip || clip->empty() || !device_ || !std::isfinite(gain)) return;
     SDL_LockAudioDevice(device_);
     struct Unlock { SDL_AudioDeviceID device; ~Unlock() { SDL_UnlockAudioDevice(device); } } unlock{device_};
-    if (speech) std::erase_if(voices_,[](auto& v){ return v.speech; });  // one voice reply at a time
+    if (speech) std::erase_if(voices_,[&](auto& v){ return v.speech && v.dialogue==dialogue; });  // one reply per bus
     if (music) { std::erase_if(voices_,[](auto& v){ return v.music; }); musicStream_.reset(); }
     if (voices_.size()>=24) voices_.erase(voices_.begin()+(voices_.front().music ? 1 : 0));
-    voices_.push_back({std::move(clip),0,gain,loop,speech,music});
+    voices_.push_back({std::move(clip),0,gain,loop,speech,music,dialogue});
     ++played_;
 }
 
@@ -105,21 +107,25 @@ void Audio::mix(void* self,Uint8* out,int bytes) {
     for (size_t offset=0;offset<n;) {
         size_t count=std::min(acc.size(),n-offset);
         std::fill_n(acc.begin(),count,0.f);
+        bool speaking=(a.dialogueStream_ && a.dialogueStream_->count>0) ||
+            std::any_of(a.voices_.begin(),a.voices_.end(),[](const auto& v){return v.dialogue && v.clip && v.at<v.clip->size();});
         for (auto& v : a.voices_) {
             if (!v.clip || v.clip->empty()) continue;
             int16_t sample{};
             for (size_t i=0;i<count && nextPcmSample(*v.clip,v.at,v.loop,sample);++i)
-                acc[i]+=sample*v.gain;
+                acc[i]+=sample*v.gain*a.volume_[0]*a.volume_[v.music?2:v.dialogue?3:1]*(v.music && speaking ? .4f : 1.f);
         }
-        auto streamMix=[&](auto& s,float duck) {
+        auto streamMix=[&](auto& s,float duck,int bus,uint64_t& mixed) {
             if (!s) return;
             int16_t sample{};
-            for (size_t i=0;i<count && s->next(sample);++i) acc[i]+=sample*s->gain*duck;
+            size_t i=0;
+            for (;i<count && s->next(sample);++i) acc[i]+=sample*s->gain*duck*a.volume_[0]*a.volume_[bus];
+            mixed+=i;
+            if (i<count && !s->done) ++a.underruns_;
         };
-        bool speaking=a.dialogueStream_ && a.dialogueStream_->count>0;
-        streamMix(a.musicStream_,speaking ? .4f : 1.f);
-        streamMix(a.dialogueStream_,1.f);
-        for (size_t i=0;i<count;++i) dst[offset+i]=int16_t(std::clamp(acc[i],-32768.f,32767.f));
+        streamMix(a.musicStream_,speaking ? .4f : 1.f,2,a.musicSamples_);
+        streamMix(a.dialogueStream_,1.f,3,a.dialogueSamples_);
+        limitStereo(std::span<const float>(acc.data(),count),std::span<int16_t>(dst+offset,count),a.limiterGain_);
         offset+=count;
     }
     std::erase_if(a.voices_,[](auto& v){ return !v.clip || v.clip->empty() || (!v.loop && v.at>=v.clip->size()); });
@@ -149,7 +155,7 @@ bool Audio::stream(Library& lib,const std::string& name,float gain,bool loop,boo
         auto v=std::make_unique<StreamVoice>();
         v->decoder=std::make_unique<WaveStream>(std::move(source),member.raw); v->gain=gain; v->loop=loop;
         auto initial=v->decoder->read(v->pcm.size(),loop);
-        if (initial.empty()) { warn("audio_stream_empty "+name); return false; }
+        if (initial.empty()) { ++streamErrors_; warn("audio_stream_empty "+name); return false; }
         std::copy(initial.begin(),initial.end(),v->pcm.begin()); v->count=initial.size();
         v->done=!loop && v->decoder->eof();
         SDL_LockAudioDevice(device_);
@@ -164,7 +170,7 @@ bool Audio::stream(Library& lib,const std::string& name,float gain,bool loop,boo
         ++decoded_; ++played_;
         logInfo("audio_streamed kind=%s member=%s direct=%d",music ? "music" : "dialogue",name.c_str(),int(member.raw==member.stored));
         return true;
-    } catch (const std::exception& e) { warn("audio_stream "+name+" "+e.what()); return false; }
+    } catch (const std::exception& e) { ++streamErrors_; warn("audio_stream "+name+" "+e.what()); return false; }
 }
 
 void Audio::pump() {
@@ -178,14 +184,18 @@ void Audio::pump() {
         SDL_UnlockAudioDevice(device_);
         if (space<8192) return;
         try {
-            auto pcm=v->decoder->read(std::min<size_t>(space,16384),v->loop);
+            auto pcm=v->decoder->read(std::min<size_t>(space,32768),v->loop);
+            if (pcm.empty() && v->loop) { ++streamErrors_; warn("audio_stream_loop_empty"); }
             SDL_LockAudioDevice(device_);
             size_t tail=(v->head+v->count)%v->pcm.size();
             for (int16_t s:pcm) { v->pcm[tail]=s; tail=(tail+1)%v->pcm.size(); }
             v->count+=pcm.size();
-            SDL_UnlockAudioDevice(device_);
             v->done=pcm.empty() || (!v->loop && v->decoder->eof());
-        } catch (const std::exception& e) { warn(std::string("audio_stream_decode ")+e.what()); v->done=true; }
+            SDL_UnlockAudioDevice(device_);
+        } catch (const std::exception& e) {
+            ++streamErrors_; warn(std::string("audio_stream_decode ")+e.what());
+            SDL_LockAudioDevice(device_); v->done=true; SDL_UnlockAudioDevice(device_);
+        }
     };
     fill(musicStream_); fill(dialogueStream_);
 }
@@ -230,6 +240,7 @@ void Audio::abilityCue(AbilityCue cue) {
             {1000,300,.18f,.18f}, {250,500,.30f,.01f}, {920,420,.24f,.06f},
             {140,45,.36f,.65f}, {90,440,.32f,.15f}, {160,75,.42f,.55f}, {550,105,.28f,.02f},
             {190,100,.28f,.25f}, {140,320,.34f,.16f}, {110,180,.32f,.48f}, {510,220,.19f,.34f}, {390,860,.38f,.01f}
+            ,{820,420,.48f,.12f}
         }};
         const auto& shape=shapes[index];
         size_t count=size_t(rate*shape.length);
@@ -252,6 +263,7 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
     if (!device_ || archivePath.empty()) return;
     try {
         Library lib;
+        lib.id=canonical(archivePath);
         lib.archive=std::make_shared<Archive>(open(archivePath));
         std::string hint=canonical(wavHint), pick;
         for (const auto& m : lib.archive->list()) {
@@ -266,7 +278,7 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
             SDL_LockAudioDevice(device_);
             dialogueStream_.reset();
             SDL_UnlockAudioDevice(device_);
-            play(load(lib,pick,false),1.f,false,true,false);
+            play(load(lib,pick,false),1.f,false,true,false,true);
         }
     } catch (const std::exception& e) {
         warn("dialogue_audio "+archivePath+" "+e.what());
@@ -275,8 +287,22 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
 void Audio::stopDialogue() {
     if (!device_) return;
     SDL_LockAudioDevice(device_);
-    dialogueStream_.reset(); std::erase_if(voices_,[](auto& v){return v.speech;});
+    dialogueStream_.reset(); std::erase_if(voices_,[](auto& v){return v.dialogue;});
     SDL_UnlockAudioDevice(device_);
 }
 void Audio::pause(bool paused) { if (device_) SDL_PauseAudioDevice(device_,paused ? 1 : 0); }
+void Audio::setVolumes(const std::array<float,4>& volume) {
+    if (device_) SDL_LockAudioDevice(device_);
+    for (size_t i=0;i<volume_.size();++i)
+        if (std::isfinite(volume[i])) volume_[i]=std::clamp(volume[i],0.f,1.f);
+    if (device_) SDL_UnlockAudioDevice(device_);
+}
+void Audio::reportHealth() {
+    if (!device_) return;
+    SDL_LockAudioDevice(device_);
+    auto music=musicSamples_, dialogue=dialogueSamples_, underruns=underruns_;
+    SDL_UnlockAudioDevice(device_);
+    logInfo("audio_health music_samples=%llu dialogue_samples=%llu underruns=%llu errors=%llu",
+        (unsigned long long)music,(unsigned long long)dialogue,(unsigned long long)underruns,(unsigned long long)streamErrors_);
+}
 }

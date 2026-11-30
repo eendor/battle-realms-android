@@ -57,6 +57,9 @@ float Grid::blockedFraction() const {
 }
 
 void Grid::addBlock(Vec2 lo,Vec2 hi,int delta) {
+    if (!std::isfinite(lo.x)||!std::isfinite(lo.y)||!std::isfinite(hi.x)||!std::isfinite(hi.y)) return;
+    lo={std::clamp(lo.x,0.f,w_*cell),std::clamp(lo.y,0.f,h_*cell)};
+    hi={std::clamp(hi.x,0.f,w_*cell),std::clamp(hi.y,0.f,h_*cell)};
     int x0=std::max(0,int(std::floor(lo.x/cell))), y0=std::max(0,int(std::floor(lo.y/cell)));
     int x1=std::min(w_-1,int(std::ceil(hi.x/cell))-1), y1=std::min(h_-1,int(std::ceil(hi.y/cell))-1);
     for (int y=y0;y<=y1;++y) for (int x=x0;x<=x1;++x)
@@ -81,9 +84,8 @@ Vec2 Grid::nearestOpen(Vec2 p,int radius) const {
 
 bool Grid::clear(Vec2 a,Vec2 b) const {
     // Exact cell traversal (Amanatides-Woo); crossing a corner requires both side cells.
-    int x=int(std::floor(a.x/cell)), y=int(std::floor(a.y/cell));
-    int tx=int(std::floor(b.x/cell)), ty=int(std::floor(b.y/cell));
-    if (!open(x,y)) return false;
+    int x=cellOf(a.x), y=cellOf(a.y), tx=cellOf(b.x), ty=cellOf(b.y);
+    if (!open(x,y) || !open(tx,ty)) return false;
     float dx=b.x-a.x, dy=b.y-a.y;
     int sx=dx>0 ? 1 : -1, sy=dy>0 ? 1 : -1;
     float inf=std::numeric_limits<float>::infinity();
@@ -99,15 +101,16 @@ bool Grid::clear(Vec2 a,Vec2 b) const {
         if (nx>1+ddx && ny>1+ddy) break;
         if (!open(x,y)) return false;
     }
-    return true;
+    return x==tx && y==ty;
 }
 
 std::vector<Vec2> Grid::path(Vec2 from,Vec2 to,int budget) const {
+    if (!inside(cellOf(from.x),cellOf(from.y)) || !inside(cellOf(to.x),cellOf(to.y))) return {};
     from=nearestOpen(from,4);
     to=nearestOpen(to);
     if (clear(from,to)) return {to};
     int sx=int(from.x/cell), sy=int(from.y/cell), tx=int(to.x/cell), ty=int(to.y/cell);
-    if (!inside(sx,sy) || !inside(tx,ty)) return {to};
+    if (!inside(sx,sy) || !inside(tx,ty) || !open(sx,sy) || !open(tx,ty)) return {};
     size_t n=size_t(w_)*h_;
     if (g_.size()!=n) { g_.assign(n,0); parent_.assign(n,-1); stamp_.assign(n,0); }
     if (++search_==0) { std::fill(stamp_.begin(),stamp_.end(),0); search_=1; }

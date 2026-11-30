@@ -18,6 +18,7 @@ layout(location=5) in vec4 weights;
 uniform vec3 camera, shift, size3;
 uniform vec2 scale, turn, fogScale;
 uniform vec4 basis;
+uniform vec4 orientation;
 uniform highp int mode;
 uniform float shadowPass;
 uniform vec4 boneRot[64];
@@ -43,7 +44,9 @@ void main() {
             n0+=weights[j]*rotateBone(boneRot[bone],n);
         }
     }
-    vec3 world=vec3(rotate2(p0.xy*size3.xy),p0.z*size3.z)+shift;
+    p0=rotateBone(orientation,p0*size3);
+    n0=rotateBone(orientation,n0);
+    vec3 world=vec3(rotate2(p0.xy),p0.z)+shift;
     if (shadowPass>0.5) {
         // Planar projection along the sun onto the ground plane under the model origin.
         float h=max(0.0,world.z-shift.z);
@@ -309,6 +312,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
     modeLoc_=glGetUniformLocation(shader_,"mode"); angleLoc_=glGetUniformLocation(shader_,"turn");
     tintLoc_=glGetUniformLocation(shader_,"tint"); basisLoc_=glGetUniformLocation(shader_,"basis");
     sizeLoc_=glGetUniformLocation(shader_,"size3");
+    orientationLoc_=glGetUniformLocation(shader_,"orientation");
     teamLoc_=glGetUniformLocation(shader_,"team"); timeLoc_=glGetUniformLocation(shader_,"time");
     shadowLoc_=glGetUniformLocation(shader_,"shadowPass");
     fogScaleLoc_=glGetUniformLocation(shader_,"fogScale"); fogOnLoc_=glGetUniformLocation(shader_,"fogOn");
@@ -475,10 +479,11 @@ bool Renderer::visible(const Patch& p) const {
     }
     return hi[0]>=0 && lo[0]<=1 && hi[1]>=0 && lo[1]<=1;
 }
-void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size) const {
+void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size,Quat orientation) const {
     glUniform3f(offsetLoc_,offset.x,offset.y,offset.z);
     glUniform2f(angleLoc_,std::cos(angle),std::sin(angle)); glUniform1i(modeLoc_,mode);
     glUniform3f(sizeLoc_,size.x,size.y,size.z);
+    glUniform4f(orientationLoc_,orientation.w,orientation.x,orientation.y,orientation.z);
 }
 void Renderer::begin(const Camera& camera,float seconds) {
     cam_=camera; cam_.aspect=float(width_)/float(height_); seconds_=seconds;
@@ -666,7 +671,7 @@ void Renderer::drawBody(const DrawModel& item,bool shadowPass) {
         glUniform4f(teamLoc_,item.team.r,item.team.g,item.team.b,item.team.a);
     }
     glUniform1f(fogOnLoc_,item.fogged ? 1.f : 0.f);
-    pose(item.pos,item.angle,body.skinned ? 4 : 1,item.scale);
+    pose(item.pos,item.angle,body.skinned ? 4 : 1,item.scale,item.orientation);
     GLuint activeMask=(item.damaged && body.dmgMask) ? body.dmgMask : (body.mask ? body.mask : whiteTex_);
     if (body.parts.empty()) {
         glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,activeMask);
@@ -685,7 +690,7 @@ void Renderer::disc(Vec3 at,float radius,Color c,bool filled) { discs_.push_back
 void Renderer::fragment(Vec3 at,float radius,float aspect,float angle,Color color) {
     discs_.push_back({at,radius,color,true,true,aspect,angle});
 }
-bool Renderer::sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color,bool ground,uint32_t phase) {
+bool Renderer::sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color,bool ground,uint32_t phase,bool additive,Vec3 direction) {
     if (!asset.image || asset.frames.empty() || !validImage(*asset.image) ||
         !std::isfinite(width) || width<=0 || color.a<=0 || spriteDraws_.size()>=384) return false;
     auto it=spriteTextures_.find(asset.image.get());
@@ -698,8 +703,12 @@ bool Renderer::sprite(const WorldSprite& asset,Vec3 at,float width,float time,Co
     }
     auto uv=asset.frame(time,phase);
     float aspect=(uv[3]-uv[1])*asset.image->h/std::max(.001f,(uv[2]-uv[0])*asset.image->w);
-    spriteDraws_.push_back({it->second,at,width,width*std::clamp(aspect,.15f,6.f),uv,color,ground});
+    spriteDraws_.push_back({it->second,at,width,width*std::clamp(aspect,.15f,6.f),uv,color,ground,additive,direction});
     return true;
+}
+void Renderer::streak(Vec3 head,Vec3 direction,float length,float width,Color color) {
+    if (spriteDraws_.size()>=384 || length<=0 || width<=0 || dot(direction,direction)<.5f) return;
+    spriteDraws_.push_back({whiteTex_,head-direction*(length*.5f),length,width,{0,0,1,1},color,false,true,direction});
 }
 void Renderer::flush() {
     glActiveTexture(GL_TEXTURE1);
@@ -750,9 +759,16 @@ void Renderer::flush() {
         auto depth=[&](const SpriteDraw& s){return -(s.at.x*forward.x+s.at.y*forward.y)*.76837491f+s.at.z*.64f;};
         std::stable_sort(spriteDraws_.begin(),spriteDraws_.end(),[&](const auto& a,const auto& b){return depth(a)<depth(b);});
         for (const auto& s:spriteDraws_) {
+            glBlendFunc(GL_SRC_ALPHA,s.additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
             Vec3 dx{right.x*s.width*.5f,right.y*s.width*.5f,0};
             Vec3 dy=s.ground ? Vec3{forward.x*s.height*.5f,forward.y*s.height*.5f,0}
                             : Vec3{forward.x*s.height*.32f,forward.y*s.height*.32f,s.height*.38418746f};
+            if (dot(s.direction,s.direction)>.5f) {
+                dx=s.direction*(s.width*.5f);
+                Vec3 side=cross(s.direction,Vec3{-forward.x*.76837491f,-forward.y*.76837491f,.64f});
+                if (dot(side,side)<1e-6f) side={right.x,right.y,0};
+                dy=normalized(side)*(s.height*.5f);
+            }
             std::array<Vec3,4> pos{s.at-dx-dy,s.at+dx-dy,s.at+dx+dy,s.at-dx+dy};
             if (s.ground) for (auto& p:pos) p.z=map_.floor(p.x,p.y)+.08f;
             const auto [u0,v0,u1,v1]=s.uv;
@@ -766,6 +782,7 @@ void Renderer::flush() {
             glBufferSubData(GL_ARRAY_BUFFER,0,sizeof(mesh),mesh.data());
             spriteMesh_.draw();
         }
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     }
     if (!discs_.empty()) {

@@ -13,6 +13,7 @@ public:
     // atlas: 16 x 6 cells covering ASCII 32..127, each cell w x h pixels (alpha in the red channel).
     Canvas(int cellW,int cellH,const std::vector<uint8_t>& atlas,const std::array<float,96>& advance);
     ~Canvas();
+    bool valid() const { return glIsProgram(prog_) && glIsTexture(tex_) && glIsBuffer(vbo_) && glIsVertexArray(vao_); }
     void begin(int width,int height);
     void rect(float x,float y,float w,float h,Rgba c);
     void frame(float x,float y,float w,float h,float t,Rgba c);

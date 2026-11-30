@@ -17,7 +17,7 @@ ACT = {name: i for i, name in enumerate(
     "None Pause Resume Restart Exit HudUp HudDown LeftHand Twist North Group Zen Idle Army BoxSelect Minimap "
     "AttackMove ForceMove Run Guard Stand Passive Stop Stances Multi Build WaterRice BuildPick Confirm CancelMode "
     "Ability CallPeasant Summon Gear Center PeasantFilter Selection Portrait Dismount Ungarrison TowerPower "
-    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol InvertPan Objectives SaveMission".split())}
+    "Upgrade Demolish Technique ChooseDragon ChooseSerpent DismissDialogue Patrol InvertPan Objectives SaveMission Rally AttackAlert Settings Slider Fps SettingsBack TestDialogue LoadSkirmish".split())}
 COMMAND = {"Move": 0, "AttackMove": 1, "Attack": 2, "Gather": 3, "Build": 4, "Stop": 7, "SetStance": 8, "SetRun": 9, "Patrol": 27}
 
 
@@ -117,7 +117,21 @@ class Device:
             self.run("shell", "input", "keyevent", "KEYCODE_ENTER", check=False)
             time.sleep(1)
 
+    def require_game_focus(self, timeout=8):
+        # The physical handset may be shared with another app/test. Never
+        # inject a recorded HUD coordinate into an unrelated foreground app.
+        end = time.time() + timeout
+        focus = ""
+        while time.time() < end:
+            windows = self.run("shell", "dumpsys", "window", check=False)
+            focus = next((line.strip() for line in windows.splitlines() if "mCurrentFocus=" in line), "")
+            if PACKAGE + "/" in focus:
+                return
+            time.sleep(.5)
+        raise SystemExit(f"Game lost foreground; no touch injected: {focus}")
+
     def tap(self, x, y):
+        self.require_game_focus()
         self.clear_dialogs()
         self.mark()
         self.run("shell", "input", "tap", str(int(x)), str(int(y)))
@@ -151,6 +165,7 @@ class Device:
             raise SystemExit(f"HUD control {act} is not on screen")
         _, x, y, _, _ = found[min(index, len(found) - 1)]
         if hold_ms:
+            self.require_game_focus()
             self.clear_dialogs()
             self.mark()
             self.run("shell", "input", "swipe", str(int(x)), str(int(y)), str(int(x)), str(int(y)), str(hold_ms))
@@ -178,6 +193,7 @@ class Device:
 
     def snap_tap(self, x, y, name):
         """Tap and capture at once, so short-lived feedback (order ripples) is on screen."""
+        self.require_game_focus()
         self.clear_dialogs()
         self.mark()
         # Inject and capture on the device so the ~1.4 s ripple is still on screen.

@@ -1,4 +1,5 @@
 #include "menu.hpp"
+#include "skirmish_save.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -36,14 +37,7 @@ std::string mapTitle(std::string file) {
 Menu::Menu(SDL_Window* window,Platform& os) : window_(window), os_(os) {
     SDL_GL_GetDrawableSize(window_,&w_,&h_);
     density_=os.density(); insets_=os.insets();
-    constexpr int cellW=40, cellH=56;
-    canvas_=std::make_unique<Canvas>(cellW,cellH,os.glyphs(cellW,cellH),os.advances(cellH));
-    try {
-        skin_=std::make_unique<Skin>(os.open("Interface/Interface.H2O"),*canvas_,0);
-        chrome_.load(*skin_);
-        for (int i=0;i<4;++i) crests_[size_t(i)]=skin_->get(std::string("Console_Chat_")+clanNames[i]);
-        for (auto& w : skin_->warnings) logWarn("menu_art_warning %s",w.c_str());
-    } catch (const std::exception& e) { logWarn("menu_art fallback=flat reason=%s",e.what()); skin_.reset(); }
+    loadGraphics();
     try {
         levels_=std::make_unique<Archive>(os.open("Levels/Levels_Multi.H2O"));
         for (auto& m : levels_->list()) {
@@ -62,6 +56,17 @@ Menu::Menu(SDL_Window* window,Platform& os) : window_(window), os_(os) {
     logInfo("menu_ready maps=%zu profiles=%zu art=%d",maps_.size(),profiles_.size(),int(bool(skin_)));
 }
 Menu::~Menu() { discovery_.stop(); }
+void Menu::loadGraphics() {
+    skin_.reset(); chrome_={}; crests_={}; previews_.clear(); canvas_.reset();
+    constexpr int cellW=40, cellH=56;
+    canvas_=std::make_unique<Canvas>(cellW,cellH,os_.glyphs(cellW,cellH),os_.advances(cellH));
+    try {
+        skin_=std::make_unique<Skin>(os_.open("Interface/Interface.H2O"),*canvas_,0);
+        chrome_.load(*skin_);
+        for (int i=0;i<4;++i) crests_[size_t(i)]=skin_->get(std::string("Console_Chat_")+clanNames[i]);
+        for (auto& w:skin_->warnings) logWarn("menu_art_warning %s",w.c_str());
+    } catch (const std::exception& e) { logWarn("menu_art fallback=flat reason=%s",e.what()); skin_.reset(); }
+}
 
 Sprite Menu::preview(const std::string& map,bool singlePlayer) {
     std::string key=(singlePlayer ? "sp:" : "mp:")+map;
@@ -112,15 +117,15 @@ void Menu::drawTitle() {
     float L=safeL(), R=safeR();
     float sw=R-L, cx=(L+R)*.5f;
     chrome_.logo(cv,L+sw*.16f,topSafe+H*.02f,sw*.68f,logoH);
-    const char* items[]={"Campaign","Skirmish","LAN Multiplayer","Options","Quit"};
-    const char* ids[]={"title.campaign","title.skirmish","title.lan","title.options","title.quit"};
+    const char* items[]={"Campaign","Skirmish","LAN Multiplayer","Options","Resume skirmish","Quit"};
+    const char* ids[]={"title.campaign","title.skirmish","title.lan","title.options","title.resume","title.quit"};
     float startY=topSafe+logoH+H*.05f;
     float footFs=std::min(U*.25f,H*.028f);
     float availH=std::max(1.f,H-botSafe-footFs*2.2f-startY);
-    float bw=std::min(sw*.38f,U*7.4f), bh=std::min(U*.96f,availH/5.85f), gap=bh*.18f;
-    float totalH=5*bh+4*gap;
+    float bw=std::min(sw*.38f,U*7.4f), bh=std::min(U*.96f,availH/7.f), gap=bh*.18f;
+    float totalH=6*bh+5*gap;
     float x=cx-bw/2, y=startY+(availH-totalH)*0.4f;
-    for (int i=0;i<5;++i) {
+    for (int i=0;i<6;++i) {
         hits_.push_back({ids[i],x,y,bw,bh});
         chrome_.plate(cv,x,y,bw,bh,items[i],std::min(U*.44f,bh*.46f),pressed_==ids[i],true,i==0 || i==1);
         y+=bh+gap;
@@ -530,6 +535,21 @@ void Menu::drawOptions(const MenuChoice& c) {
 
 bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
     logInfo("menu_tap id=%s",id.c_str());
+    c.skirmishResume.reset();
+    if (id=="title.resume") {
+        try {
+            auto saved=decodeMissionSave(readMissionFile(privateStorage("skirmish.save")));
+            auto cfg=skirmishConfig(saved);
+            c.mode=MenuChoice::Mode::Skirmish; c.map=cfg.map; c.profile=cfg.profile;
+            c.slots=cfg.setup.slots; c.clan=c.slots[0].clan; c.enemy=c.slots[1].clan;
+            c.localPlayer=cfg.localPlayer; c.difficulty=cfg.difficulty; c.speed=cfg.speed;
+            c.town=cfg.setup.town; c.army=cfg.setup.army; c.fogOfWar=cfg.setup.fogOfWar;
+            c.skirmishResume=std::move(saved); c.lan.reset(); c.resumeMission=false; start=true;
+        } catch (const std::exception& e) {
+            logWarn("skirmish_resume_failed %s",e.what()); screen_=Screen::Setup; c.mode=MenuChoice::Mode::Skirmish;
+        }
+        return true;
+    }
     if (id=="title.skirmish") { screen_=Screen::Setup; c.mode=MenuChoice::Mode::Skirmish; return true; }
     if (id=="title.campaign") { screen_=Screen::Campaign; c.mode=MenuChoice::Mode::Campaign; scroll_=0; return true; }
     if (id=="title.lan") { screen_=Screen::Lan; discovery_.startListening(); lanStatus_.clear(); return true; }
@@ -704,12 +724,20 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
     auto previous=std::chrono::steady_clock::now();
     struct Touch { float x,y; bool moved; std::string hit; };
     std::map<SDL_FingerID,Touch> touches;
+    bool active=true;
     while (true) {
         bool start=false, quit=false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) return false;
-            if (e.type==SDL_APP_DIDENTERFOREGROUND) { insets_=os_.insets(); signature_.clear(); }
+            if (e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_APP_DIDENTERBACKGROUND) {
+                active=false; touches.clear(); pressed_.clear(); dragging_=false; continue;
+            }
+            if (e.type==SDL_APP_DIDENTERFOREGROUND) {
+                active=true; previous=std::chrono::steady_clock::now(); insets_=os_.insets(); signature_.clear();
+                SDL_GL_GetDrawableSize(window_,&w_,&h_);
+            }
+            if (!active) continue;
             if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { SDL_GL_GetDrawableSize(window_,&w_,&h_); insets_=os_.insets(); }
             if (e.type==SDL_KEYDOWN && (e.key.keysym.sym==SDLK_AC_BACK || e.key.keysym.sym==SDLK_ESCAPE)) {
                 if (screen_==Screen::LanLobby) { if (lan_) lan_->close(); lan_.reset(); screen_=Screen::Lan; }
@@ -798,6 +826,8 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         }
         if (quit) return false;
         if (start) { discovery_.stop(); logInfo("menu_start mode=%d map=%s players=%zu hud=%d",int(c.mode),c.map.c_str(),c.slots.size(),c.hud); return true; }
+        if (!active || w_<=0 || h_<=0 || !SDL_GL_GetCurrentContext()) { SDL_Delay(30); continue; }
+        if (!canvas_->valid()) { loadGraphics(); logInfo("%s","menu_gles_resources_recovered"); }
         glViewport(0,0,w_,h_);
         glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         hits_.clear();

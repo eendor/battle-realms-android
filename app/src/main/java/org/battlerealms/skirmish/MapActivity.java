@@ -1,6 +1,7 @@
 package org.battlerealms.skirmish;
 
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -24,6 +25,13 @@ import org.libsdl.app.SDLActivity;
 public final class MapActivity extends SDLActivity {
     private GameFolder folder;
     private TextView status;
+
+    @Override protected void onNewIntent(Intent intent) {
+        // Launcher re-entry must resume the existing native window, not create a
+        // second SDL instance or replace the active match's launch arguments.
+        super.onNewIntent(intent);
+        android.util.Log.i("BRSkirmish", "existing_match_activity_resumed");
+    }
 
     @Override protected void onCreate(Bundle saved) {
         String source = getIntent().getStringExtra("tree");

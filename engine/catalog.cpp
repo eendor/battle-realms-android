@@ -1,4 +1,5 @@
 #include "sim.hpp"
+#include "visual_fx.hpp"
 #include <cctype>
 #include <cstdlib>
 
@@ -35,6 +36,7 @@ Weapon Catalog::weapon(int type) const {
         const auto& p=rules->projectiles.at(w.projectile);
         w.projectileSpeed=std::max(1.f,float(num(p,"Speed",20)));
         w.gravity=float(num(p,"Gravity",6));
+        w.launchHeight=std::max(0.f,float(num(p,"LaunchHeight")));
         w.homing=whole(p,"TrackUnitFlag",1)!=0;
     }
     return w;
@@ -50,6 +52,13 @@ Catalog Catalog::build(const Rules& rules) {
         if (model<0 || !rules.models.contains(model)) return {};
         return rules.models.at(model).text("FileName");
     };
+    for (const auto& [id,row]:rules.projectiles) {
+        ProjectileArt art;
+        art.artType=whole(row,"ArtType"); art.artId=whole(row,"ArtID");
+        art.inFlightEffect=whole(row,"EffectInFlight");
+        if (art.artType==2) art.descriptor=descriptor(art.artId);
+        c.projectileArt.emplace(id,std::move(art));
+    }
     // Abilities and gear
     for (const auto& [id,r] : rules.abilities) {
         Ability a; a.type=id; a.usage=whole(r,"UsageType",0);
@@ -288,12 +297,12 @@ Catalog Catalog::build(const Rules& rules) {
 }
 
 void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<std::string,Model>& cache) {
-    auto model=[&](const std::string& name,const std::string& label) -> const Model* {
+    auto model=[&](const std::string& name,const std::string& label,bool rigidAllowed=false) -> const Model* {
         if (name.empty()) return nullptr;
         auto key=canonical(name);
         if (auto it=cache.find(key); it!=cache.end()) return &it->second;
         try {
-            return &cache.emplace(key,library.load(name,label,warnings)).first->second;
+            return &cache.emplace(key,library.load(name,label,warnings,rigidAllowed)).first->second;
         } catch (const std::exception& e) {
             warnings.push_back("model_missing descriptor="+name+" reason="+e.what());
             cache.emplace(key,Model{});
@@ -330,6 +339,8 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
         } else if (id!=horseWildType && id!=horseTrainedType && id!=wolfType) warnings.push_back("unit_speed_fallback unit="+u.name);
         float span=std::max(m->hi.x-m->lo.x,m->hi.y-m->lo.y);
         u.radius=std::clamp(span*.3f,.35f,1.6f);
+        u.releaseHeight=std::max(.3f,m->height*.72f);
+        u.bodyHeight=std::max(.25f,m->height*.55f);
         modelOf[id]=canonical(u.descriptor);
     }
     for (auto& [id,b] : buildings) {
@@ -345,7 +356,19 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
         }
         Vec2 inset{(m->hi.x-m->lo.x)*.06f,(m->hi.y-m->lo.y)*.06f};
         b.lo={m->lo.x+inset.x,m->lo.y+inset.y}; b.hi={m->hi.x-inset.x,m->hi.y-inset.y};
+        b.bodyHeight=std::max(.5f,m->height*.5f);
         buildingModelOf[id]=canonical(b.descriptor);
+    }
+    for (auto& [id,art]:projectileArt) {
+        if (art.artType!=2) continue;
+        if (art.descriptor.empty() || !library.find(art.descriptor)) {
+            projectileDiagnostics.push_back("projectile_art_unavailable type="+std::to_string(id)+" descriptor="+art.descriptor+" fallback=oriented_streak");
+            continue;
+        }
+        auto* m=model(art.descriptor,"projectile "+std::to_string(id),true);
+        if (!m || m->vertices.empty()) continue;
+        art.modelKey=canonical(art.descriptor);
+        art.axis=longModelAxis(m->vertices);
     }
 }
 }

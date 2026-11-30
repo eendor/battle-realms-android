@@ -31,3 +31,35 @@ Baseline `5625ccff092ec50e4ba9fdec373e622a12ccd79b`. This increment does not inf
 The Pack 4 independent LFX/AI/workbook limitations above remain unchanged. The 137 unsupported/missing effect diagnostics are still present; Pack 5 does not claim strict workbook/campaign parity.
 
 Verification: all native and Python host gates, the signed ARM64 build, the focused mission device gate (exact saved hash and scripted victory/unlock), and the full phone skirmish gate passed on `192.168.1.114:41017`. See `docs/PROGRESS.md` for the measured results and local evidence paths.
+
+## Pack 6 — mobile usability and runtime hardening
+
+Baseline `9159d48`. The effect loader now normalizes mixed case, directory separators, repeated separators and current-directory segments, refuses traversal, uses a descriptor-relative atlas path and permits a unique cross-archive basename fallback. Direct UVA effect references are accepted. Ambiguous basename matches are not guessed.
+
+| Diagnostic group | Count | Installed-resource audit |
+| --- | ---: | --- |
+| Missing LFX descriptor | 120 | Exact basename absent from Effects/Effects.H2O and Textures/Textures.H2O. |
+| Missing UVA record | 2 | Exact basename absent. |
+| Missing UVA texture | 7 | Exact basename absent; repeated texture references counted per sprite. |
+| No decodable sprite layers | 8 | Descriptor present, but referenced layer resources unavailable. |
+| Total | 137 | 129 missing references (125 unique basenames), none present by basename across the 979 indexed members of both local archives. |
+
+Source: `check_features` diagnostic list and read-only local archive index comparison. The 508 resolved descriptors and 506 animated layers still pass. The original binary emitter numerical channels remain unknown; the generic independently authored motion/curve sampler is not asserted to decode those channels. No original atlas, particle descriptor, or decompilation is added to the repository.
+
+Audio: bounded incremental PCM playback for local 44.1 kHz supported WAVs, with separate master, SFX, music and dialogue gains and cumulative mixed-sample/underrun/error counters. Unknown encodings retain the guarded fallback; not all archive clips have been individually auditioned. Lifecycle hardening and save/replay are independent engine functions, not original game's save compatibility.
+
+## Systematic runtime bug audit
+
+| Area | Corrected behavior and evidence | Remaining limits |
+| --- | --- | --- |
+| Projectile rendering | Catalog model bindings from Data_Projectiles/Data_Models; 103 present local models; tangent-aligned mesh and additive streaks, measured release/target height; native cache, arc, alignment and height regressions. | Two unresolved external model references (one missing descriptor, one invalid model row); oriented fallback. Authored weapon sockets/release keyframes and bespoke pure-effect art are not exhaustively decoded. |
+| Animation | One-shot attack clamp and native failing-first clip restart regression; 662 loaded authored unit clips sampled at 2,648 poses, finite/deforming geometry and valid attachment ranges; lifecycle and worker checks. | Sampling checks geometry, not every possible attachment/transition visually; no assertion of all original animation events. |
+| Movement and economy | Finite commands and placement, valid nav bounds, actual arrival versus partial routes, reachable water and drop-off retries, height refresh; synthetic dry-map, barrier and slope regressions. | Stress samples multiple configurations, not every conceivable terrain bottleneck. |
+| Combat and determinism | Reject attacks against newly allied entities, include active projectile state in lockstep hash, checked damage notifications; transfer/hash regressions; twin-world 4P/8P stress and 12 seeded matches. | Same-engine replay required; prior hash format may reject older saves. Full workbook semantics still unverified. |
+| Audio and UI | Stereo-linked limiter, archive-qualified bounded clip cache, dialogue ducking and checked feedback; native settings, group, rally, alert, replay, and mixing regressions. Live foreground/suspend and stream counters are verified separately. | No full acoustic audition or forced GLES context-loss test. |
+
+The 137 external effect diagnostics and three missing HUD art references are not silently treated as supported. The independent engine uses available local data and explicit guarded fallbacks; the original binary emitter channels and proprietary mission VM remain outside this audit.
+
+Release follow-up: corrected the alert chip's painted geometry to match its touch target, with a failing-first native regression; control-group badge geometry is unchanged. The installed projectile rows explicitly designate model art for arrow, ballista and crossbow projectiles; the cannonball row uses a different art type, not a model binding. Only declared and present local model references are interpreted as meshes; other art types retain a directional fallback rather than inventing model mappings.
+
+Physical-phone projectile evidence on the final APK: type 4 arrow model ascent/descent pitch +0.214/-0.008 with nonzero launch/target height, and type 22 crossbow model in return fire. Consecutive frames and an inspected full-size in-flight capture are in ignored `generated/pack6-publish-arrow/`; separate full-match and combat gates also recorded model and effect-only directional flight. See PROGRESS for exact results and limits.

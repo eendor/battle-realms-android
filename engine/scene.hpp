@@ -139,7 +139,7 @@ Model loadModel(Archive& archive, const std::string& id, const std::string& labe
 class ModelLibrary {
 public:
     explicit ModelLibrary(Archive& archive);
-    Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings);
+    Model load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings,bool rigidAllowed=false);
     std::optional<std::string> find(const std::string& basename) const;
     Image loadMask(const std::string& maskName) const;
 private:

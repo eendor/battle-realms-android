@@ -17,6 +17,7 @@ int main(int argc,char** argv) {
         std::map<std::string,br::Model> cache;
         catalog.measure(library,{0,2,3,5},cache);
         int problems=0;
+        for (const auto& diagnostic:catalog.projectileDiagnostics) std::cout<<"external resource "<<diagnostic<<"\n";
         for (auto& w : catalog.warnings) {
             // Buildings are static meshes; a bind-pose fallback is expected for their rigs.
             bool benign=w.starts_with("model_animation") && w.find("_buildings/")!=w.npos;

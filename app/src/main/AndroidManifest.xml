@@ -13,7 +13,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <activity android:name=".MapActivity" android:exported="false" android:screenOrientation="sensorLandscape"
+        <activity android:name=".MapActivity" android:exported="false" android:launchMode="singleTask" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|uiMode|density|layoutDirection|locale|fontScale"/>
     </application>
 </manifest>

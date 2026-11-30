@@ -11,6 +11,8 @@
 #include "event_feedback.hpp"
 #include "chrome.hpp"
 #include "skin.hpp"
+#include "mobile.hpp"
+#include "skirmish_save.hpp"
 #include <chrono>
 #include <map>
 #include <numbers>
@@ -35,6 +37,7 @@ struct Args {
     std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"}, missionId;
     std::optional<MissionScript> missionScript;
     bool resumeMission{};
+    std::optional<MissionSave> skirmishResume;
     int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0}, difficulty{1};
     bool autoplay{}, left{}, twist{}, invertPan{}, audio{true}, menu{}, fogOfWar{true};
     std::vector<sim::PlayerSlot> slots;
@@ -73,6 +76,7 @@ struct Match {
     std::vector<Brain> brains;
     Args args;
     Profile enemyProfile, ownProfile;
+    SkirmishConfig skirmish;
     Match(const OpenAsset& open,const Args& a)
         : rules(open("Battle Realms.xlsx")),
           terrain(loadTerrain(open,a.map)),
@@ -114,6 +118,12 @@ struct Match {
                     (unsigned long long)world->tick(),(unsigned long long)world->stateHash());
             args.resumeMission=false;
         }
+        if (!campaign && args.skirmishResume) {
+            const auto& saved=*args.skirmishResume;
+            replaySkirmish(saved,skirmish,*world,brains); missionJournal=saved.commands;
+            logInfo("skirmish_restored tick=%llu hash=%llu",(unsigned long long)world->tick(),(unsigned long long)world->stateHash());
+            args.skirmishResume.reset();
+        }
     }
     void restart() {
         MatchSetup setup;
@@ -131,6 +141,9 @@ struct Match {
             setup.scripted=true; setup.spawnWildlife=false; setup.fogOfWar=true; setup.seed=args.missionScript->seed;
             setup.slots={{args.missionScript->playerClan,false,0,0,"Player"},{args.missionScript->enemyClan,false,1,4,"Hostile patrol"}};
         }
+        if (args.mode==MenuChoice::Mode::Skirmish && args.skirmishResume) {
+            skirmish=skirmishConfig(*args.skirmishResume); setup=skirmish.setup;
+        } else skirmish={args.map,args.profile,setup,args.difficulty,args.localPlayer,args.speed};
         world=std::make_unique<World>(catalog,terrain.map,setup);
         brains.clear();
         for (size_t i=0;i<world->players().size();++i) {
@@ -147,7 +160,13 @@ struct Match {
         }
     }
     void saveMission() {
-        require(campaign && !world->over(),"No active mission to save");
+        require(!world->over() && !(args.lan && args.lan->active()),"No active local game to save");
+        if (!campaign) {
+            MissionSave s=saveSkirmish(skirmish,*world,missionJournal);
+            writeMissionFile(privateStorage("skirmish.save"),encodeMissionSave(s));
+            logInfo("skirmish_saved tick=%llu hash=%llu commands=%zu",(unsigned long long)s.tick,(unsigned long long)s.worldHash,s.commands.size());
+            return;
+        }
         MissionSave s{campaign->script().id,campaign->save(),campaign->script().fingerprint,world->tick(),world->stateHash(),missionJournal};
         writeMissionFile(missionStorage(s.missionId),encodeMissionSave(s));
         logInfo("mission_saved id=%s tick=%llu hash=%llu commands=%zu",s.missionId.c_str(),(unsigned long long)s.tick,(unsigned long long)s.worldHash,s.commands.size());
@@ -159,7 +178,7 @@ enum class Act {
     Group, Zen, Idle, Army, BoxSelect, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
     Stances, Multi, Build, WaterRice, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
     Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue, Patrol, InvertPan,
-    Objectives, SaveMission
+    Objectives, SaveMission, Rally, AttackAlert, Settings, Slider, Fps, SettingsBack, TestDialogue, LoadSkirmish
 };
 enum class Look : uint8_t { Plain, Round, Tile, Pill, Chip };
 struct Button {
@@ -183,10 +202,11 @@ struct Art {
     Sprite arrow, arrowNext, compass, dismount, callHorse, exitTower, demolish, alertFire;
     std::array<Sprite,5> group;
 };
-enum class Mode { Normal, AttackMove, Reticle, Tray, Place, WaterRice, Patrol };
+enum class Mode { Normal, AttackMove, Reticle, Tray, Place, WaterRice, Patrol, Rally };
 struct Finger {
     SDL_FingerID id; Vec2 start, pos, last; Clock::time_point down; Uint32 downTick{};
     int button{-1}; bool moved{}, world{}; enum { Tap, Pan, Box, Ghost, MinimapDrag } kind{Tap};
+    Act action{Act::None}; int value{-1};
 };
 // Ground feedback for an order: expanding rings plus a dropping arrow, as on the PC console.
 struct Marker { Vec3 at; float time; bool attack; int target{-1}; };
@@ -202,39 +222,21 @@ public:
         density_=platform.density();
         insets_=platform.insets();
         hudScale_=float(match.args.hud)/100.f; left_=match.args.left; twist_=match.args.twist; invertPan_=match.args.invertPan;
-        constexpr int cellW=40, cellH=56;
-        canvas_=std::make_unique<Canvas>(cellW,cellH,platform.glyphs(cellW,cellH),platform.advances(cellH));
-        try {
-            skin_=std::make_unique<Skin>(platform.open("Interface/Interface.H2O"),*canvas_,w().players()[me()].clan);
-            loadArt();
-            for (auto& w : skin_->warnings) logWarn("hud_art_warning %s",w.c_str());
-            logInfo("hud_art clan=%s textures_ok=%d",skin_->clanName().c_str(),int(bool(art_.slot[0]) && bool(art_.stop)));
-        } catch (const std::exception& e) {
-            logWarn("hud_art fallback=text reason=%s",e.what());
-            skin_.reset();
-        }
-        renderer_=std::make_unique<Renderer>(m_.terrain.map,m_.terrain.tiles,m_.models);
-        renderer_->resize(w_,h_);
+        try { settings_=MobileSettings::decode(readMissionFile(privateStorage("mobile-settings.txt"))); }
+        catch (const std::exception& e) { logWarn("settings_load_failed %s",e.what()); }
+        loadGraphics();
         try {
             effects_=std::make_unique<EffectLibrary>(platform.open("Effects/Effects.H2O"),platform.open("Textures/Textures.H2O"));
             logInfo("%s","world_effects source=external_archives");
         } catch (const std::exception& e) { logWarn("world_effects unavailable reason=%s",e.what()); }
-        try {
-            Archive textures(platform.open("Textures/Textures.H2O"));
-            renderer_->setBloodDecal(decodeTga(textures.read("Decals/death_blood1.tga")));
-            logInfo("%s","blood_decal source=external_texture");
-        } catch (const std::exception&) {
-            try {
-                Archive effects(platform.open("Effects/Effects.H2O"));
-                renderer_->setBloodDecal(decodeTga(effects.read("death_blood1b.tga")));
-                logInfo("%s","blood_decal source=external_effect");
-            } catch (const std::exception&) { logInfo("%s","blood_decal source=procedural"); }
-        }
         if (match.args.audio) {
             audio_=std::make_unique<Audio>(m_.rules,[&](const std::string& p){ return os_.open(p); });
+            audio_->setVolumes(settings_.volume);
             logAudioWarnings();
         }
         for (auto& [type,key] : m_.catalog.modelOf) if (auto it=m_.models.find(key); it!=m_.models.end() && !it->second.vertices.empty()) unitModel_[type]=&it->second;
+        for (const auto& [type,art]:m_.catalog.projectileArt)
+            if (auto it=m_.models.find(art.modelKey); it!=m_.models.end() && !it->second.vertices.empty()) projectileModels_[type]=&it->second;
         if (auto it=m_.models.find("@rice"); it!=m_.models.end() && !it->second.vertices.empty()) riceModel_=&it->second;
         if (m_.catalog.horseWildType>=0 && unitModel_.count(m_.catalog.horseWildType)) horseModel_=unitModel_[m_.catalog.horseWildType];
         else if (m_.catalog.horseTrainedType>=0 && unitModel_.count(m_.catalog.horseTrainedType)) horseModel_=unitModel_[m_.catalog.horseTrainedType];
@@ -297,23 +299,23 @@ private:
     std::unique_ptr<EffectLibrary> effects_;
     std::set<std::string> loggedFx_;
     size_t effectWarningsLogged_{};
-    bool worldSprite(const char* name,Vec3 at,float width,float age,Color color={1,1,1,1},bool ground=false,uint32_t phase=0) {
+    bool worldSprite(const char* name,Vec3 at,float width,float age,Color color={1,1,1,1},bool ground=false,uint32_t phase=0,bool additive=false,Vec3 direction={}) {
         if (!effects_) return false;
         const auto* s=effects_->sprite(name);
-        bool drawn=s && renderer_->sprite(*s,at,width,age,color,ground,phase);
+        bool drawn=s && renderer_->sprite(*s,at,width,age,color,ground,phase,additive,direction);
         if (drawn && loggedFx_.insert(name).second) logInfo("world_sprite name=%s frames=%zu",name,s->frames.size());
         return drawn;
     }
-    bool effectFrame(int id,const std::string& fallback,Vec3 at,float width,float age,float alpha) {
+    bool effectFrame(int id,const std::string& fallback,Vec3 at,float width,float age,float alpha,bool trail=false,Vec3 direction={}) {
         if (!effects_) return false;
         std::string name=fallback;
         if (auto it=m_.rules.effects.find(id); it!=m_.rules.effects.end() && it->second.contains("FileName") &&
             !it->second.text("FileName").empty()) name=it->second.text("FileName");
         if (name.empty()) return false;
-        if (canonical(name).ends_with(".uva")) return worldSprite(name.c_str(),at,width,age,{1,1,1,alpha});
+        if (canonical(name).ends_with(".uva")) return worldSprite(name.c_str(),at,width,age,{1,1,1,alpha},false,0,trail,direction);
         const auto* layers=&effects_->effect(name);
         if (layers->empty() && name!=fallback && !fallback.empty()) {
-            if (canonical(fallback).ends_with(".uva")) return worldSprite(fallback.c_str(),at,width,age,{1,1,1,alpha});
+            if (canonical(fallback).ends_with(".uva")) return worldSprite(fallback.c_str(),at,width,age,{1,1,1,alpha},false,0,trail,direction);
             name=fallback;
             layers=&effects_->effect(name);
         }
@@ -333,7 +335,8 @@ private:
         bool drawn=false; size_t i=0;
         for (const auto* asset:*layers) {
             if (i>=8) break;
-            for (auto& particle:sampleEmitter(emitter,age,uint32_t(i+1),3)) {
+            if (trail) drawn=renderer_->sprite(*asset,at,width,age,{1,1,1,alpha},false,uint32_t(i),true,direction) || drawn;
+            else for (auto& particle:sampleEmitter(emitter,age,uint32_t(i+1),3)) {
                 Vec3 p=at+particle.offset*width+Vec3{0,0,.25f+float(i)*.13f};
                 drawn=renderer_->sprite(*asset,p,width*particle.scale,particle.age,{1,1,1,alpha*particle.alpha},false,particle.phase) || drawn;
             }
@@ -360,10 +363,15 @@ private:
             else logWarn("audio_warning %s",warning.c_str());
         }
     }
-    std::map<int,const Model*> unitModel_, buildingModel_;
+    std::map<int,const Model*> unitModel_, buildingModel_, projectileModels_;
+    std::set<std::pair<int,bool>> projectileVisualLogged_;
     Camera cam_;
     std::vector<int> selection_, boxPeasants_;
-    std::array<std::vector<int>,5> groups_;
+    ControlGroups groups_;
+    AttackAlerts alerts_;
+    MobileSettings settings_;
+    bool settingsOpen_{};
+    float fps_{};
     std::vector<Button> buttons_;
     std::map<SDL_FingerID,Finger> fingers_;
     Mode mode_{Mode::Normal};
@@ -406,7 +414,7 @@ private:
     int me() const { return std::clamp(m_.args.localPlayer,0,std::max(0,int(w().players().size())-1)); }
 
     void reset() {
-        selection_.clear(); boxPeasants_.clear(); for (auto& g : groups_) g.clear();
+        selection_.clear(); boxPeasants_.clear(); groups_.clear(); alerts_={}; settingsOpen_=false;
         mode_=Mode::Normal; force_=false; paused_=false; boxMode_=false; prev_.clear(); fx_.clear(); overLogged_=false;
         bloodBursts_.clear(); buildingHits_.clear(); bloodHits_=bloodPools_=0;
         earlyConstruction_.clear();
@@ -421,13 +429,56 @@ private:
         missionCues();
         renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
     }
+    void loadGraphics() {
+        // Release stale names before allocating new ones in the recovered context.
+        renderer_.reset(); skin_.reset(); sprites_.clear(); art_={}; chrome_={}; canvas_.reset();
+        constexpr int cellW=40, cellH=56;
+        canvas_=std::make_unique<Canvas>(cellW,cellH,os_.glyphs(cellW,cellH),os_.advances(cellH));
+        try {
+            skin_=std::make_unique<Skin>(os_.open("Interface/Interface.H2O"),*canvas_,w().players()[me()].clan);
+            loadArt();
+            for (auto& warning:skin_->warnings) logWarn("hud_art_warning %s",warning.c_str());
+            logInfo("hud_art clan=%s textures_ok=%d",skin_->clanName().c_str(),int(bool(art_.slot[0]) && bool(art_.stop)));
+        } catch (const std::exception& e) {
+            logWarn("hud_art fallback=text reason=%s",e.what()); skin_.reset();
+        }
+        renderer_=std::make_unique<Renderer>(m_.terrain.map,m_.terrain.tiles,m_.models);
+        renderer_->resize(w_,h_);
+        try {
+            Archive textures(os_.open("Textures/Textures.H2O"));
+            renderer_->setBloodDecal(decodeTga(textures.read("Decals/death_blood1.tga")));
+            logInfo("%s","blood_decal source=external_texture");
+        } catch (const std::exception&) {
+            try {
+                Archive effects(os_.open("Effects/Effects.H2O"));
+                renderer_->setBloodDecal(decodeTga(effects.read("death_blood1b.tga")));
+                logInfo("%s","blood_decal source=external_effect");
+            } catch (const std::exception&) { logInfo("%s","blood_decal source=procedural"); }
+        }
+        renderer_->fog(w().fog(me()),w().fogWidth(),w().fogHeight());
+    }
     void toast(const std::string& s) { toast_=s; toastUntil_=clock_+2.8f; }
+    void persistSettings() {
+        try { writeMissionFile(privateStorage("mobile-settings.txt"),settings_.encode()); }
+        catch (const std::exception& e) { logWarn("settings_save_failed %s",e.what()); }
+    }
+    float sliderValue(int i) const {
+        return i<4 ? settings_.volume[size_t(i)] : ((i==4 ? settings_.pan : settings_.zoom)-.5f)/1.5f;
+    }
+    void slide(const Button& b,float x) {
+        if (b.value<0 || b.value>5) return;
+        float value=std::clamp((x-b.x-b.w*.10f)/(b.w*.80f),0.f,1.f);
+        if (b.value<4) settings_.volume[b.value]=value;
+        else if (b.value==4) settings_.pan=.5f+1.5f*value;
+        else settings_.zoom=.5f+1.5f*value;
+        if (audio_) audio_->setVolumes(settings_.volume);
+    }
     void issue(Command c) {
         c.player=me();
         if (m_.args.lan && m_.args.lan->active()) {
             m_.args.lan->queueLocalCommand(c);
         } else {
-            if (m_.campaign && !w().over()) m_.missionJournal.push_back({w().tick(),c});
+            if (!w().over()) m_.missionJournal.push_back({w().tick(),c});
             w().issue(c);
         }
         ++commands_;
@@ -501,7 +552,21 @@ private:
         Vec2 c{}; int n=0;
         for (int id : ids) if (auto* e=w().get(id)) { c.x+=e->pos.x; c.y+=e->pos.y; ++n; }
         if (!n) return;
-        cam_.focus={c.x/n,c.y/n,0}; cam_.clamp(m_.terrain.map);
+        cam_.focus={c.x/n,c.y/n,m_.terrain.map.floor(c.x/n,c.y/n)}; cam_.clamp(m_.terrain.map);
+    }
+    void setRally(Vec2 at) {
+        auto* b=selectedBuilding(); if (!b || !mine(*b)) { mode_=Mode::Normal; return; }
+        int resource=int(Resource::None);
+        for (const auto& r:w().rice()) if (r.active && (r.owner<0 || r.owner==me()) &&
+            std::hypot(r.pos.x-at.x,r.pos.y-at.y)<3.f) { resource=int(Resource::Rice); break; }
+        if (resource==int(Resource::None)) {
+            int x=Grid::cellOf(at.x), y=Grid::cellOf(at.y);
+            if (w().grid().water(x,y)) resource=int(Resource::Water);
+            for (const auto& e:w().entities()) if (e.alive && e.owner==me() && e.complete && e.kind==Kind::Building &&
+                m_.catalog.building(e.type).well && std::hypot(e.pos.x-at.x,e.pos.y-at.y)<5.f) resource=int(Resource::Water);
+        }
+        issue({Command::SetRally,0,{},at,b->id,resource}); mode_=Mode::Normal;
+        toast("Rally point set");
     }
     void minimapColors();
     bool trainingDestination(const Entity& building) const {
@@ -662,8 +727,19 @@ void Game::layout() {
         return;
     }
     if (paused_) {
-        float bh=std::min(U*.92f,(B-T)*.095f), step=bh*1.1f;
-        float bw=std::min(6.4f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY-step*(m_.campaign?3.35f:2.85f);
+        if (settingsOpen_) {
+            float bw=std::min(4.2f*U,(R-L)*.41f), bh=std::min(U*1.05f,(B-T)*.12f);
+            float gap=U*.20f, y=midY-1.5f*(bh+gap), x=midX-bw-gap*.5f;
+            const char* labels[]={"Master","SFX","Music","Dialogue","Pan sensitivity","Zoom sensitivity"};
+            for (int i=0;i<6;++i) add(Act::Slider,i,x+(i%2)*(bw+gap),y+(i/2)*(bh+gap),bw,bh,labels[i]);
+            y+=3*(bh+gap);
+            add(Act::Fps,-1,x,y,bw,bh,settings_.fps?"FPS: on":"FPS: off",settings_.fps).look=Look::Pill;
+            add(Act::TestDialogue,-1,x+bw+gap,y,bw,bh,"Test dialogue",false,bool(audio_)).look=Look::Pill;
+            add(Act::SettingsBack,-1,midX-bw*.5f,y+bh+gap,bw,bh,"Back").look=Look::Pill;
+            return;
+        }
+        float bh=std::min(U*.92f,(B-T)*.077f), step=bh*1.1f;
+        float bw=std::min(6.4f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY-step*3.25f;
         add(Act::Resume,-1,x,y,bw,bh,"Resume").look=Look::Pill; y+=step;
         add(Act::Restart,-1,x,y,bw,bh,"Restart").look=Look::Pill; y+=step;
         add(Act::HudDown,-1,x,y,bw*.48f,bh,"HUD -").look=Look::Pill;
@@ -671,7 +747,15 @@ void Game::layout() {
         add(Act::LeftHand,-1,x,y,bw*.48f,bh,left_ ? "Left-hand on" : "Left-hand off",left_).look=Look::Pill;
         add(Act::Twist,-1,x+bw*.52f,y,bw*.48f,bh,twist_ ? "Twist on" : "Twist off",twist_).look=Look::Pill; y+=step;
         add(Act::InvertPan,-1,x,y,bw,bh,invertPan_ ? "Invert Pan: on" : "Invert Pan: off",invertPan_).look=Look::Pill; y+=step;
-        if (m_.campaign) { add(Act::SaveMission,-1,x,y,bw,bh,"Save mission").look=Look::Pill; y+=step; }
+        add(Act::Settings,-1,x,y,bw,bh,"Settings").look=Look::Pill; y+=step;
+        if (!(m_.args.lan && m_.args.lan->active())) {
+            if (m_.campaign) add(Act::SaveMission,-1,x,y,bw,bh,"Save mission").look=Look::Pill;
+            else {
+                add(Act::SaveMission,-1,x,y,bw*.48f,bh,"Save").look=Look::Pill;
+                add(Act::LoadSkirmish,-1,x+bw*.52f,y,bw*.48f,bh,"Load").look=Look::Pill;
+            }
+            y+=step;
+        }
         add(Act::Exit,-1,x,y,bw,bh,m_.campaign?"Quit to missions":"Quit to setup").look=Look::Pill;
         return;
     }
@@ -681,16 +765,18 @@ void Game::layout() {
         auto& b=add(Act::Pause,-1,R-U*1.3f,T,U*1.3f,U,"II");
         b.icon=art_.menu; b.look=art_.menu ? Look::Tile : Look::Plain;
         if (twist_ || std::abs(cam_.yaw-defaultYaw)>.01f) iconButton(Act::North,-1,R-U*2.3f-G,T,U,art_.compass,"N");
+        if (alerts_.active(clock_))
+            add(Act::AttackAlert,-1,R-2.6f*U,T+U+G,2.6f*U,U*.62f,"Under attack!",true).look=Look::Chip;
     }
     // --- Top-left: control groups under the resource bar, Zen Master badges below them
     float groupsY=T+U*.62f+G;
-    for (int g=0;g<5;++g) {
-        int alive=0;
-        for (int id : groups_[g]) if (w().get(id)) ++alive;
+    for (int g=0;g<4;++g) {
+        auto group=groups_.recall(g,w(),me());
+        int alive=int(group.size());
         auto& b=add(Act::Group,g,L+g*U,groupsY,U,U*.8f,std::to_string(g+1));
         b.look=Look::Chip;
         if (alive) b.badge=std::to_string(alive);
-        b.on=alive && !selection_.empty() && groups_[g]==selection_;
+        b.on=alive && !selection_.empty() && group==selection_;
     }
     float zy=groupsY+U*.8f+P, zx=L;
     for (auto& e : w().entities()) {
@@ -739,7 +825,7 @@ void Game::layout() {
         bool ok=w().canPlace(me(),ghostType_,ghost_);
         put(Act::Confirm,-1,2,0,art_.build,"OK",ok,ok);
         put(Act::CancelMode,-1,0,0,art_.cancel,"X");
-    } else if (mode_==Mode::Reticle || mode_==Mode::AttackMove || mode_==Mode::WaterRice || mode_==Mode::Patrol) {
+    } else if (mode_==Mode::Reticle || mode_==Mode::AttackMove || mode_==Mode::WaterRice || mode_==Mode::Patrol || mode_==Mode::Rally) {
         if (mode_==Mode::WaterRice) put(Act::WaterRice,-1,1,0,art_.water,"Auto",true);
         put(Act::CancelMode,-1,0,0,art_.cancel,"Cancel");
     } else if (mode_==Mode::Tray) {
@@ -820,6 +906,9 @@ void Game::layout() {
         const auto& k=cat.building(building->type);
         int col=0, row=0;
         auto next=[&]{ if (++col>=cols) { col=0; ++row; } };
+        if (mine(*building) && building->complete && (k.hut || !k.slots.empty() || k.dockSpawn>=0)) {
+            put(Act::Rally,-1,col,row,{},"Rally",building->rallySet); next();
+        }
         std::set<int> outputs;
         for (const auto& slot : k.slots) {
             if (slot.input<0 || row>2 || !cat.units.contains(slot.output) || !outputs.insert(slot.output).second) continue;
@@ -1138,7 +1227,7 @@ void Game::drawWorld() {
         if (um && um->rig) {
             const auto& clip=um->rig->clip(e.anim);
             if (e.anim==Anim::Melee || e.anim==Anim::Missile || e.anim==Anim::MntMelee || e.anim==Anim::MntMissile) {
-                anim=e.animTime*std::max(1.f,clip.duration/.9f);
+                anim=clip.duration*std::clamp(e.animTime/.9f,0.f,1.f);
             } else if (e.anim==Anim::Walk || e.anim==Anim::Run || e.anim==Anim::MntWalk || e.anim==Anim::MntRun || e.anim==Anim::RiceWalk || e.anim==Anim::WaterWalk) {
                 anim*=std::clamp(k.ground[size_t(world.ground(e.pos))],.4f,1.2f);
                 if ((e.anim==Anim::RiceWalk || e.anim==Anim::WaterWalk) && e.run && !e.exhausted) anim*=k.run/std::max(.01f,k.walk);
@@ -1234,23 +1323,38 @@ void Game::drawWorld() {
     }
     for (auto& s : world.projectiles()) {
         float f=s.flight>0 ? std::clamp((s.time+accumulator_)/s.flight,0.f,1.f) : 1;
-        auto posAt=[&](float u) {
-            Vec3 p=s.from+(s.to-s.from)*u;
-            p.z+=s.weapon.gravity*.08f*s.flight*s.flight*u*(1-u)*10;
-            return p;
-        };
-        Vec3 p=posAt(f);
+        Vec3 p=s.posAt(f), direction=s.direction(f);
         if (world.visible(me(),{p.x,p.y})) {
             bool fiery=s.weapon.fire>0 || s.weapon.damageClass==3 || s.weapon.damageClass==2;
             Color head=fiery ? Color{1.f,.48f,.1f,1} : (s.weapon.damageClass==4 ? Color{.65f,.45f,1.f,1} : Color{1.f,.92f,.65f,1});
-            int effect=-1;
-            if (auto it=m_.rules.projectiles.find(s.weapon.projectile);it!=m_.rules.projectiles.end() && it->second.contains("EffectInFlight"))
-                effect=it->second.integer("EffectInFlight");
-            if (!effectFrame(effect,"",p,fiery ? .85f : .5f,s.time,.95f) &&
-                !worldSprite(fiery ? "spark02.UVA" : "Arrow.UVA",p,fiery ? .6f : .5f,t,head))
-                renderer_->disc(p,fiery ? .26f : .18f,head,true);
-            if (f>0.06f && !worldSprite("spark02.UVA",posAt(f-0.06f),.35f,t,{head.r,head.g,head.b,.55f}))
-                renderer_->disc(posAt(f-0.06f),fiery ? .16f : .10f,{head.r,head.g,head.b,.55f},true);
+            auto art=m_.catalog.projectileArt.find(s.weapon.projectile);
+            auto mesh=projectileModels_.find(s.weapon.projectile);
+            if (mesh!=projectileModels_.end() && art!=m_.catalog.projectileArt.end()) {
+                DrawModel d{mesh->second,p,0,s.time,Anim::Idle};
+                d.shadow=false;
+                d.orientation=alignDirection(art->second.axis,direction);
+                renderer_->model(d);
+            } else renderer_->streak(p,direction,fiery ? .8f : .6f,fiery ? .18f : .10f,head);
+            if (art!=m_.catalog.projectileArt.end() && f>.02f) {
+                // Sample behind the head on the same arc. These additive
+                // frames cannot replace the projectile or drift above it.
+                float back=std::min(.12f,.12f/std::max(.05f,s.flight));
+                for (int i=1;i<=2;++i) {
+                    float u=f-back*i;
+                    if (u<0) break;
+                    Vec3 trail=s.posAt(u);
+                    if (!world.visible(me(),{trail.x,trail.y})) continue;
+                    int effect=art->second.inFlightEffect;
+                    if (effect<0 && art->second.artType==0) effect=art->second.artId;
+                    effectFrame(effect,"",trail,fiery ? .65f : .35f,std::max(0.f,s.time-(f-u)*s.flight),.6f/i,true,s.direction(u));
+                }
+            }
+            auto screen=project(p);
+            if (screen.x>=0 && screen.x<w_ && screen.y>=0 && screen.y<h_ &&
+                projectileVisualLogged_.emplace(s.weapon.projectile,direction.z>=0).second)
+                logInfo("projectile_visual type=%d mesh=%d yaw=%.3f pitch=%.3f launch=%.2f aim=%.2f screen=%.0f,%.0f world=%.2f,%.2f",s.weapon.projectile,
+                        int(mesh!=projectileModels_.end()),std::atan2(direction.y,direction.x),
+                        std::atan2(direction.z,std::hypot(direction.x,direction.y)),s.from.z,s.to.z,screen.x,screen.y,p.x,p.y);
         }
     }
     if (mode_==Mode::Place) {
@@ -1366,6 +1470,13 @@ void Game::drawMinimap(const Button& b) {
     const auto center=at({cam_.focus.x,cam_.focus.y});
     cv.disc(center.x,center.y,lw*1.5f,{0,0,0,.8f});
     cv.disc(center.x,center.y,lw*.85f,{1,1,.95f,1});
+    if (auto* bd=selectedBuilding(); bd && mine(*bd) && bd->rallySet) {
+        auto p=at(bd->rally); cv.disc(p.x,p.y,lw*3,{.2f,1.f,.7f,1});
+    }
+    if (alerts_.active(clock_)) {
+        auto p=at(alerts_.point); float r=lw*(3.f+3.f*(.5f+.5f*std::sin(clock_*7.f)));
+        cv.frame(p.x-r,p.y-r,r*2,r*2,lw*1.5f,{1,.2f,.12f,1});
+    }
 }
 
 // Authentic Battle Realms meters & progress bars:
@@ -1440,6 +1551,15 @@ void Game::drawResources(float L,float T) {
 void Game::drawButton(const Button& b) {
     auto& cv=*canvas_;
     const float F=font();
+    if (b.act==Act::Slider) {
+        float val=sliderValue(b.value), x=b.x+b.w*.1f, width=b.w*.8f, y=b.y+b.h*.69f;
+        cv.rect(b.x,b.y,b.w,b.h,{.09f,.07f,.05f,.9f});
+        cv.rect(x,y,width,b.h*.08f,{.35f,.31f,.24f,1});
+        cv.rect(x,y,width*val,b.h*.08f,{.95f,.77f,.34f,1});
+        cv.disc(x+width*val,y+b.h*.04f,b.h*.13f,{1,.94f,.65f,1});
+        std::string label=b.label+" "+std::to_string(int(std::lround((b.value<4?val:.5f+1.5f*val)*100)))+"%";
+        cv.text(x,b.y+b.h*.1f,label,std::min(F*.85f,b.h*.34f),{1,.9f,.7f,1}); return;
+    }
     if (b.act==Act::Confirm) {
         // A procedural checkmark plus ASCII label remains legible even when an
         // installed icon is missing or transparent. Geometry is the same hit box.
@@ -1469,17 +1589,23 @@ void Game::drawButton(const Button& b) {
         return;
     }
     if (b.look==Look::Chip) {
-        float s=std::min(b.w,b.h)*.64f, cx=b.x+b.w/2, cy=b.y+b.h/2;
+        bool numbered=b.act==Act::Group;
+        auto face=mobileChipFace(b.w,b.h,numbered);
+        float s=face.y, cx=b.x+b.w/2, cy=b.y+b.h/2;
         bool filled=!b.badge.empty();
-        cv.rect(cx-s/2,cy-s/2,s,s,b.on ? Rgba{.55f,.36f,.08f,.95f} : Rgba{.07f,.06f,.05f,filled ? .92f : .65f});
-        cv.frame(cx-s/2,cy-s/2,s,s,std::max(1.f,1.3f*density_),b.on ? Rgba{1,.88f,.45f,1} : Rgba{.82f,.66f,.34f,filled ? .95f : .55f});
-        if (b.value>=0 && b.value<5 && art_.group[size_t(b.value)]) {
+        cv.rect(cx-face.x/2,cy-face.y/2,face.x,face.y,b.on ? Rgba{.55f,.36f,.08f,.95f} : Rgba{.07f,.06f,.05f,filled ? .92f : .65f});
+        cv.frame(cx-face.x/2,cy-face.y/2,face.x,face.y,std::max(1.f,1.3f*density_),b.on ? Rgba{1,.88f,.45f,1} : Rgba{.82f,.66f,.34f,filled ? .95f : .55f});
+        if (numbered && b.value>=0 && b.value<5 && art_.group[size_t(b.value)]) {
             const auto& g=art_.group[size_t(b.value)];
             float gh=s*.82f, gw=gh*g.w/std::max(1.f,g.h);
             cv.image(g.tex,cx-gw/2,cy-gh/2,gw,gh,g.uv,filled ? Rgba{1,1,1,1} : Rgba{.75f,.75f,.75f,.78f});
         } else {
-            float fs=s*.72f, tw=cv.measure(b.label,fs);
-            cv.text(cx-tw/2,cy-fs*.62f,b.label,fs,filled ? Rgba{1,.94f,.78f,1} : Rgba{.85f,.8f,.68f,.75f});
+            float fs=s*(numbered ? .72f : .55f), tw=cv.measure(b.label,fs);
+            if (!numbered) {
+                fs*=std::min(1.f,std::max(1.f,face.x-8*density_)/std::max(1.f,tw));
+                tw=cv.measure(b.label,fs);
+            }
+            cv.text(cx-tw/2,cy-fs*.62f,b.label,fs,(filled||b.on) ? Rgba{1,.94f,.78f,1} : Rgba{.85f,.8f,.68f,.75f});
         }
         if (filled) {
             float bs=s*.42f, bw=std::max(bs*1.1f,cv.measure(b.badge,bs)+4*density_);
@@ -1765,7 +1891,7 @@ void Game::drawOverlay() {
     float px=std::max(safeL(),x0-U*.9f), right=std::min(safeR(),x1+U*.9f);
     float py=y0-head-U*.2f, pw=right-px, ph=std::min(safeB(),y1+U*.45f)-py;
     chrome_.panel(cv,px,py,pw,ph,density_,1.f,true);
-    std::string title=!over ? "Paused" : won ? "Victory" : "Defeat";
+    std::string title=!over ? (settingsOpen_?"Settings":"Paused") : won ? "Victory" : "Defeat";
     float ts=std::min(F*2.4f,head*.38f), tw=cv.measure(title,ts);
     float ty=py+U*.35f;
     if (over && won && chrome_.star) {
@@ -1779,7 +1905,7 @@ void Game::drawOverlay() {
     }
     cv.text(cx-tw*.5f+2,ty+2,title,ts,{0,0,0,.85f});
     cv.text(cx-tw*.5f,ty,title,ts,over && !won ? Rgba{1,.45f,.35f,1} : Rgba{1,.88f,.5f,1});
-    if (!over && m_.campaign && clock_<toastUntil_) {
+    if (!over && clock_<toastUntil_) {
         float fs=F*.85f;
         cv.text(cx-cv.measure(toast_,fs)*.5f,std::min(ty+ts*1.25f,y0-fs*1.2f),toast_,fs,{1,.9f,.65f,1});
     }
@@ -1810,6 +1936,15 @@ void Game::drawHud() {
     const float U=u(), P=pad(), F=font();
     auto& world=w();
     const auto& cat=m_.catalog;
+    if (auto* bd=selectedBuilding(); bd && mine(*bd) && bd->rallySet && !paused_) {
+        auto p=bd->rally; float z=m_.terrain.map.floor(p.x,p.y);
+        auto foot=project({p.x,p.y,z}), top=project({p.x,p.y,z+2.f});
+        if (top.x>=safeL() && top.x<=safeR() && top.y>=safeT() && top.y<=safeB()) {
+            std::array<float,4> clip={safeL(),safeT(),safeR(),safeB()};
+            cv.line(foot.x,foot.y,top.x,top.y,2*density_,{.2f,1,.7f,1},clip);
+            cv.rect(top.x,top.y,U*.28f,U*.15f,{.2f,1,.7f,1});
+        }
+    }
     if (m_.campaign && !world.over() && !paused_) for (const auto& z:m_.campaign->script().zones) {
         Vec2 p=m_.campaign->zoneCenter(z.id);
         if (!world.explored(me(),p)) continue;
@@ -1871,10 +2006,12 @@ void Game::drawHud() {
     }
     float L=safeL(), T=safeT();
     drawResources(L,T);
-    if (mode_==Mode::AttackMove || mode_==Mode::Reticle || mode_==Mode::Place || mode_==Mode::Tray || mode_==Mode::WaterRice || mode_==Mode::Patrol) {
+    if (settings_.fps) cv.text(w_*.52f,T+U*.7f,"FPS "+std::to_string(int(fps_+.5f)),F*.8f,{1,1,1,.9f});
+    if (mode_==Mode::AttackMove || mode_==Mode::Reticle || mode_==Mode::Place || mode_==Mode::Tray || mode_==Mode::WaterRice || mode_==Mode::Patrol || mode_==Mode::Rally) {
         std::string tip=mode_==Mode::AttackMove ? "Tap ground or minimap to attack-move" : mode_==Mode::Reticle ? (selectedBuilding() ? "Tap a sweep destination" : "Tap a target for the ability") :
                         mode_==Mode::WaterRice ? "Tap rice crops or fire to water (tap Auto for nearest)" :
                         mode_==Mode::Patrol ? "Tap ground or minimap for the patrol waypoint" :
+                        mode_==Mode::Rally ? "Tap ground, rice or water for rally point" :
                         mode_==Mode::Tray ? "Choose a building" : "Drag to place, then confirm";
         float tw=cv.measure(tip,F)+2*P;
         float ty=T+U*1.75f;
@@ -2048,6 +2185,7 @@ void Game::command(Vec2 p,int target,bool forced) {
 
 void Game::tapWorld(Vec2 p,bool doubleTap) {
     auto g=ground(p);
+    if (mode_==Mode::Rally) { setRally({g.x,g.y}); return; }
     if (mode_==Mode::Place) { ghost_={g.x,g.y}; return; }
     if (mode_==Mode::Patrol) {
         issue({Command::Patrol,0,selectedUnits(),{g.x,g.y}}); mark(p,false,-1);
@@ -2091,12 +2229,10 @@ void Game::tapWorld(Vec2 p,bool doubleTap) {
             return;
         }
         if (doubleTap) {
-            std::vector<int> same;
-            for (auto& e : w().entities()) {
-                if (!e.alive || e.hidden || !mine(e) || e.kind!=Kind::Unit || e.type!=t->type) continue;
+            auto same=visibleSameType(w(),me(),t->type,[&](const Entity& e) {
                 auto s=project({e.pos.x,e.pos.y,e.z});
-                if (s.x>=0 && s.y>=0 && s.x<=w_ && s.y<=h_) same.push_back(e.id);
-            }
+                return s.x>=0 && s.y>=0 && s.x<=w_ && s.y<=h_;
+            });
             select(same,false);
             return;
         }
@@ -2198,7 +2334,17 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     auto units=selectedUnits();
     switch (b.act) {
     case Act::Pause: paused_=true; if (audio_) audio_->pause(true); break;
-    case Act::Resume: paused_=false; if (audio_) audio_->pause(false); break;
+    case Act::Resume: settingsOpen_=false; paused_=false; if (audio_) audio_->pause(false); break;
+    case Act::Settings: settingsOpen_=true; if (audio_) audio_->pause(false); break;
+    case Act::SettingsBack: settingsOpen_=false; persistSettings(); if (audio_) audio_->pause(true); break;
+    case Act::Fps: settings_.fps=!settings_.fps; persistSettings(); break;
+    case Act::TestDialogue:
+        if (audio_) audio_->dialogue([&](const std::string& p){return os_.open(p);},"Sound/Dialogue/Dragon_Dialogue.H2O","");
+        break;
+    case Act::Rally: mode_=Mode::Rally; break;
+    case Act::AttackAlert: {
+        auto p=alerts_.point; cam_.focus={p.x,p.y,m_.terrain.map.floor(p.x,p.y)}; cam_.clamp(m_.terrain.map); alerts_.dismiss(); break;
+    }
     case Act::Restart: m_.restart(); reset(); if (audio_) audio_->pause(false); break;
     case Act::Exit: toMenu_=true; break;
     case Act::HudUp: case Act::HudDown:
@@ -2209,9 +2355,8 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     case Act::InvertPan: invertPan_=!invertPan_; m_.args.invertPan=invertPan_; os_.saveSettings(int(std::lround(hudScale_*100)),left_,twist_,invertPan_); break;
     case Act::North: cam_.yaw=defaultYaw; break;
     case Act::Group: {
-        auto& g=groups_[b.value];
-        if (longPress) { g=selection_; toast("Group "+std::to_string(b.value+1)+" set ("+std::to_string(g.size())+")"); break; }
-        std::erase_if(g,[&](int id){ return !w().get(id); });
+        if (longPress) { groups_.assign(b.value,w(),me(),selection_); toast("Group "+std::to_string(b.value+1)+" set ("+std::to_string(groups_.recall(b.value,w(),me()).size())+")"); break; }
+        auto g=groups_.recall(b.value,w(),me());
         select(g,!doubleTap);
         if (doubleTap) center(g);
         break;
@@ -2323,8 +2468,24 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
     case Act::Objectives: objectivesOpen_=!objectivesOpen_; logInfo("mission_objectives_open value=%d",int(objectivesOpen_)); break;
     case Act::DismissDialogue: dialogue_.reset(); if (audio_) audio_->stopDialogue(); logInfo("%s","mission_dialogue_skipped"); missionCues(); break;
     case Act::SaveMission:
-        try { m_.saveMission(); toast("Mission saved"); }
+        try { m_.saveMission(); toast(m_.campaign?"Mission saved":"Skirmish saved"); }
         catch (const std::exception& e) { toast("Save failed"); logWarn("mission_save_failed %s",e.what()); }
+        break;
+    case Act::LoadSkirmish:
+        try {
+            const auto saved=decodeMissionSave(readMissionFile(privateStorage("skirmish.save")));
+            const auto cfg=skirmishConfig(saved);
+            require(cfg.map==m_.skirmish.map && cfg.profile==m_.skirmish.profile &&
+                    cfg.encode()==m_.skirmish.encode(),"Use Resume skirmish from title for a different match");
+            auto replacement=std::make_unique<World>(m_.catalog,m_.terrain.map,cfg.setup);
+            std::vector<Brain> brains;
+            for (const auto& p:replacement->players()) if (p.ai)
+                brains.emplace_back(p.id,p.id==0?m_.ownProfile:m_.enemyProfile,Difficulty(cfg.difficulty));
+            replaySkirmish(saved,cfg,*replacement,brains);
+            m_.world=std::move(replacement); m_.brains=std::move(brains); m_.missionJournal=saved.commands;
+            accumulator_=0; reset(); if (audio_) audio_->pause(false);
+            logInfo("skirmish_restored tick=%llu hash=%llu",(unsigned long long)w().tick(),(unsigned long long)w().stateHash());
+        } catch (const std::exception& e) { toast("Load failed: open saved game from title"); logWarn("skirmish_resume_failed %s",e.what()); }
         break;
     case Act::CallPeasant: if (auto* bd=selectedBuilding()) issue({Command::CallPeasant,0,{},bd->pos,bd->id,b.value}); break;
     case Act::Summon: if (auto* bd=selectedBuilding()) issue({Command::Summon,0,{},bd->pos,bd->id,b.value}); break;
@@ -2344,7 +2505,9 @@ void Game::finger(const SDL_Event& e) {
     if (e.type==SDL_FINGERDOWN) {
         Finger f{t.fingerId,p,p,p,now,t.timestamp};
         for (int i=int(buttons_.size())-1;i>=0;--i) if (buttons_[i].hit(p.x,p.y)) { f.button=i; break; }
+        if (f.button>=0) { f.action=buttons_[f.button].act; f.value=buttons_[f.button].value; }
         if (f.button>=0 && buttons_[f.button].act==Act::Multi) { multiHeld_=true; multiFinger_=int(t.fingerId); }
+        if (f.button>=0 && buttons_[f.button].act==Act::Slider) slide(buttons_[f.button],p.x);
         pressedButton_=f.button;
         if (f.button>=0 && buttons_[f.button].act==Act::Minimap) f.kind=Finger::MinimapDrag;
         f.world=f.button<0;
@@ -2364,6 +2527,10 @@ void Game::finger(const SDL_Event& e) {
         f.last=f.pos; f.pos=p;
         float slop=10.f*density_;
         if (std::hypot(p.x-f.start.x,p.y-f.start.y)>slop) f.moved=true;
+        if (f.action==Act::Slider) {
+            for (const auto& b:buttons_) if (b.act==f.action && b.value==f.value) { slide(b,p.x); break; }
+            return;
+        }
         if (f.kind==Finger::MinimapDrag && f.moved) {
             for (const auto& b : buttons_) if (b.act==Act::Minimap) { focusMinimap(b,p,false); break; }
             return;
@@ -2380,8 +2547,9 @@ void Game::finger(const SDL_Event& e) {
             float s0=std::hypot(pa.x-pb.x,pa.y-pb.y), s1=std::hypot(na.x-nb.x,na.y-nb.y);
             cam_.aspect=float(w_)/float(h_);
             Vec3 anchor=cam_.toGround(norm(c0),m_.terrain.map);
-            Vec2 target=invertPan_ ? Vec2{2*c0.x-c1.x,2*c0.y-c1.y} : c1;
-            if (s0>8 && s1>8) cam_.zoom(s1/s0);
+            float pan=(invertPan_?-1.f:1.f)*settings_.pan;
+            Vec2 target{c0.x+(c1.x-c0.x)*pan,c0.y+(c1.y-c0.y)*pan};
+            if (s0>8 && s1>8) cam_.zoom(std::pow(s1/s0,settings_.zoom));
             if (twist_) {
                 float a0=std::atan2(pb.y-pa.y,pb.x-pa.x), a1=std::atan2(nb.y-na.y,nb.x-na.x);
                 float d=a1-a0; if (d>kPi) d-=2*kPi; if (d<-kPi) d+=2*kPi;
@@ -2396,7 +2564,11 @@ void Game::finger(const SDL_Event& e) {
             float heldBeforeMove=float(t.timestamp-f.downTick)/1000.f;
             f.kind=(boxMode_ || heldBeforeMove>=0.22f) ? Finger::Box : Finger::Pan;
         }
-        if (f.kind==Finger::Pan) { cam_.aspect=float(w_)/float(h_); cam_.pan(norm(invertPan_ ? p : before),norm(invertPan_ ? before : p),m_.terrain.map); }
+        if (f.kind==Finger::Pan) {
+            cam_.aspect=float(w_)/float(h_);
+            float pan=(invertPan_?-1.f:1.f)*settings_.pan;
+            cam_.pan(norm(before),norm({before.x+(p.x-before.x)*pan,before.y+(p.y-before.y)*pan}),m_.terrain.map);
+        }
         if (f.kind==Finger::Box) marquee_=std::pair{f.start,p};
         return;
     }
@@ -2407,18 +2579,21 @@ void Game::finger(const SDL_Event& e) {
     if (int(done.id)==multiFinger_) { multiHeld_=false; multiFinger_=-1; }
     float held=float(t.timestamp-done.downTick)/1000.f;
     if (done.button>=0) {
-        if (size_t(done.button)>=buttons_.size()) return;
-        auto b=buttons_[done.button];
+        auto hit=std::find_if(buttons_.begin(),buttons_.end(),[&](const Button& b){return b.act==done.action && b.value==done.value;});
+        if (hit==buttons_.end()) return;
+        auto b=*hit;
+        if (b.act==Act::Slider) { slide(b,p.x); persistSettings(); return; }
         if (b.act==Act::Minimap) {
             if (done.moved) { focusMinimap(b,p,true); return; }
             Vec2 at; minimapPoint(b,p,at);
-            if (mode_==Mode::Reticle && selectedBuilding()) {
+            if (mode_==Mode::Rally) setRally(at);
+            else if (mode_==Mode::Reticle && selectedBuilding()) {
                 const auto* bd=selectedBuilding();
                 issue({Command::UseAbility,0,{},at,bd->id,m_.catalog.building(bd->type).dockAbility});
                 mode_=Mode::Normal;
             } else if (mode_==Mode::Patrol && !selectedUnits().empty()) {
                 issue({Command::Patrol,0,selectedUnits(),at}); mode_=Mode::Normal; voice(SoundBank::Voice::Walk);
-            } else if (!done.moved && held>=.5f && !selectedUnits().empty()) {
+            } else if (!done.moved && (held>=.5f || force_) && !selectedUnits().empty()) {
                 Command c{mode_==Mode::AttackMove ? Command::AttackMove : Command::Move,0,selectedUnits(),at};
                 c.force=force_; issue(c); mode_=Mode::Normal; voice(SoundBank::Voice::Walk);
             } else if (mode_==Mode::AttackMove && !selectedUnits().empty()) {
@@ -2426,9 +2601,9 @@ void Game::finger(const SDL_Event& e) {
             } else focusMinimap(b,p,true);
             return;
         }
-        if (!b.hit(p.x,p.y) && done.moved) return;
-        bool dbl=lastTap_.act==b.act && lastTap_.value==b.value && std::chrono::duration<float>(now-lastTap_.when).count()<.32f;
-        lastTap_={b.act,b.value,-1,p,now};
+        if (!b.hit(p.x,p.y)) return;
+        bool dbl=held<.5f && lastTap_.act==b.act && lastTap_.value==b.value && std::chrono::duration<float>(now-lastTap_.when).count()<.32f;
+        if (held>=.5f) lastTap_={}; else lastTap_={b.act,b.value,-1,p,now};
         activate(b,dbl,held>=.5f);
         return;
     }
@@ -2436,9 +2611,10 @@ void Game::finger(const SDL_Event& e) {
     if (done.kind==Finger::Box) { boxSelect(done.start,done.pos,multiHeld_); marquee_.reset(); boxMode_=false; return; }
     if (done.kind!=Finger::Tap || done.moved) { marquee_.reset(); return; }
     if (!fingers_.empty() && std::any_of(fingers_.begin(),fingers_.end(),[](auto& x){ return x.second.world; })) return;
-    bool dbl=lastTap_.act==Act::None && std::hypot(lastTap_.at.x-p.x,lastTap_.at.y-p.y)<30*density_ &&
+    int entity=pick(p);
+    bool dbl=lastTap_.act==Act::None && lastTap_.entity==entity && std::hypot(lastTap_.at.x-p.x,lastTap_.at.y-p.y)<30*density_ &&
              std::chrono::duration<float>(now-lastTap_.when).count()<.32f;
-    lastTap_={Act::None,-2,-1,p,now};
+    lastTap_={Act::None,-2,entity,p,now};
     tapWorld(p,dbl);
 }
 
@@ -2448,7 +2624,7 @@ void Game::mouse(const SDL_Event& e) {
     auto scale=[&](int x,int y){ return Vec2{float(x)*w_/std::max(1,lw),float(y)*h_/std::max(1,lh)}; };
     const Uint8* keys=SDL_GetKeyboardState(nullptr);
     bool shift=keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
-    if (e.type==SDL_MOUSEWHEEL) { if (e.wheel.which!=SDL_TOUCH_MOUSEID) cam_.zoom(e.wheel.y>0 ? 1.12f : 1/1.12f); return; }
+    if (e.type==SDL_MOUSEWHEEL) { if (e.wheel.which!=SDL_TOUCH_MOUSEID) cam_.zoom(std::pow(e.wheel.y>0 ? 1.12f : 1/1.12f,settings_.zoom)); return; }
     if (e.type==SDL_MOUSEBUTTONDOWN) {
         if (e.button.which==SDL_TOUCH_MOUSEID) return;
         Vec2 p=scale(e.button.x,e.button.y);
@@ -2459,6 +2635,7 @@ void Game::mouse(const SDL_Event& e) {
         if (e.motion.which==SDL_TOUCH_MOUSEID) return;
         Vec2 p=scale(e.motion.x,e.motion.y);
         if (e.motion.state&SDL_BUTTON_LMASK) for (const auto& b : buttons_) {
+            if (b.act==Act::Slider && b.hit(mouseDown_.x,mouseDown_.y)) { slide(b,p.x); return; }
             if (b.act==Act::Minimap && b.hit(mouseDown_.x,mouseDown_.y)) { focusMinimap(b,p,false); return; }
         }
         if (e.motion.state&SDL_BUTTON_MMASK) { cam_.aspect=float(w_)/float(h_); auto before=scale(e.motion.x-e.motion.xrel,e.motion.y-e.motion.yrel); cam_.pan(norm(invertPan_ ? p : before),norm(invertPan_ ? before : p),m_.terrain.map); }
@@ -2469,7 +2646,17 @@ void Game::mouse(const SDL_Event& e) {
         if (e.button.which==SDL_TOUCH_MOUSEID) return;
         Vec2 p=scale(e.button.x,e.button.y);
         if (e.button.button==SDL_BUTTON_LEFT) {
-            for (const auto& b : buttons_) if (b.act==Act::Minimap && b.hit(mouseDown_.x,mouseDown_.y)) { focusMinimap(b,p,true); return; }
+            for (const auto& b : buttons_) if (b.hit(mouseDown_.x,mouseDown_.y)) {
+                if (b.act==Act::Slider) { slide(b,p.x); persistSettings(); return; }
+                if (b.act==Act::Minimap) {
+                    Vec2 at; minimapPoint(b,p,at);
+                    if (std::hypot(p.x-mouseDown_.x,p.y-mouseDown_.y)>6) focusMinimap(b,p,true);
+                    else if (mode_==Mode::Rally) setRally(at);
+                    else if (mode_==Mode::AttackMove || force_) { Command c{mode_==Mode::AttackMove?Command::AttackMove:Command::Move,0,selectedUnits(),at}; c.force=force_; issue(c); mode_=Mode::Normal; }
+                    else focusMinimap(b,p,true);
+                    return;
+                }
+            }
             if (mouseDrag_) { boxSelect(mouseDown_,p,shift); marquee_.reset(); mouseDrag_=false; return; }
             for (int i=int(buttons_.size())-1;i>=0;--i) if (buttons_[i].hit(p.x,p.y)) {
                 auto b=buttons_[i];
@@ -2489,7 +2676,7 @@ void Game::mouse(const SDL_Event& e) {
             multiHeld_=keep;
         } else if (e.button.button==SDL_BUTTON_RIGHT) {
             for (auto& b : buttons_) if (b.act==Act::Minimap && b.hit(p.x,p.y)) {
-                Vec2 at; minimapPoint(b,p,at); issue({Command::Move,0,selectedUnits(),at}); return;
+                Vec2 at; minimapPoint(b,p,at); Command c{mode_==Mode::AttackMove?Command::AttackMove:Command::Move,0,selectedUnits(),at}; c.force=force_; issue(c); mode_=Mode::Normal; return;
             }
             if (mode_==Mode::Place || mode_==Mode::Reticle || mode_==Mode::AttackMove || mode_==Mode::Patrol) { mode_=Mode::Normal; return; }
             command(p,pick(p),false);
@@ -2504,12 +2691,14 @@ void Game::key(const SDL_Event& e) {
     auto units=selectedUnits();
     auto press=[&](Act a){ for (auto& b : buttons_) if (b.act==a) { activate(b,false,false); return; } };
     if (k==SDLK_AC_BACK || k==SDLK_ESCAPE) {
-        if (mode_!=Mode::Normal) mode_=Mode::Normal;
+        if (settingsOpen_) { settingsOpen_=false; persistSettings(); if (audio_) audio_->pause(true); }
+        else if (mode_!=Mode::Normal) mode_=Mode::Normal;
         else if (paused_) { paused_=false; if (audio_) audio_->pause(false); }
         else { paused_=true; if (audio_) audio_->pause(true); }
         return;
     }
-    if (k>=SDLK_1 && k<=SDLK_5) {
+    if (paused_ || w().over()) return;
+    if (k>=SDLK_1 && k<=SDLK_4) {
         int g=int(k-SDLK_1);
         Button b{Act::Group,g};
         activate(b,false,ctrl);
@@ -2559,6 +2748,18 @@ void Game::events() {
         };
         const auto feedback=inspectEventFeedback(world,m_.terrain.map,ev,viewer);
         if (feedback.issue) { report(feedback.issue); continue; }
+        if (ev.type==Event::Damage) {
+            const auto* subject=feedback.subject;
+            if (!world.isEnemy(viewer,subject->owner) && !subject->hidden) {
+                auto p=project({ev.pos.x,ev.pos.y,feedback.ground+1.f});
+                bool away=p.x<0 || p.y<0 || p.x>float(w_) || p.y>float(h_);
+                if (alerts_.notify(clock_,ev.pos,away,ev.damage)) {
+                    if (audio_) audio_->abilityCue(Audio::AbilityCue::Warning);
+                    logInfo("under_attack entity=%d point=%.1f,%.1f",ev.entity,ev.pos.x,ev.pos.y);
+                }
+            }
+            continue;
+        }
         auto cue=[&](Audio::AbilityCue kind) {
             auto& next=lastAbilityCue_[size_t(kind)];
             if (audio_ && (feedback.visible || ev.player==viewer) && clock_>=next) {
@@ -2725,8 +2926,14 @@ void Game::events() {
                     if (fx_.size()<48 && it->second.contains("EffectLaunch")) {
                         int asset=it->second.integer("EffectLaunch");
                         const auto* unit=world.entityRecord(ev.entity);
-                        if (asset>=0 && unit) fx_.push_back({{ev.pos.x,ev.pos.y,unit->z+1.3f},clock_,.45f,.6f,{1,1,1,.9f},false,
-                            Renderer::AbilityVisual::Aura,asset,""});
+                        if (asset>=0 && unit && unit->kind==Kind::Unit) {
+                            auto k=m_.catalog.units.find(unit->type);
+                            if (k!=m_.catalog.units.end()) {
+                                Vec3 launch{ev.pos.x,ev.pos.y,unit->z+std::max(k->second.releaseHeight,weapon.launchHeight)+(unit->mounted?.85f:0.f)};
+                                for (const auto& shot:world.projectiles()) if (shot.source==ev.entity && shot.weapon.type==ev.value && shot.time<=Dt*1.1f) { launch=shot.from; break; }
+                                fx_.push_back({launch,clock_,.45f,.6f,{1,1,1,.9f},false,Renderer::AbilityVisual::Aura,asset,""});
+                            }
+                        }
                     }
                 }
             }
@@ -2818,19 +3025,37 @@ Game::Outcome Game::run() {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) { done=true; break; }
-            if (e.type==SDL_APP_WILLENTERBACKGROUND) { active=false; fingers_.clear(); if (audio_) audio_->pause(true); }
+            if (e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_APP_DIDENTERBACKGROUND) {
+                if (active) {
+                    active=false; fingers_.clear(); marquee_.reset(); pressedButton_=-1; multiHeld_=false; multiFinger_=-1;
+                    if (audio_) audio_->pause(true); persistSettings();
+                    if (!w().over() && !(m_.args.lan && m_.args.lan->active())) try {
+                        m_.saveMission(); logInfo("suspend_checkpoint tick=%llu",(unsigned long long)w().tick());
+                    } catch (const std::exception& ex) { logWarn("suspend_checkpoint_failed %s",ex.what()); }
+                }
+            }
             else if (e.type==SDL_APP_DIDENTERFOREGROUND) {
-                active=true; previous=Clock::now(); insets_=os_.insets(); if (audio_ && !paused_) audio_->pause(false);
+                active=true; previous=window=Clock::now(); frames.clear(); insets_=os_.insets();
+                SDL_GL_GetDrawableSize(window_,&w_,&h_);
+                if (SDL_GL_GetCurrentContext() && w_>0 && h_>0) {
+                    if (!renderer_->valid() || !canvas_->valid()) { loadGraphics(); logInfo("%s","gles_resources_recovered"); }
+                    renderer_->resize(w_,h_);
+                }
+                if (audio_ && (!paused_ || settingsOpen_)) { audio_->pump(); audio_->pause(false); }
+                logInfo("foreground_resume tick=%llu viewport=%dx%d",(unsigned long long)w().tick(),w_,h_);
             } else if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) {
                 SDL_GL_GetDrawableSize(window_,&w_,&h_); renderer_->resize(w_,h_); insets_=os_.insets();
-            } else handle(e);
+            } else if (active) handle(e);
         }
         if (done) break;
         if (!active) { SDL_Delay(30); continue; }
+        if (w_<=0 || h_<=0 || !SDL_GL_GetCurrentContext()) { SDL_Delay(30); continue; }
+        if (!renderer_->valid() || !canvas_->valid()) { loadGraphics(); logInfo("%s","gles_resources_recovered"); }
         auto now=Clock::now();
         float dt=std::min(.1f,std::chrono::duration<float>(now-previous).count());
         previous=now; clock_+=dt;
         stage("simulate",[&]{ simulate(dt); });
+        if (audio_ && (!paused_ || settingsOpen_)) audio_->pump();
         cam_.aspect=float(w_)/float(h_);
         stage("layout",[&]{ layout(); });
         stage("draw_world",[&]{ drawWorld(); });
@@ -2881,7 +3106,9 @@ Game::Outcome Game::run() {
         if (elapsed>=5) {
             size_t n=frames.size();
             std::vector<float> sorted=frames; std::nth_element(sorted.begin(),sorted.begin()+(n-1)*95/100,sorted.end());
-            logInfo("frames=%zu seconds=%.2f fps=%.1f p95_ms=%.1f entities=%zu",n,elapsed,n/elapsed,sorted[(n-1)*95/100],w().entities().size());
+            fps_=n/elapsed;
+            logInfo("frames=%zu seconds=%.2f fps=%.1f p95_ms=%.1f entities=%zu",n,elapsed,fps_,sorted[(n-1)*95/100],w().entities().size());
+            if (audio_) audio_->reportHealth();
             frames.clear(); window=present;
         }
     }
@@ -2955,6 +3182,7 @@ extern "C" int SDL_main(int argc,char** argv) {
                 args.fogOfWar=choice.fogOfWar; args.slots=choice.slots;
                 args.localPlayer=choice.localPlayer; args.missionId=choice.missionId;
                 args.missionScript=choice.missionScript; args.resumeMission=choice.resumeMission;
+                args.skirmishResume=choice.skirmishResume;
                 args.lan=choice.lan; args.difficulty=choice.difficulty;
                 platform.saveSettings(args.hud,args.left,args.twist,args.invertPan);
             }
@@ -2963,23 +3191,27 @@ extern "C" int SDL_main(int argc,char** argv) {
             std::unique_ptr<Match> match;
             try { match=std::make_unique<Match>([&](const std::string& p){ return platform.open(p); },args); }
             catch (const std::exception& e) {
-                if (args.mode!=MenuChoice::Mode::Campaign || !args.resumeMission) throw;
+                if (!args.skirmishResume && (args.mode!=MenuChoice::Mode::Campaign || !args.resumeMission)) throw;
                 logWarn("mission_resume_failed reason=%s",e.what());
                 menu->reportMissionError("Saved mission could not be restored.");
                 args.resumeMission=choice.resumeMission=false;
+                args.skirmishResume.reset(); choice.skirmishResume.reset();
                 showMenu=true; atSetup=true; continue;
             }
             menu->loading(args.map,"Preparing battlefield",0.92f);
             for (auto& w : match->terrain.warnings) logWarn("asset_warning %s",w.c_str());
             for (auto& w : match->catalog.warnings) logWarn("asset_warning %s",w.c_str());
+            for (const auto& diagnostic:match->catalog.projectileDiagnostics) logWarn("%s",diagnostic.c_str());
             logInfo("match_loaded seconds=%.2f models=%zu units=%zu",std::chrono::duration<float>(Clock::now()-t0).count(),match->models.size(),match->world->entities().size());
             Game::Outcome outcome;
+            menu.reset();
             {
                 Game game(window,platform,*match);
                 outcome=game.run();
             }
             args.invertPan=choice.invertPan=match->args.invertPan;
             if (outcome==Game::Outcome::Quit) break;
+            menu=std::make_unique<Menu>(window,platform);
             showMenu=true; atSetup=true;
         }
         platform.leave();

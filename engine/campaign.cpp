@@ -718,7 +718,7 @@ MissionSave decodeMissionSave(std::string_view data) {
     for (int n=bounded(in,0,100000);n>0;--n) {
         MissionJournalEntry e; auto& c=e.command;
         e.tick=field<uint64_t>(in); require(e.tick>=last && e.tick<=s.tick,"Unordered/out-of-range mission command"); last=e.tick;
-        c.type=sim::Command::Type(bounded(in,0,int(sim::Command::Patrol))); c.player=bounded(in,0,7);
+        c.type=sim::Command::Type(bounded(in,0,int(sim::Command::SetRally))); c.player=bounded(in,0,7);
         c.point={real(in,-4096,4096),real(in,-4096,4096)}; c.target=bounded(in,-1,65535);
         c.value=bounded(in,-1,1000000); c.force=bounded(in,0,1)!=0; c.flag=bounded(in,0,1)!=0;
         for (int count=bounded(in,0,4096);count>0;--count) c.units.push_back(bounded(in,0,65535));

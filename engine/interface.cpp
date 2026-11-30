@@ -1,6 +1,23 @@
 #include "interface.hpp"
 
 namespace br {
+namespace {
+// Archive references are virtual paths, never host filesystem paths.
+std::string effectPath(std::string input) {
+    input=canonical(std::move(input));
+    std::string out;
+    size_t start=0;
+    while (start<input.size()) {
+        auto end=input.find('/',start);
+        auto part=input.substr(start,end==std::string::npos ? end : end-start);
+        if (part=="..") return {};
+        if (!part.empty() && part!=".") { if (!out.empty()) out+='/'; out+=part; }
+        if (end==std::string::npos) break;
+        start=end+1;
+    }
+    return out;
+}
+}
 Uva parseUva(View bytes) {
     Reader r(bytes);
     Uva a;
@@ -98,26 +115,31 @@ EffectLibrary::EffectLibrary(File effects,File textures) {
     archives_[0]=std::make_unique<Archive>(std::move(effects));
     archives_[1]=std::make_unique<Archive>(std::move(textures));
     for (int i=0;i<2;++i) for (const auto& member:archives_[i]->list())
-        members_.emplace(std::to_string(i)+":"+canonical(member.path),Location{i,member.path});
+        members_.emplace(std::to_string(i)+":"+effectPath(member.path),Location{i,member.path});
 }
 const EffectLibrary::Location* EffectLibrary::locate(const std::string& input,int preferred) const {
-    const std::string key=canonical(input);
+    const std::string key=effectPath(input);
+    if (key.empty()) return nullptr;
     for (int i:{preferred,0,1}) {
         if (i<0 || i>1) continue;
         auto it=members_.find(std::to_string(i)+":"+key);
         if (it!=members_.end()) return &it->second;
     }
     const std::string base=key.substr(key.find_last_of('/')==std::string::npos ? 0 : key.find_last_of('/')+1);
-    const Location* found=nullptr;
-    for (const auto& [k,v]:members_) if ((preferred<0 || preferred==v.archive) &&
-        (canonical(v.path)==base || canonical(v.path).ends_with("/"+base))) {
-        if (found) return nullptr; // never silently guess between ambiguous atlas names
-        found=&v;
+    for (int archive:{preferred,-1}) {
+        const Location* found=nullptr;
+        for (const auto& [k,v]:members_) if ((archive<0 || archive==v.archive) &&
+            (effectPath(v.path)==base || effectPath(v.path).ends_with("/"+base))) {
+            if (found) return nullptr; // never silently guess between ambiguous atlas names
+            found=&v;
+        }
+        if (found) return found;
     }
-    return found;
+    return nullptr;
 }
 const WorldSprite* EffectLibrary::sprite(const std::string& name) {
-    std::string key=canonical(name);
+    std::string key=effectPath(name);
+    if (key.empty()) return nullptr;
     if (!key.ends_with(".uva")) key+=".uva";
     auto [it,newEntry]=sprites_.try_emplace(key);
     auto& result=it->second;
@@ -128,8 +150,9 @@ const WorldSprite* EffectLibrary::sprite(const std::string& name) {
         result.atlas=parseUva(archives_[source->archive]->read(source->path));
         auto atlasName=result.atlas.texture;
         if (atlasName.empty()) atlasName=source->path.substr(0,source->path.size()-4)+".tga";
-        const auto slash=source->path.find_last_of('/');
-        auto* tex=slash==std::string::npos ? nullptr : locate(source->path.substr(0,slash+1)+atlasName,source->archive);
+        const auto sourcePath=effectPath(source->path);
+        const auto slash=sourcePath.find_last_of('/');
+        auto* tex=slash==std::string::npos ? nullptr : locate(sourcePath.substr(0,slash+1)+atlasName,source->archive);
         if (!tex) tex=locate(atlasName,source->archive);
         require(tex!=nullptr,"Missing UVA texture "+atlasName);
         std::string tk=std::to_string(tex->archive)+":"+canonical(tex->path);
@@ -153,10 +176,14 @@ const WorldSprite* EffectLibrary::sprite(const std::string& name) {
     }
 }
 const std::vector<const WorldSprite*>& EffectLibrary::effect(const std::string& descriptor) {
-    auto key=canonical(descriptor);
+    auto key=effectPath(descriptor);
     auto [it,newEntry]=effects_.try_emplace(key);
     if (!newEntry) return it->second;
     try {
+        if (key.ends_with(".uva")) {
+            if (auto* layer=sprite(key)) it->second.push_back(layer);
+            return it->second;
+        }
         const auto* source=locate(key,0);
         require(source!=nullptr,"Missing LFX descriptor "+key);
         const auto record=parseLfx(archives_[source->archive]->read(source->path));

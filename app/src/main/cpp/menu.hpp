@@ -23,6 +23,7 @@ struct MenuChoice {
     std::string missionId{"relay_watch"};
     std::optional<MissionScript> missionScript;
     bool resumeMission{};
+    std::optional<MissionSave> skirmishResume;
     // Active LAN multiplayer session (non-null when launching a LAN game)
     std::shared_ptr<net::LanSession> lan;
 };
@@ -79,6 +80,7 @@ private:
     float safeB() const { return float(h_-insets_[3])-edge(.015f); }
     Sprite preview(const std::string& map,bool singlePlayer=false);
     void ensureSlots(const MenuChoice& c);
+    void loadGraphics();
     void drawTitle();
     void drawSetup(const MenuChoice& c);
     void drawCampaign(const MenuChoice& c);

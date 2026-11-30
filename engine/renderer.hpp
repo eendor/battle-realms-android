@@ -31,6 +31,7 @@ struct DrawModel {
     uint8_t show{};        // Model::Carry bits: which carried attachments (bucket, rice pack) are out
     bool damaged{};        // true for buildings at <= 50% HP (swaps *_Damaged.tga & TeamTextureMaskDamaged)
     float phase{1.f};      // normalized lifecycle progress for building part visibility
+    Quat orientation{};   // optional rigid rotation before ordinary yaw
 };
 
 // Frame order: begin (terrain) -> model/disc calls are queued -> water() flushes
@@ -40,6 +41,7 @@ public:
     enum class AbilityVisual : uint8_t { Aura, Cleanse, Blind, Link, Theft, Sacrifice, Raise, Sweep, Expire };
     Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models);
     ~Renderer();
+    bool valid() const { return glIsProgram(shader_) && glIsTexture(tileArray_) && glIsTexture(fog_) && glIsTexture(whiteTex_); }
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
     void resize(int width,int height);
@@ -61,7 +63,8 @@ public:
     void bloodSplatter(Vec3 at,Vec2 direction,float damage,float phase,uint32_t seed);
     void disc(Vec3 at,float radius,Color color,bool filled);
     void fragment(Vec3 at,float radius,float aspect,float angle,Color color);
-    bool sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color={1,1,1,1},bool ground=false,uint32_t phase=0);
+    bool sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color={1,1,1,1},bool ground=false,uint32_t phase=0,bool additive=false,Vec3 direction={});
+    void streak(Vec3 head,Vec3 direction,float length,float width,Color color);
     void water();
     std::string driver() const;
     // Shadows need a stencil buffer; without one they are skipped rather than double-darkened.
@@ -75,7 +78,7 @@ private:
     float seconds_{};
     bool stencil_{};
     GLuint shader_{},tileArray_{},fog_{},whiteTex_{};
-    GLint cameraLoc_{}, scaleLoc_{}, offsetLoc_{}, modeLoc_{}, angleLoc_{}, tintLoc_{}, basisLoc_{}, sizeLoc_{};
+    GLint cameraLoc_{}, scaleLoc_{}, offsetLoc_{}, modeLoc_{}, angleLoc_{}, tintLoc_{}, basisLoc_{}, sizeLoc_{}, orientationLoc_{};
     GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{},teamLoc_{},timeLoc_{},shadowLoc_{};
     std::vector<Patch> patches_;
     struct PartTex { Model::Part part; GLuint tex{}, dmgTex{}; };
@@ -88,7 +91,7 @@ private:
     Batch decalMesh_;
     Batch spriteMesh_;
     std::map<const Image*,GLuint> spriteTextures_;
-    struct SpriteDraw { GLuint tex; Vec3 at; float width,height; std::array<float,4> uv; Color color; bool ground; };
+    struct SpriteDraw { GLuint tex; Vec3 at; float width,height; std::array<float,4> uv; Color color; bool ground; bool additive{}; Vec3 direction{}; };
     std::vector<SpriteDraw> spriteDraws_;
     GLuint bloodDecal_{};
     struct Decal { Vec2 at; float radius,angle,opacity; };
@@ -97,7 +100,7 @@ private:
     std::vector<DrawModel> queue_;
     std::vector<Disc> discs_;
     bool visible(const Patch& p) const;
-    void pose(Vec3 offset,float angle,int mode,Vec3 size={1,1,1}) const;
+    void pose(Vec3 offset,float angle,int mode,Vec3 size={1,1,1},Quat orientation={}) const;
     void drawBody(const DrawModel& item,bool shadowPass);
     void flush();
 };

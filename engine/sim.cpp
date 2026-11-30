@@ -150,6 +150,10 @@ uint64_t World::stateHash() const {
         mix(uint64_t(int(e.patrolOrigin.x*10))); mix(uint64_t(int(e.patrolOrigin.y*10)));
         mix(uint64_t(int(e.guardPost.x*10))); mix(uint64_t(int(e.guardPost.y*10)));
         mix(e.patrolReturning); mix(e.guardReturning); mix(uint64_t(int(e.stagger*100)));
+        if (e.rallySet) {
+            mix(0x52414c4c59ULL); mix(uint64_t(int(e.rally.x*100))); mix(uint64_t(int(e.rally.y*100)));
+            mix(uint64_t(e.rallyResource)); mix(e.rallyNode+1);
+        }
         mix(uint64_t(e.buildingStage)); mix(uint64_t(int(e.stageLeft*100))); mix(uint64_t(int(e.fire*1000)));
         mix(uint64_t(int(e.corpseLeft*100)));
         mix(e.masterUnit+1); mix(e.raised); mix(e.companion); mix(uint64_t(int(e.summonLeft*100)));
@@ -173,6 +177,18 @@ uint64_t World::stateHash() const {
     }
     for (const auto& r:rice_) { mix(r.active); mix(r.stock); mix(r.lastHarvest); mix(r.user+1); mix(uint64_t(int(r.wateredUntil*100))); }
     for (const auto& c:corpses_) { mix(c.entity+1); mix(uint64_t(int(c.left*100))); }
+    if (!shots_.empty()) {
+        mix(0x50524f4aULL); mix(shots_.size());
+        auto real=[&](float v){mix(std::bit_cast<uint32_t>(v));};
+        auto point=[&](Vec3 v){real(v.x); real(v.y); real(v.z);};
+        for (const auto& s:shots_) {
+            mix(s.owner+1); mix(s.source+1); mix(s.target+1); mix(s.weapon.type+1); mix(s.weapon.projectile+1);
+            point(s.from); point(s.to); real(s.time); real(s.flight); real(s.sourceGroundZ);
+            real(s.weapon.damage); real(s.weapon.aoe); real(s.weapon.gravity); real(s.weapon.fire);
+            real(s.weapon.siege); real(s.weapon.heightDiff); real(s.weapon.up); real(s.weapon.down);
+            mix(s.weapon.damageClass+1); mix(s.weapon.homing);
+        }
+    }
     for (const auto& z:zones_) { mix(z.owner+1); mix(z.magicType+1); mix(z.ability+1); mix(uint64_t(int(z.left*100)));
         mix(uint64_t(int(z.pos.x*100))); mix(uint64_t(int(z.pos.y*100))); mix(uint64_t(int(z.tickAccum*100))); }
     for (const auto& s:sweeps_) {
@@ -247,16 +263,17 @@ void World::block(const Entity& b,bool on) {
 }
 
 bool World::canPlace(int player,int type,Vec2 at) const {
-    if (!cat_.buildings.contains(type)) return false;
+    if (!cat_.buildings.contains(type) || !map_.tryFloor(at.x,at.y)) return false;
     const auto& k=cat_.building(type);
     Vec2 lo=add(at,k.lo), hi=add(at,k.hi);
+    if (!map_.tryFloor(lo.x,lo.y) || !map_.tryFloor(hi.x,hi.y)) return false;
     float z=map_.floor(at.x,at.y);
     for (float y=std::floor(lo.y)-1;y<=hi.y+1;y+=1) for (float x=std::floor(lo.x)-1;x<=hi.x+1;x+=1) {
         int cx=int(x/Grid::cell), cy=int(y/Grid::cell);
         if (!grid_.open(cx,cy)) return false;
         if (std::abs(map_.floor(x+.5f,y+.5f)-z)>2.2f) return false;
     }
-    for (const auto& r : rice_) if (r.pos.x>lo.x-1 && r.pos.x<hi.x+1 && r.pos.y>lo.y-1 && r.pos.y<hi.y+1) return false;
+    for (const auto& r : rice_) if (r.active && r.pos.x>lo.x-1 && r.pos.x<hi.x+1 && r.pos.y>lo.y-1 && r.pos.y<hi.y+1) return false;
     for (const auto& e : ents_)
         if (e.alive && e.kind==Kind::Unit && !e.hidden && e.owner!=player && e.pos.x>lo.x && e.pos.x<hi.x && e.pos.y>lo.y && e.pos.y<hi.y)
             return false;
@@ -265,7 +282,7 @@ bool World::canPlace(int player,int type,Vec2 at) const {
 }
 
 bool World::canAfford(int player,int rice,int water) const {
-    return players_[player].rice>=rice && players_[player].water>=water;
+    return player>=0 && size_t(player)<players_.size() && players_[player].rice>=rice && players_[player].water>=water;
 }
 int World::count(int player,int type,bool completeOnly) const {
     int n=0;
@@ -426,12 +443,14 @@ int World::trainingCandidate(const Entity& building,int output) const {
 // ---------------------------------------------------------------- commands
 void World::issue(const Command& c) {
     if (c.player<0 || size_t(c.player)>=players_.size() || !players_[c.player].alive) return;
+    if (!std::isfinite(c.point.x) || !std::isfinite(c.point.y)) return;
     auto& pl=players_[c.player];
     auto mine=[&](int id) -> Entity* { auto* e=get(id); return e && e->owner==c.player ? e : nullptr; };
     // Group moves fan out on a square formation around the goal.
     std::vector<Entity*> group;
     for (int id : c.units) if (auto* e=mine(id); e && e->kind==Kind::Unit && !e->hidden) group.push_back(e);
     std::sort(group.begin(),group.end(),[](auto* a,auto* b){ return a->id<b->id; });
+    group.erase(std::unique(group.begin(),group.end()),group.end());
     auto slot=[&](size_t i) {
         int side=int(std::ceil(std::sqrt(float(group.size()))));
         float spacing=1.4f;
@@ -443,6 +462,42 @@ void World::issue(const Command& c) {
         u.target=-1; u.node=-1; u.path.clear(); u.stuck=0; u.repath=0; u.force=false; u.guardReturning=false; u.patrolReturning=false; u.work=0; resetCharge(u);
     };
     switch (c.type) {
+    case Command::SetRally: {
+        auto* b=mine(c.target);
+        if (!b || b->kind!=Kind::Building || !b->complete || !map_.tryFloor(c.point.x,c.point.y)) break;
+        const auto& k=cat_.building(b->type);
+        if (!k.hut && k.slots.empty() && k.dockSpawn<0) break;
+        Vec2 destination=grid_.nearestOpen(c.point,8);
+        Resource resource=Resource::None; int node=-1;
+        if (c.value==int(Resource::Rice)) {
+            float best=3.f;
+            for (size_t i=0;i<rice_.size();++i) {
+                const auto& r=rice_[i];
+                if (!r.active || (r.owner>=0 && r.owner!=c.player) ||
+                    (r.field>=0 && (!get(r.field) || !get(r.field)->complete))) continue;
+                float d=dist(c.point,r.pos);
+                if (d<best) { best=d; node=int(i); destination=r.pos; }
+            }
+            if (node<0) break;
+            resource=Resource::Rice;
+        } else if (c.value==int(Resource::Water)) {
+            float best=5.f;
+            for (const auto& e:ents_) if (e.alive && e.complete && e.kind==Kind::Building &&
+                e.owner==c.player && cat_.building(e.type).well && dist(c.point,e.pos)<best) {
+                best=dist(c.point,e.pos); destination=edgeTowards(e,b->pos); node=-2;
+            }
+            int cx=Grid::cellOf(c.point.x), cy=Grid::cellOf(c.point.y);
+            for (int y=cy-4;y<=cy+4;++y) for (int x=cx-4;x<=cx+4;++x) {
+                if (!grid_.open(x,y) || !(grid_.water(x+1,y)||grid_.water(x-1,y)||grid_.water(x,y+1)||grid_.water(x,y-1))) continue;
+                Vec2 at{x+.5f,y+.5f};
+                if (dist(c.point,at)<best) { best=dist(c.point,at); destination=at; node=-2; }
+            }
+            if (node!=-2) break;
+            resource=Resource::Water;
+        } else if (c.value!=-1 && c.value!=int(Resource::None)) break;
+        b->rally=destination; b->rallyResource=resource; b->rallyNode=node; b->rallySet=true;
+        break;
+    }
     case Command::Move: case Command::AttackMove: case Command::Patrol:
         for (size_t i=0;i<group.size();++i) {
             auto& u=*group[i];
@@ -469,6 +524,7 @@ void World::issue(const Command& c) {
         break;
     case Command::Build: {
         if (!cat_.buildings.contains(c.value)) break;
+        if (std::none_of(group.begin(),group.end(),[&](const auto* e){return cat_.unit(e->type).peasant;})) break;
         const auto& k=cat_.building(c.value);
         auto* existing=get(c.target);
         int site=-1;
@@ -479,7 +535,9 @@ void World::issue(const Command& c) {
             pl.rice-=float(k.rice); pl.water-=float(k.water);
             site=placeBuilding(c.player,c.value,c.point,false);
             group.clear();
-            for (int id : c.units) if (auto* e=mine(id); e && e->kind==Kind::Unit) group.push_back(e);
+            for (int id : c.units) if (auto* e=mine(id); e && e->kind==Kind::Unit && !e->hidden) group.push_back(e);
+            std::sort(group.begin(),group.end(),[](auto* a,auto* b){return a->id<b->id;});
+            group.erase(std::unique(group.begin(),group.end()),group.end());
         }
         for (auto* u : group) if (cat_.unit(u->type).peasant) { reset(*u); u->order=Order::Build; u->target=site; u->job=Resource::None; }
         break;
@@ -739,6 +797,7 @@ void World::issue(const Command& c) {
 // ---------------------------------------------------------------- tick
 void World::step() {
     if (finished_) return;
+    sanitize();
     ++tick_;
     stepBody();
     sanitize();
@@ -794,8 +853,8 @@ void World::stepBody() {
             float push=std::min(.08f,(r-l)*.5f);
             float wa=fixedA ? 0.f : fixedB ? 2.f : 1.f, wb=fixedB ? 0.f : fixedA ? 2.f : 1.f;
             Vec2 na=sub(a.pos,mul(n,push*wa)), nb=add(b.pos,mul(n,push*wb));
-            if (wa>0 && grid_.open(na)) a.pos=na;
-            if (wb>0 && grid_.open(nb)) b.pos=nb;
+            if (wa>0 && grid_.open(na)) { a.pos=na; a.z=map_.floor(na.x,na.y); }
+            if (wb>0 && grid_.open(nb)) { b.pos=nb; b.z=map_.floor(nb.x,nb.y); }
         }
     }
     updateContagion();
@@ -1082,12 +1141,16 @@ void World::spawnPeasants() {
         if (pop<cap(p.id)) {
             std::vector<int> list;
             for (auto& e : ents_) if (e.alive && e.complete && e.owner==p.id && e.kind==Kind::Building && cat_.building(e.type).hut) list.push_back(e.id);
-            const auto& hut=ents_[list[random()%list.size()]];
-            Vec2 rally=hut.rally, door=edgeTowards(hut,rally);
+            int hutId=list[random()%list.size()];
+            const auto& hut=ents_[hutId];
+            Vec2 door=edgeTowards(hut,hut.rally);
             int id=spawnUnit(p.id,rules.peasants.at(p.clan),door);
             auto& u=ents_[id];
-            u.goal=grid_.nearestOpen(rally);
-            if (dist(u.pos,u.goal)>1) u.order=Order::Move;
+            if (ents_[hutId].rallySet) applyRally(u,ents_[hutId]);
+            else {
+                u.goal=grid_.nearestOpen(ents_[hutId].rally);
+                if (dist(u.pos,u.goal)>1) u.order=Order::Move;
+            }
             ++pop;
         }
         int ms=rules.spawnMilliseconds(p.clan,pop,cap(p.id),huts);
@@ -1194,6 +1257,16 @@ bool World::travel(Entity& u,Vec2 to,float reach) {
     moveUnit(u,speedOf(u));
     return false;
 }
+bool World::approach(Entity& u,Vec2 to,float reach) {
+    // travel() deliberately lets a move order finish at a partial path. Work,
+    // training and healing must never treat that partial path as proximity.
+    if (dist(u.pos,to)<=reach) { u.path.clear(); return true; }
+    if (u.path.empty() && dist(u.goal,to)<.5f && u.repath>0) { --u.repath; return false; }
+    if (travel(u,to,reach) && dist(u.pos,to)>reach) {
+        u.goal=to; u.repath=TickHz*2; return false;
+    }
+    return dist(u.pos,to)<=reach;
+}
 
 const Weapon& World::weaponFor(const Entity& u,float d) const {
     const auto& k=cat_.unit(u.type);
@@ -1251,6 +1324,11 @@ float World::multiplier(const Entity& a,const Entity& t,const Weapon& w) const {
 }
 
 void World::attack(Entity& u,Entity& t) {
+    if (!isEnemy(u.owner,t.owner)) {
+        u.target=-1; u.path.clear();
+        if (u.order==Order::Attack) { u.order=Order::Idle; u.guardReturning=u.stance==Stance::Guard; }
+        return;
+    }
     if (std::any_of(u.effects.begin(),u.effects.end(),[](const auto& ef){return ef.disarmed || ef.stunned;})) {
         u.anim=u.mounted ? Anim::MntIdle : Anim::Idle;
         u.path.clear(); return;
@@ -1293,9 +1371,8 @@ void World::attack(Entity& u,Entity& t) {
     }
     events.push_back({Event::Attack,u.owner,u.id,u.pos,w.type});
     if (w.cls==2 || w.cls==0) {
-        Vec3 from{u.pos.x,u.pos.y,u.z+1.5f}, to{t.pos.x,t.pos.y,t.z+1.f};
         float flight=w.cls==0 ? 0.f : std::max(.05f,dist(u.pos,t.pos)/w.projectileSpeed);
-        shots_.push_back({u.owner,u.id,t.id,w,from,to,0,flight});
+        launchProjectile(u,t,w,flight);
     } else {
         const auto& k=cat_.unit(u.type);
         bool charge=u.mounted && u.chargeTravel>=k.chargeDistance && u.chargeLeft>0;
@@ -1353,21 +1430,31 @@ void World::impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool 
             if (d<=w.aoe) hit(e,1.f-.5f*d/w.aoe);
         }
         events.push_back({Event::Explosion,source.owner,target,at,int(w.aoe*100)});
-    } else if (auto* e=get(target); e && !e->hidden) hit(*e,1.f);
+    } else if (auto* e=get(target); e && !e->hidden && isEnemy(source.owner,e->owner)) hit(*e,1.f);
 }
 
+Vec3 World::projectileAim(const Entity& e) const {
+    float height=e.kind==Kind::Building ? cat_.building(e.type).bodyHeight : cat_.unit(e.type).bodyHeight;
+    if (e.kind==Kind::Unit && e.mounted) height+=.85f;
+    return {e.pos.x,e.pos.y,e.z+height};
+}
+void World::launchProjectile(const Entity& source,const Entity& target,const Weapon& weapon,float flight) {
+    float height=std::max(cat_.unit(source.type).releaseHeight,weapon.launchHeight)+(source.mounted ? .85f : 0.f);
+    Vec3 from{source.pos.x,source.pos.y,source.z+height};
+    shots_.push_back({source.owner,source.id,target.id,weapon,from,projectileAim(target),0,flight,source.z});
+}
 void World::updateProjectiles() {
     for (size_t i=0;i<shots_.size();) {
         auto& s=shots_[i];
         s.time+=Dt;
         auto* t=get(s.target);
-        if (t && s.weapon.homing && !t->hidden) s.to={t->pos.x,t->pos.y,t->z+1.f};
+        if (t && s.weapon.homing && !t->hidden) s.to=projectileAim(*t);
         if (s.time<s.flight) { ++i; continue; }
         Vec2 at{s.to.x,s.to.y};
         if (s.source>=0 && size_t(s.source)<ents_.size()) {
             // The launch position determines attack direction, even if the firer moved or died.
-            Entity source=ents_[s.source]; source.pos={s.from.x,s.from.y};
-            source.z=s.from.z-1.5f;
+            Entity source=ents_[s.source]; source.pos={s.from.x,s.from.y}; source.owner=s.owner;
+            source.z=s.sourceGroundZ;
             if (s.weapon.aoe>0) impact(source,s.target,at,s.weapon,true);
             else if (t && !t->hidden && (t->kind==Kind::Building || dist(t->pos,at)<radius(*t)+.6f))
                 impact(source,s.target,at,s.weapon,false);
@@ -1410,6 +1497,8 @@ void World::damage(Entity& t,float amount,int damageClass,int sourcePlayer,int s
         t.horseHp-=absorbed; amount-=absorbed;
         if (t.horseHp<=0) { t.mounted=false; t.horseHp=0; resetCharge(t); t.anim=Anim::Idle; events.push_back({Event::Mount,t.owner,t.id,t.pos,0}); }
     }
+    if (t.owner>=0 && amount>0 && (sourcePlayer<0 || isEnemy(t.owner,sourcePlayer)))
+        events.push_back({Event::Damage,t.owner,t.id,t.pos,sourcePlayer,std::min(t.hp,amount)});
     t.hp-=amount; t.lastHit=seconds();
     const auto& w=cat_.rules->world;
     float ratio=float(w.number("DamageToYinYangRatio"));
@@ -1592,6 +1681,7 @@ int World::nearestDropOff(const Entity& u) const {
     int best=-1; float bd=1e30f;
     for (const auto& e : ents_) {
         if (!e.alive || e.kind!=Kind::Building || e.owner!=u.owner || !e.complete || !cat_.building(e.type).dropOff) continue;
+        if (grid_.component(u.pos)!=grid_.component(edgeTowards(e,u.pos))) continue;
         float d=dist(u.pos,e.pos);
         if (d<bd) { bd=d; best=e.id; }
     }
@@ -1612,11 +1702,14 @@ int World::findRice(const Entity& u) {
     return best;
 }
 
-Vec2 World::waterPoint(const Entity& u) const {
+std::optional<Vec2> World::waterPoint(const Entity& u) const {
     float bd=1e30f; Vec2 at=u.pos; bool found=false;
+    const int component=grid_.component(u.pos);
     for (const auto& e : ents_) {
         if (!e.alive || e.kind!=Kind::Building || e.owner!=u.owner || !e.complete || !cat_.building(e.type).well) continue;
-        if (float d=dist(u.pos,e.pos); d<bd) { bd=d; at=edgeTowards(e,u.pos); found=true; }
+        Vec2 door=edgeTowards(e,u.pos);
+        if (grid_.component(door)!=component) continue;
+        if (float d=dist(u.pos,e.pos); d<bd) { bd=d; at=door; found=true; }
     }
     // Shorelines: an open cell beside deep water.
     int cx=int(u.pos.x), cy=int(u.pos.y);
@@ -1625,6 +1718,7 @@ Vec2 World::waterPoint(const Entity& u) const {
             if (std::max(std::abs(x-cx),std::abs(y-cy))!=r || !grid_.open(x,y)) continue;
             if (!(grid_.water(x+1,y) || grid_.water(x-1,y) || grid_.water(x,y+1) || grid_.water(x,y-1))) continue;
             Vec2 c{x+.5f,y+.5f};
+            if (grid_.component(c)!=component) continue;
             float d=dist(u.pos,c);
             if (d>=bd) continue;
             // Spread gatherers along the shore instead of stacking on one cell.
@@ -1634,7 +1728,13 @@ Vec2 World::waterPoint(const Entity& u) const {
         }
         if (found && r>=bd) break;
     }
-    return at;
+    return found ? std::optional<Vec2>(at) : std::nullopt;
+}
+bool World::waterSource(Vec2 at,int owner) const {
+    for (const auto& e:ents_) if (e.alive && e.kind==Kind::Building && e.owner==owner &&
+        e.complete && cat_.building(e.type).well && dist(at,edgeTowards(e,at))<=.5f) return true;
+    int x=Grid::cellOf(at.x),y=Grid::cellOf(at.y);
+    return grid_.open(x,y) && (grid_.water(x+1,y)||grid_.water(x-1,y)||grid_.water(x,y+1)||grid_.water(x,y-1));
 }
 
 void World::applyEffectTo(Entity& target,const Ability& ef,int sourcePlayer) {
@@ -1909,9 +2009,9 @@ void World::castDock(Entity& b,const BuildingKind& k) {
     }
     b.garrison.clear(); b.dockAimed=false; b.dockLeft=std::max(0.f,k.dockTime);
     if (spawn) {
-        const Vec2 rally=b.rally;
         int nid=spawnUnit(owner,k.dockSpawn,at);
-        ents_[nid].goal=rally; ents_[nid].order=Order::Move;
+        if (ents_[bid].rallySet) applyRally(ents_[nid],ents_[bid]);
+        else { ents_[nid].goal=ents_[bid].rally; ents_[nid].order=Order::Move; }
         events.push_back({Event::Summon,owner,nid,at,k.dockSpawn});
     }
 }
@@ -1954,9 +2054,8 @@ void World::updateBuilding(Entity& b) {
             u->anim=uk.missile.valid() ? Anim::Missile : Anim::Melee;
             u->animTime=0;
             u->cooldown=w.recovery;
-            Vec3 from{u->pos.x,u->pos.y,b.z+5.2f}, to{t->pos.x,t->pos.y,t->z+1.f};
             float flight=std::max(.05f,dist(u->pos,t->pos)/w.projectileSpeed);
-            shots_.push_back({u->owner,u->id,t->id,w,from,to,0,flight});
+            launchProjectile(*u,*t,w,flight);
             events.push_back({Event::Attack,u->owner,u->id,u->pos,w.type});
         }
     }
@@ -2015,7 +2114,9 @@ void World::updateBuilding(Entity& b) {
         Vec2 at=edgeTowards(b,b.rally), rally=b.rally;
         int owner=b.owner, bid=b.id;
         int id=spawnUnit(owner,type,at);  // may reallocate: do not touch b afterwards
-        auto& u=ents_[id]; u.goal=rally; u.order=Order::Move;
+        auto& u=ents_[id];
+        if (ents_[bid].rallySet) applyRally(u,ents_[bid]);
+        else { u.goal=rally; u.order=Order::Move; }
         events.push_back({Event::Summon,owner,id,at,type});
         auto& bb=ents_[bid];
         if (!bb.produce.empty())
@@ -2053,7 +2154,17 @@ void World::finishTraining(Entity& b) {
         events.push_back({Event::Trained,b.owner,u->id,b.pos,r->output});
     }
     u->hidden=false; u->pos=edgeTowards(b,b.rally); u->z=map_.floor(u->pos.x,u->pos.y);
-    u->order=Order::Move; u->goal=grid_.nearestOpen(b.rally); u->path.clear(); u->job=Resource::None;
+    if (b.rallySet) applyRally(*u,b);
+    else { u->order=Order::Move; u->goal=grid_.nearestOpen(b.rally); u->path.clear(); u->job=Resource::None; }
+}
+
+void World::applyRally(Entity& u,const Entity& b) {
+    u.path.clear(); u.target=-1; u.work=0; u.node=-1;
+    u.job=Resource::None; u.order=Order::Move;
+    u.goal=u.orderPoint=grid_.nearestOpen(b.rally);
+    if (!cat_.unit(u.type).peasant || b.rallyResource==Resource::None) return;
+    u.order=Order::Gather; u.job=b.rallyResource; u.node=b.rallyNode;
+    if (u.job==Resource::Water) u.goal=b.rally;
 }
 
 void World::think(Entity& u) {
@@ -2204,9 +2315,12 @@ void World::think(Entity& u) {
             }
             auto& crop=rice_[u.node]; crop.user=u.id;
             Vec2 workAt=crop.field>=0 ? edgeTowards(*get(crop.field),u.pos) : crop.pos;
-            if (!travel(u,workAt,1.2f)) { moving=true; break; }
-            if (dist(u.pos,workAt)>2.5f) {
+            if (!approach(u,workAt,1.2f)) {
+                moving=!u.path.empty();
+                if (!moving && grid_.component(u.pos)!=grid_.component(workAt)) {
                 rice_[u.node].unreachable|=1u<<u.owner; rice_[u.node].user=-1; u.node=-1; break;
+                }
+                break;
             }
             u.anim=Anim::Harvest;
             float swing=std::max(.3f,fallbackSwing);
@@ -2220,8 +2334,13 @@ void World::think(Entity& u) {
                 }
             }
         } else {
-            if (u.node!=-2) { u.goal=waterPoint(u); u.node=-2; }
-            if (!travel(u,u.goal,1.4f)) { moving=true; break; }
+            if (u.node!=-2 || !waterSource(u.goal,u.owner)) {
+                if (tick_%TickHz!=uint64_t(u.id)%TickHz) break;
+                auto point=waterPoint(u);
+                if (!point) { u.node=-1; break; }
+                u.goal=*point; u.node=-2; u.path.clear(); u.repath=0;
+            }
+            if (!approach(u,u.goal,1.4f)) { moving=!u.path.empty(); break; }
             u.anim=waterAnim();
             if ((u.work+=Dt)>=fallbackSwing) { u.work=0; u.carryWater=std::min(capWater,u.carryWater+milliPerSwing);
                 events.push_back({Event::Harvest,u.owner,u.id,u.pos,2}); }
@@ -2230,8 +2349,8 @@ void World::think(Entity& u) {
     }
     case Order::Deliver: {
         int drop=nearestDropOff(u);
-        if (drop<0) { u.order=Order::Idle; break; }
-        if (!travel(u,edgeTowards(ents_[drop],u.pos),1.2f)) { moving=true; break; }
+        if (drop<0) break; // retain cargo and resume when a drop-off is rebuilt
+        if (!approach(u,edgeTowards(ents_[drop],u.pos),1.2f)) { moving=!u.path.empty(); break; }
         auto& p=players_[u.owner];
         p.rice=std::min(float(riceCap(u.owner)),p.rice+u.carryRice/1000.f);
         p.water=std::min(float(waterCap(u.owner)),p.water+u.carryWater/1000.f);
@@ -2245,7 +2364,7 @@ void World::think(Entity& u) {
         if (!b || (u.order==Order::Build && b->complete) || (u.order==Order::Repair && b->hp>=b->maxHp)) {
             u.order=Order::Idle; u.target=-1; break;
         }
-        if (!travel(u,edgeTowards(*b,u.pos),1.2f)) { moving=true; break; }
+        if (!approach(u,edgeTowards(*b,u.pos),1.2f)) { moving=!u.path.empty(); break; }
         u.facing=std::atan2(b->pos.y-u.pos.y,b->pos.x-u.pos.x);
         u.anim=Anim::Build;
         const auto& bk=cat_.building(b->type);
@@ -2267,8 +2386,13 @@ void World::think(Entity& u) {
         const auto& clan=cat_.rules->clans.at(players_[u.owner].clan);
         int capWater=1000*clan.integer("PeasantMaxWaterCapacity");
         if (u.carryWater<=0) {
-            if (u.node!=-2) { u.goal=waterPoint(u); u.node=-2; u.path.clear(); }
-            if (!travel(u,u.goal,1.4f)) { moving=true; break; }
+            if (u.node!=-2 || !waterSource(u.goal,u.owner)) {
+                if (tick_%TickHz!=uint64_t(u.id)%TickHz) break;
+                auto point=waterPoint(u);
+                if (!point) { u.node=-1; break; }
+                u.goal=*point; u.node=-2; u.path.clear(); u.repath=0;
+            }
+            if (!approach(u,u.goal,1.4f)) { moving=!u.path.empty(); break; }
             u.anim=waterAnim();
             if ((u.work+=Dt)>=fallbackSwing) {
                 u.work=0; u.carryWater=std::min(capWater,u.carryWater+milliPerSwing*2);
@@ -2277,7 +2401,7 @@ void World::think(Entity& u) {
             }
             break;
         }
-        if (!travel(u,edgeTowards(*b,u.pos),1.2f)) { moving=true; break; }
+        if (!approach(u,edgeTowards(*b,u.pos),1.2f)) { moving=!u.path.empty(); break; }
         u.facing=std::atan2(b->pos.y-u.pos.y,b->pos.x-u.pos.x);
         u.anim=Anim::WaterThrow;
         // MilliwaterPerFireUnit milliwater douses one hundredth of the fire.
@@ -2294,9 +2418,13 @@ void World::think(Entity& u) {
         int capWater=std::max(milliPerSwing,1000*clan.integer("PeasantMaxWaterCapacity"));
         if (u.carryWater<milliPerSwing) {
             // Fetch a full bucket of water from nearest Well or water shoreline first, keeping target rice node.
-            Vec2 wp=waterPoint(u);
-            if (dist(u.goal,wp)>2.5f || u.path.empty()) u.goal=wp;
-            if (!travel(u,u.goal,1.5f)) { moving=true; break; }
+            if (!waterSource(u.goal,u.owner)) {
+                if (tick_%TickHz!=uint64_t(u.id)%TickHz) break;
+                auto wp=waterPoint(u);
+                if (!wp) break;
+                u.goal=*wp; u.path.clear(); u.repath=0;
+            }
+            if (!approach(u,u.goal,1.5f)) { moving=!u.path.empty(); break; }
             u.anim=waterAnim();
             if ((u.work+=Dt)>=fallbackSwing) {
                 u.work=0; u.carryWater=std::min(capWater,u.carryWater+milliPerSwing*2);
@@ -2306,7 +2434,7 @@ void World::think(Entity& u) {
             break;
         }
         Vec2 rpos=rice_[size_t(u.node)].pos;
-        if (!travel(u,rpos,1.5f)) { moving=true; break; }
+        if (!approach(u,rpos,1.5f)) { moving=!u.path.empty(); break; }
         u.facing=std::atan2(rpos.y-u.pos.y,rpos.x-u.pos.x);
         u.anim=Anim::WaterPour;
         if ((u.work+=Dt)>=0.8f) {
@@ -2332,7 +2460,7 @@ void World::think(Entity& u) {
     case Order::Enter: {
         auto* b=get(u.target);
         if (!b || !b->complete || b->owner!=u.owner) { u.order=Order::Idle; break; }
-        if (!travel(u,edgeTowards(*b,u.pos),1.2f)) { moving=true; break; }
+        if (!approach(u,edgeTowards(*b,u.pos),1.2f)) { moving=!u.path.empty(); break; }
         const auto& bk=cat_.building(b->type);
         if (bk.dockUnit>=0 && u.type==bk.dockUnit && int(b->garrison.size())<bk.dockCount) {
             u.hidden=true; u.order=Order::Idle; u.path.clear();
@@ -2404,7 +2532,7 @@ void World::think(Entity& u) {
     case Order::Garrison: {
         auto* b=get(u.target);
         if (!b || !b->complete || b->owner!=u.owner || !cat_.building(b->type).watchtower || b->garrison.size()>=2) { u.order=Order::Idle; break; }
-        if (!travel(u,edgeTowards(*b,u.pos),1.2f)) { moving=true; break; }
+        if (!approach(u,edgeTowards(*b,u.pos),1.2f)) { moving=!u.path.empty(); break; }
         u.hidden=true; u.garrisonedIn=b->id; u.order=Order::Idle; u.path.clear();
         b->garrison.push_back(u.id);
         events.push_back({Event::Garrison,u.owner,b->id,b->pos,1});
@@ -2413,7 +2541,7 @@ void World::think(Entity& u) {
     case Order::Heal: {
         auto* t=get(u.target);
         if (!t || t->hp>=t->maxHp) { u.order=Order::Idle; break; }
-        if (!travel(u,t->pos,6.f)) { moving=true; break; }
+        if (!approach(u,t->pos,6.f)) { moving=!u.path.empty(); break; }
         if (u.stamina>=8.f) {
             t->hp=std::min(t->maxHp,t->hp+22.f*Dt);
             u.stamina=std::max(0.f,u.stamina-6.f*Dt);

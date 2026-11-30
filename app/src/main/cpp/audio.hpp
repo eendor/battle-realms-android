@@ -11,7 +11,7 @@ namespace br {
 // user's Sound/*.H2O archives and are decoded (Microsoft ADPCM) on first use.
 class Audio {
 public:
-    enum class AbilityCue : uint8_t { Cast, Heal, Cleanse, Disarm, Link, Steal, Sacrifice, Raise, Sweep, Expire, Contagion, Companion, Feral, Armor, Blessing, Count };
+    enum class AbilityCue : uint8_t { Cast, Heal, Cleanse, Disarm, Link, Steal, Sacrifice, Raise, Sweep, Expire, Contagion, Companion, Feral, Armor, Blessing, Warning, Count };
     Audio(const Rules& rules,const OpenAsset& open);
     ~Audio();
     Audio(const Audio&)=delete;
@@ -28,13 +28,15 @@ public:
     void stopDialogue();
     void pause(bool paused);
     void pump();
+    void setVolumes(const std::array<float,4>& volume);
+    void reportHealth();
     int played() const { return played_; }
     int decoded() const { return decoded_; }
     const std::vector<std::string>& warnings() const { return warnings_; }
 private:
     using Clip=std::shared_ptr<const std::vector<int16_t>>;  // 44.1 kHz stereo
-    struct Voice { Clip clip; size_t at{}; float gain{1}; bool loop{}, speech{}, music{}; };
-    struct Library { std::shared_ptr<Archive> archive; std::map<std::string,std::string> names; };
+    struct Voice { Clip clip; size_t at{}; float gain{1}; bool loop{}, speech{}, music{}, dialogue{}; };
+    struct Library { std::shared_ptr<Archive> archive; std::map<std::string,std::string> names; std::string id; };
     struct StreamVoice {
         std::unique_ptr<WaveStream> decoder;
         std::array<int16_t,65536> pcm{};
@@ -54,6 +56,9 @@ private:
     size_t cachedSamples_{};
     std::vector<Voice> voices_;
     std::unique_ptr<StreamVoice> musicStream_, dialogueStream_;
+    std::array<float,4> volume_{1,1,1,1};
+    float limiterGain_{1.f};
+    uint64_t musicSamples_{}, dialogueSamples_{}, underruns_{}, streamErrors_{};
     std::string track_;
     int played_{}, decoded_{};
     uint32_t roll_{12345};
@@ -63,7 +68,7 @@ private:
     uint32_t next() { roll_=roll_*1664525u+1013904223u; return roll_>>8; }
     Clip load(Library& lib,const std::string& name,bool keep=true);
     bool stream(Library& lib,const std::string& name,float gain,bool loop,bool music);
-    void play(Clip clip,float gain,bool loop,bool speech,bool music);
+    void play(Clip clip,float gain,bool loop,bool speech,bool music,bool dialogue=false);
     static void mix(void* self,Uint8* out,int bytes);
 };
 }

@@ -10,6 +10,8 @@
 #include "audio_stream.hpp"
 #include "sound.hpp"
 #include "interface.hpp"
+#include "mobile.hpp"
+#include "skirmish_save.hpp"
 #include <limits>
 #include <cstdio>
 #include <filesystem>
@@ -56,6 +58,20 @@ int main(int argc, char** argv) {
             if (++checked==3) break;
         }
         require(checked==3,"No three directly streamable local music tracks");
+        Archive dialogue(open("Sound/Dialogue/Dragon_Dialogue.H2O")); bool spoken=false;
+        for (const auto& e:dialogue.list()) {
+            if (!canonical(e.path).ends_with(".wav")) continue;
+            const auto encoded=dialogue.read(e.path);
+            WaveStream line([&](uint64_t at,size_t n){return Bytes(encoded.begin()+size_t(at),encoded.begin()+size_t(at)+n);},encoded.size());
+            size_t samples=0; bool audible=false;
+            while (!line.eof()) {
+                auto chunk=line.read(32768); require(!chunk.empty(),"Dialogue stalled before EOF");
+                samples+=chunk.size();
+                audible|=std::any_of(chunk.begin(),chunk.end(),[](int16_t v){return v!=0;});
+            }
+            require(audible && samples>0,"Decoded dialogue was silent"); spoken=true; break;
+        }
+        require(spoken,"No archive-linked speech stream checked");
         std::cout<<"bounded_audio_stream_ok local_tracks="<<checked<<"\n";
     }
     {
@@ -89,6 +105,9 @@ int main(int argc, char** argv) {
         require(loaded>450 && animated>400,"Too few runtime local effect references decoded");
         auto rice=effects.sprite("World/Rice.UVA");
         require(rice && rice->frames.size()>=3,"World crop sheet failed");
+        for (const auto& diagnostic:effects.warnings) std::cout<<"effect_diagnostic "<<diagnostic<<"\n";
+        require(effects.sprite("./WORLD//Rice.UVA")==rice,"Normalized relative sprite lookup failed");
+        require(!effects.sprite("../WORLD/Rice.UVA"),"Traversal path accepted");
         for (const char* name:{"smoke.UVA","big flame.UVA","Water_Ripple.uva","Arrow.UVA","spark02.UVA","Explosion_01.UVA"})
             require(effects.sprite(name)!=nullptr,std::string("Missing active world sprite: ")+name);
         for (const char* name:{"Blood_Spurt1.LFX","Healing_Glow.LFX","Water_Splash.LFX","Weapon_Spark.LFX","Poison.lfx"})
@@ -101,6 +120,70 @@ int main(int argc, char** argv) {
     ModelLibrary lib(modelsArchive);
     std::map<std::string, Model> cache;
     catalog.measure(lib, {0, 2, 3, 5}, cache);
+    {
+        int loaded=0;
+        for (const auto& [id,row]:rules.projectiles) {
+            if (row.integer("ArtType")!=2) continue;
+            auto m=rules.models.find(row.integer("ArtID"));
+            if (m==rules.models.end()) continue;
+            auto name=m->second.text("FileName");
+            auto mesh=cache.find(canonical(name));
+            if (!name.empty() && lib.find(name)) require(mesh!=cache.end() && !mesh->second.vertices.empty(),"Present projectile descriptor failed to load: "+name);
+            if (mesh!=cache.end() && !mesh->second.vertices.empty()) ++loaded;
+        }
+        require(loaded>=20,"Declared projectile model references were not loaded into the runtime model cache");
+        std::cout<<"projectile_mesh_bindings="<<loaded<<"\n";
+        Projectile arc{0,1,2,Weapon{}, {10,20,3},{30,20,3},0,1};
+        require(arc.posAt(.5f).z>3.f && arc.direction(0).z>0 && arc.direction(1).z<0,
+                "Projectile arc lacks launch/descending pitch");
+        for (float f:{0.f,.25f,.5f,.75f,1.f}) for (Vec3 axis:{Vec3{1,0,0},Vec3{0,1,0},Vec3{0,0,1}}) {
+            const auto d=arc.direction(f);
+            require(dot(alignDirection(axis,d).rotate(axis),d)>.999f,"Rigid projectile forward axis not aligned to 3D tangent");
+        }
+        require(dot(alignDirection({0,1,0},{0,-1,0}).rotate({0,1,0}),{0,-1,0})>.999f,"Antiparallel projectile alignment failed");
+    }
+    {
+        int poses=0,clips=0,moving=0;
+        std::vector<Vertex> a,b;
+        std::set<std::string> checked;
+        for (const auto& [id,key]:catalog.modelOf) {
+            if (!checked.insert(key).second) continue;
+            const auto& m=cache.at(key);
+            for (const auto& part:m.parts) require(uint64_t(part.first)+part.count<=m.indices.size(),"Unit attachment range exceeds index buffer");
+            if (!m.rig) continue;
+            for (int i=0;i<int(Anim::Count);++i) {
+                auto anim=Anim(i);
+                if (!m.hasClip(anim)) continue;
+                const auto& clip=m.rig->clip(anim);
+                ++clips; bool deforms=false;
+                m.sample(0,anim,a);
+                for (float fraction:{.25f,.5f,.75f,1.f}) {
+                    m.sample(clip.duration*fraction,anim,b); ++poses;
+                    require(a.size()==b.size(),"Unit pose changed vertex count");
+                    for (size_t j=0;j<b.size();++j) {
+                        auto p=b[j].p, n=b[j].n;
+                        require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&
+                                std::isfinite(n.x)&&std::isfinite(n.y)&&std::isfinite(n.z),"Nonfinite unit animation vertex: "+key);
+                        deforms|=dot(p-a[j].p,p-a[j].p)>.0001f;
+                    }
+                }
+                moving+=deforms;
+                if (anim==Anim::Missile || anim==Anim::Melee || anim==Anim::MntMissile || anim==Anim::MntMelee) {
+                    BonePalette end,held;
+                    m.pose(clip.duration,anim,end); m.pose(clip.duration+.17f,anim,held);
+                    require(end.shifts.size()==held.shifts.size(),"Attack pose palette size changed");
+                    bool same=true;
+                    for (size_t j=0;j<end.shifts.size();++j) {
+                        auto d=end.shifts[j]-held.shifts[j];
+                        same&=dot(d,d)<1e-5f && std::abs(end.rotations[j].w-held.rotations[j].w)<1e-4f;
+                    }
+                    require(same,"One-shot attack animation restarted before a new attack: "+key);
+                }
+            }
+        }
+        require(poses>1000 && moving>100,"Unit animation coverage unexpectedly small");
+        std::cout<<"unit_animation_audit clips="<<clips<<" samples="<<poses<<" moving="<<moving<<"\n";
+    }
 
     // Exercise actual runtime-loaded rigid lifecycle clips, including a static
     // zero-duration ruin. Each state must draw its own physical attachments.
@@ -322,6 +405,8 @@ int main(int argc, char** argv) {
         require(inspect(hit).issue,"Nonfinite hit position accepted");
         hit.pos=unit->pos; hit.damage=std::numeric_limits<float>::infinity();
         require(inspect(hit).issue,"Nonfinite hit damage accepted");
+        Event damage{Event::Damage,0,unit->id,{std::numeric_limits<float>::quiet_NaN(),20},1,5};
+        require(inspect(damage).issue,"Invalid damage position was accepted by attack alert feedback");
         unit->alive=true;
         Map broken; broken.width=broken.height=4; broken.tiles.resize(1);
         require(!broken.tryFloor(1,1) && broken.floor(1,1)==0,
@@ -337,6 +422,13 @@ int main(int argc, char** argv) {
                 "Absent audio identifiers were not handled safely");
         size_t cursor=0; int16_t sample=0;
         require(!nextPcmSample({},cursor,true,sample),"Empty looping PCM was read");
+        require(audioCacheKey("sfx","shared.wav")!=audioCacheKey("speech","shared.wav"),"Audio archive cache aliases distinct clips");
+        const std::array<float,6> mixed{62000.f,31000.f,-93000.f,-31000.f,1000.f,500.f};
+        std::array<int16_t,6> limited{}; float limiter=1.f;
+        limitStereo(mixed,limited,limiter);
+        require(limited[0]==31000 && limited[1]==15500 && limited[2]==-31000 &&
+                std::abs(int(limited[3])+10333)<=1 && limited[4]>0 && limited[4]<1000 &&
+                std::abs(int(limited[4])-2*int(limited[5]))<=1,"Stereo limiter clipped/distorted channel balance");
         const std::array<int16_t,2> pcm{17,-31};
         require(nextPcmSample(pcm,cursor,false,sample) && sample==17 &&
                 nextPcmSample(pcm,cursor,false,sample) && sample==-31 &&
@@ -404,6 +496,71 @@ int main(int argc, char** argv) {
             if (passive) world.issue({Command::SetStance,player,{id},{},-1,int(Stance::Passive)});
             return id;
         };
+        {
+            World invalid(testCatalog,arena,ms);
+            check(!invalid.canPlace(0,structureType,{std::numeric_limits<float>::quiet_NaN(),60}),"Nonfinite building placement was accepted");
+            check(invalid.grid().path({60,60},{std::numeric_limits<float>::quiet_NaN(),60}).empty(),"Path planner returned invalid waypoint");
+            int worker=spawn(invalid,0,rules.peasants.at(0),{60,60},true);
+            invalid.issue({Command::Gather,0,{worker},{},-1,int(Resource::Water)});
+            advance(invalid,60);
+            check(invalid.get(worker)->carryWater==0,"Worker harvested water on a completely dry map");
+            auto well=structure; well.type=10004; well.well=true; testCatalog.buildings[well.type]=well;
+            invalid.placeBuilding(0,well.type,{64,60},true);
+            advance(invalid,120);
+            check(invalid.get(worker)->carryWater>0 || invalid.get(worker)->order==Order::Deliver,"Waiting worker failed to resume when a well became available");
+        }
+        {
+            auto missile=fighter; missile.type=10003; missile.missile=missile.melee;
+            missile.missile.cls=2; missile.missile.maxRange=16; missile.missile.projectileSpeed=8;
+            missile.releaseHeight=2.4f; testCatalog.units[missile.type]=missile;
+            testCatalog.buildings[structureType].bodyHeight=3.5f;
+            World ranged(testCatalog,arena,ms);
+            int shooter=spawn(ranged,0,missile.type,{54,60});
+            int target=ranged.placeBuilding(1,structureType,{62,60},true);
+            ranged.issue({Command::Attack,0,{shooter},{},target}); ranged.step();
+            check(!ranged.projectiles().empty(),"Ranged attack failed to launch");
+            if (!ranged.projectiles().empty()) {
+                const auto& shot=ranged.projectiles().front();
+                check(std::abs(shot.from.z-2.4f)<.01f && std::abs(shot.to.z-3.5f)<.01f,
+                      "Ranged projectile did not use measured release and target body heights");
+                check(ranged.get(shooter)->anim==Anim::Missile && std::cos(ranged.get(shooter)->facing)>.99f,
+                      "Ranged projectile release did not start missile animation facing target");
+                auto hash=ranged.stateHash();
+                // Test an in-flight state divergence before it can affect HP.
+                auto& modified=const_cast<Projectile&>(shot);
+                modified.to.z+=.75f;
+                check(hash!=ranged.stateHash(),"Lockstep hash ignored an active projectile trajectory");
+                modified.to.z-=.75f;
+                auto before=ranged.get(target)->hp;
+                check(ranged.transferMissionEntity(target,0),"Could not transfer target while projectile was airborne");
+                advance(ranged,40);
+                check(ranged.get(target)->hp==before,"Projectile or continued attack damaged a newly allied target");
+            }
+        }
+        {
+            Map separated=arena;
+            separated.water[99]=10.f;
+            for (int y=0;y<separated.height;++y)
+                for (int x=30;x<=33;++x) separated.tiles[size_t(y)*separated.width+x].water=99;
+            World unreachable(testCatalog,separated,ms);
+            int worker=spawn(unreachable,0,rules.peasants.at(0),{54,60},true);
+            int site=unreachable.placeBuilding(0,structureType,{76,60},false);
+            unreachable.issue({Command::Repair,0,{worker},{},site}); advance(unreachable,240);
+            check(unreachable.get(site)->progress==0,"Unreachable worker remotely constructed a building across water");
+        }
+        {
+            Map slope=arena;
+            for (int y=0;y<slope.height;++y) for (int x=0;x<slope.width;++x)
+                slope.tiles[size_t(y)*slope.width+x].z=float(x)*.3f;
+            World separated(testCatalog,slope,ms);
+            int a=spawn(separated,0,fighterType,{60,60},true);
+            int b=spawn(separated,0,fighterType,{60.15f,60},true);
+            advance(separated,4);
+            for (int id:{a,b}) {
+                const auto* e=separated.get(id);
+                check(std::abs(e->z-slope.floor(e->pos.x,e->pos.y))<1e-5f,"Unit separation left stale ground elevation");
+            }
+        }
         World flank(testCatalog,arena,ms);
         int a=spawn(flank,0,fighterType,{59,60});
         int b=spawn(flank,1,fighterType,{60,60},true);
@@ -414,6 +571,58 @@ int main(int argc, char** argv) {
         check(std::any_of(flank.events.begin(),flank.events.end(),[&](const auto& ev) {
             return ev.type==Event::Hit && ev.entity==b && std::abs(ev.damage-13)<.01f && ev.direction.x>.99f;
         }),"Melee hit feedback did not carry actual damage and impact direction");
+        check(std::any_of(flank.events.begin(),flank.events.end(),[&](const auto& ev) {
+            return ev.type==Event::Damage && ev.entity==b && ev.player==1 && std::abs(ev.damage-13)<.01f;
+        }),"Authoritative damage did not notify defender");
+        ControlGroups groups;
+        int peer=spawn(flank,0,fighterType,{58,60}); spawn(flank,0,fighterType,{90,90});
+        groups.assign(0,flank,0,{b,a,peer,a});
+        check(groups.recall(0,flank,0)==std::vector<int>({a,peer}),"Control group accepted hostile/duplicate units");
+        check(visibleSameType(flank,0,fighterType,[](const Entity& e){return e.pos.x<70;})==std::vector<int>({a,peer}),"Same-type screen selection included offscreen/hostile units");
+        flank.destroy(peer);
+        check(groups.recall(0,flank,0)==std::vector<int>({a}) && groups.recall(4,flank,0).empty(),"Control group retained dead units or accepted invalid slot");
+        AttackAlerts alerts;
+        check(!alerts.notify(0,{1,2},false,10) && !alerts.active(0),"Onscreen hit raised offscreen warning");
+        check(alerts.notify(1,{3,4},true,10) && alerts.active(1) && !alerts.notify(2,{5,6},true,10) && alerts.point.x==3,
+              "Offscreen damage warning failed throttling");
+        check(alerts.notify(6,{7,8},true,10) && alerts.point.x==7 && !alerts.active(15),"Alert did not refresh/expire");
+        const auto alertFace=mobileChipFace(260,62,false), groupFace=mobileChipFace(100,80,true);
+        check(alertFace.x==260 && alertFace.y==62,"Attack alert painted a tiny square instead of its full touch rectangle");
+        check(groupFace.x==groupFace.y && groupFace.x<80,"Numbered control group badge lost its compact square face");
+        MobileSettings prefs; prefs.volume={.8f,.2f,.4f,.9f}; prefs.pan=.75f; prefs.zoom=1.5f; prefs.fps=true;
+        auto roundtrip=MobileSettings::decode(prefs.encode());
+        check(roundtrip.encode()==prefs.encode(),"Mobile settings roundtrip changed preferences");
+        auto settingsPath=(std::filesystem::temp_directory_path()/"br-pack6-settings-test.txt").string();
+        writeMissionFile(settingsPath,prefs.encode());
+        check(MobileSettings::decode(readMissionFile(settingsPath)).encode()==prefs.encode(),"Mobile settings file persistence failed");
+        std::filesystem::remove(settingsPath);
+        bool invalid=false; try { MobileSettings::decode("MOBILE-SETTINGS 1 -1 0 0 0 1 1 1"); } catch (...) { invalid=true; }
+        check(invalid,"Invalid mobile settings accepted");
+        {
+            SkirmishConfig cfg; cfg.map="fixture.bre"; cfg.profile="generic"; cfg.setup=ms;
+            cfg.setup.players={{0,false},{3,true}}; cfg.setup.seed=913;
+            World original(testCatalog,arena,cfg.setup);
+            std::vector<Brain> brains; brains.emplace_back(1,Profile{});
+            std::vector<MissionJournalEntry> journal;
+            int unit=-1; for (auto& e:original.entities()) if (e.owner==0 && e.kind==Kind::Unit) {unit=e.id;break;}
+            check(unit>=0,"Missing skirmish replay unit");
+            Command move{Command::Move,0,{unit},{30,30}};
+            journal.push_back({original.tick(),move}); original.issue(move);
+            for (int t=0;t<50;++t) { for(auto& brain:brains) brain.update(original); original.step(); original.events.clear(); }
+            Command stop{Command::Stop,0,{unit}}; journal.push_back({original.tick(),stop}); original.issue(stop);
+            auto saved=decodeMissionSave(encodeMissionSave(saveSkirmish(cfg,original,journal)));
+            auto restoredConfig=skirmishConfig(saved);
+            World restored(testCatalog,arena,restoredConfig.setup);
+            std::vector<Brain> replayBrains; replayBrains.emplace_back(1,Profile{});
+            replaySkirmish(saved,restoredConfig,restored,replayBrains);
+            check(original.stateHash()==restored.stateHash() && original.tick()==restored.tick(),"Skirmish hash roundtrip");
+            for (int t=0;t<50;++t) {
+                for (auto& brain:brains) brain.update(original);
+                for (auto& brain:replayBrains) brain.update(restored);
+                original.step(); restored.step();
+            }
+            check(original.stateHash()==restored.stateHash(),"Skirmish AI diverged after resume");
+        }
 
         World splash(testCatalog,arena,ms);
         a=spawn(splash,0,explosiveType,{59,60});
@@ -926,6 +1135,34 @@ int main(int argc, char** argv) {
         eco.horseTrainedType=horseType; eco.horseWildType=wildType;
         eco.buildings[stableType]=stable; eco.buildings[fieldType]=field; eco.buildings[towerType]=tower;
         Map farmMap=arena; farmMap.rice.push_back({{60,60,0},{60,61,0},0});
+        {
+            // Use real hut production rather than editing a worker order by hand.
+            auto only=ms; only.scripted=true;
+            int hutType=-1;
+            for (const auto& [id,k]:eco.buildings) if (k.hut && k.clan==0) { hutType=id; break; }
+            require(hutType>=0,"Missing production fixture hut");
+            World rally(eco,farmMap,only);
+            int hut=rally.placeBuilding(0,hutType,{48,60},true);
+            auto setRally=Command::SetRally;
+            rally.issue({setRally,0,{}, {53,67},hut});
+            rally.players()[0].spawnLeft=0; rally.step();
+            int moved=-1; for (const auto& e:rally.entities()) if (e.kind==Kind::Unit && e.owner==0) moved=e.id;
+            check(moved>=0 && rally.get(moved)->order==Order::Move && std::hypot(rally.get(moved)->goal.x-53,rally.get(moved)->goal.y-67)<2,
+                  "Hut terrain rally did not move produced worker");
+            rally.issue({setRally,0,{}, {60,60},hut,int(Resource::Rice)});
+            rally.players()[0].spawnLeft=0; rally.step();
+            int gather=-1; for (const auto& e:rally.entities()) if (e.kind==Kind::Unit && e.owner==0 && e.id!=moved) gather=e.id;
+            check(gather>=0 && rally.get(gather)->order==Order::Gather && rally.get(gather)->job==Resource::Rice,
+                  "Hut resource rally did not assign gathering");
+            bool harvested=false;
+            for (int t=0;t<90*TickHz;++t) {
+                rally.step();
+                for (const auto& event:rally.events) if (event.type==Event::Harvest && event.entity==gather) harvested=true;
+                rally.events.clear();
+                if (harvested) break;
+            }
+            check(harvested && rally.rice()[0].lastHarvest>0,"Rallied worker did not harvest actual crop");
+        }
         World farm(eco,farmMap,ms);
         int worker=spawn(farm,0,farmerType,{60,61},true);
         farm.issue({Command::Gather,0,{worker},{},0,int(Resource::Rice)});
