@@ -16,6 +16,15 @@ struct Uva {
         return {x,y,x+w,y+h};
     }
 };
+// Uniform looping timeline for validated cells; unknown original playback
+// modes are not interpreted. Avoid integer overflow on very long sessions.
+inline size_t sequenceFrameIndex(size_t count,float interval,float seconds,uint32_t phase=0) {
+    if (!count) return 0;
+    size_t i=phase%count;
+    if (std::isfinite(seconds) && seconds>0 && std::isfinite(interval) && interval>0)
+        i=(i+size_t(std::fmod(std::floor(double(seconds)/interval),double(count))))%count;
+    return i;
+}
 // Layout proven against tools/interface_assets.py: version, frame count, columns,
 // 16 version-dependent bytes, interval, u, v, width, height, mode, then the
 // atlas name (version >= 2) and a trailing count (version >= 3).
@@ -48,6 +57,8 @@ public:
     EffectLibrary(File effects,File textures);
     const std::vector<const WorldSprite*>& effect(const std::string& descriptor);
     const WorldSprite* sprite(const std::string& name);
+    // A declared material texture without a UVA record is a valid single-cell sprite.
+    const WorldSprite* material(const std::string& name);
     std::vector<std::string> warnings;
 private:
     struct Location { int archive; std::string path; };

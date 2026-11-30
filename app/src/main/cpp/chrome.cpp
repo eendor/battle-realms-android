@@ -26,6 +26,14 @@ void Chrome::load(Skin& k) {
     clanCorner={k.clan("In_Game_Menu_Top_Left"),k.clan("In_Game_Menu_Top_Right"),
                 k.clan("In_Game_Menu_Bottom_Left"),k.clan("In_Game_Menu_Bottom_Right")};
 }
+void Chrome::loadAmbient(Skin& k,EffectLibrary& effects) {
+    // Original, independently composed ambience using generic atlas cells
+    // supplied by the local installation; no assumed legacy menu choreography.
+    ambientGlow=k.sequence("Flame_Glow");
+    ambientSpark=k.sequence("spark02");
+    if (const auto* s=effects.sprite("big flame.UVA")) ambientFlame=k.sequence(*s);
+    animateMenu=true;
+}
 
 void Chrome::background(Canvas& cv,float w,float h,float time) const {
     cv.rect(0,0,w,h,{.035f,.03f,.03f,1});
@@ -42,6 +50,26 @@ void Chrome::background(Canvas& cv,float w,float h,float time) const {
     for (int i=0;i<strips;++i) {
         float f=float(i)/strips;
         cv.rect(0,h*(.6f+.4f*f),w,h*.4f/strips+1,{.42f,.11f,.04f,.2f*f*f});
+    }
+    if (animateMenu) {
+        auto draw=[&](const SpriteSequence& seq,float x,float y,float size,float alpha,uint32_t phase=0) {
+            const auto s=seq.sample(time,phase);
+            if (!s) return;
+            float h=size*s.h/std::max(1.f,s.w);
+            cv.image(s.tex,x-size*.5f,y-h*.5f,size,h,s.uv,{1,.72f,.4f,alpha});
+        };
+        for (int side=0;side<2;++side) {
+            float x=w*(side?.89f:.11f), flicker=.75f+.25f*std::sin(time*3.1f+side*2.f);
+            draw(ambientGlow,x,h*.80f,h*.46f,.23f*flicker,uint32_t(side*2));
+            draw(ambientFlame,x,h*.92f,h*.30f,.26f*flicker,uint32_t(side*7));
+            for (int i=0;i<14;++i) {
+                float phase=std::fmod(time*.12f+float(i)*.173f+side*.29f,1.f);
+                float drift=std::sin(time*.7f+i*2.3f)*h*.042f;
+                float alpha=std::sin(phase*3.14159265f)*.54f;
+                draw(ambientSpark,x+drift+(float(i%5)-2.f)*h*.024f,
+                     h*(.96f-phase*.64f),h*(.014f+.005f*(i%3)),alpha,uint32_t(i));
+            }
+        }
     }
     cv.rect(0,0,w*.06f,h,{0,0,0,.35f}); cv.rect(w*.94f,0,w*.06f,h,{0,0,0,.35f});
     cv.rect(0,0,w,h*.05f,{0,0,0,.3f});
@@ -99,6 +127,10 @@ void Chrome::plate(Canvas& cv,float x,float y,float w,float h,const std::string&
     Rgba tint=enabled ? (selected ? Rgba{1,.88f,.58f,1} : Rgba{1,1,1,1}) : Rgba{.5f,.5f,.5f,.8f};
     if (s) cv.image(s.tex,x,y,w,h,s.uv,tint);
     else { cv.rect(x,y,w,h,{.1f,.08f,.06f,.92f}); cv.frame(x,y,w,h,2,{.86f,.7f,.38f,.9f}); }
+    if (animateMenu && enabled && (selected || down)) {
+        float pulse=down ? .45f+.35f*motion.pressAmount : .12f+.16f*motion.glow();
+        cv.frame(x+2,y+2,w-4,h-4,std::max(1.f,h*.026f),{1,.73f,.28f,pulse});
+    }
     float fs=std::min(font,h*.42f);
     fs*=std::min(1.f,w*.82f/std::max(1.f,cv.measure(label,fs)));
     float tw=cv.measure(label,fs), ty=y+(h-fs*1.2f)*.5f+(down ? h*.03f : 0);

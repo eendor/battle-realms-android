@@ -14,11 +14,20 @@ struct Sprite {
     GLuint tex{}; Uv uv{0,0,1,1}; float w{}, h{};   // w,h: region size in atlas pixels
     explicit operator bool() const { return tex!=0; }
 };
+struct SpriteSequence {
+    std::vector<Sprite> frames;
+    float interval{};
+    Sprite sample(float seconds,uint32_t phase=0) const {
+        return frames.empty()?Sprite{}:frames[sequenceFrameIndex(frames.size(),interval,seconds,phase)];
+    }
+};
 class Skin {
 public:
     Skin(File archive,Canvas& canvas,int clan);
     // UVA record by name; folder prefixes, case and the .uva extension are ignored.
     Sprite get(const std::string& name,uint32_t frame=0);
+    SpriteSequence sequence(const std::string& name);
+    SpriteSequence sequence(const WorldSprite& asset);
     // Clan record: "Button_Cancel" -> Dragon_Button_Cancel for the player's clan.
     Sprite clan(const std::string& suffix) { return get(clanName_+"_"+suffix); }
     // A pixel rectangle on a named atlas (for regions of the console backings that have no record).

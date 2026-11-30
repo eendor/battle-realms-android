@@ -56,7 +56,19 @@ Catalog Catalog::build(const Rules& rules) {
         ProjectileArt art;
         art.artType=whole(row,"ArtType"); art.artId=whole(row,"ArtID");
         art.inFlightEffect=whole(row,"EffectInFlight");
-        if (art.artType==2) art.descriptor=descriptor(art.artId);
+        art.scale=std::clamp(float(num(row,"ScaleInitial",1)),.1f,4.f);
+        if (art.artType==2) {
+            art.descriptor=descriptor(art.artId);
+            // Compatibility substitute, not a claim of the missing descriptor's
+            // geometry. Prefer the exact declared model whenever it is installed.
+            if (canonical(art.descriptor)=="channeler_raven.lmd")
+                art.alternateDescriptor=descriptor(330);
+        } else if (art.artType==1) {
+            if (auto m=rules.materials.find(art.artId); m!=rules.materials.end()) {
+                art.material=m->second.text("RelativePath")+"/"+m->second.text("FileName");
+                if (row.contains("UVAFile")) art.uva=m->second.text("RelativePath")+"/"+row.text("UVAFile");
+            }
+        }
         c.projectileArt.emplace(id,std::move(art));
     }
     // Abilities and gear
@@ -361,13 +373,18 @@ void Catalog::measure(ModelLibrary& library,const std::set<int>& clans,std::map<
     }
     for (auto& [id,art]:projectileArt) {
         if (art.artType!=2) continue;
-        if (art.descriptor.empty() || !library.find(art.descriptor)) {
-            projectileDiagnostics.push_back("projectile_art_unavailable type="+std::to_string(id)+" descriptor="+art.descriptor+" fallback=oriented_streak");
+        std::string resolved=art.descriptor;
+        if ((resolved.empty() || !library.find(resolved)) && !art.alternateDescriptor.empty() && library.find(art.alternateDescriptor)) {
+            resolved=art.alternateDescriptor;
+            projectileDiagnostics.push_back("projectile_art_substitute type="+std::to_string(id)+" descriptor="+art.descriptor+" actual="+resolved);
+        }
+        if (resolved.empty() || !library.find(resolved)) {
+            projectileDiagnostics.push_back("projectile_art_fallback type="+std::to_string(id)+" descriptor="+art.descriptor+" reason="+(art.artId<0 ? "no_model_id" : "absent_model")+" visual=oriented_streak");
             continue;
         }
-        auto* m=model(art.descriptor,"projectile "+std::to_string(id),true);
+        auto* m=model(resolved,"projectile "+std::to_string(id),true);
         if (!m || m->vertices.empty()) continue;
-        art.modelKey=canonical(art.descriptor);
+        art.modelKey=canonical(resolved);
         art.axis=longModelAxis(m->vertices);
     }
 }

@@ -64,6 +64,7 @@ public:
     void disc(Vec3 at,float radius,Color color,bool filled);
     void fragment(Vec3 at,float radius,float aspect,float angle,Color color);
     bool sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color={1,1,1,1},bool ground=false,uint32_t phase=0,bool additive=false,Vec3 direction={});
+    bool projectileMaterial(const WorldSprite& asset,Vec3 at,Vec3 direction,float scale,float time,Color trail);
     void streak(Vec3 head,Vec3 direction,float length,float width,Color color);
     void water();
     std::string driver() const;

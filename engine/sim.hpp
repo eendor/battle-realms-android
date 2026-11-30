@@ -106,7 +106,8 @@ struct MagicKind {
 };
 struct ProjectileArt {
     int artType{-1}, artId{-1}, inFlightEffect{-1};
-    std::string descriptor, modelKey;
+    std::string descriptor, modelKey, alternateDescriptor, material, uva;
+    float scale{1.f};
     Vec3 axis{0,1,0};
 };
 

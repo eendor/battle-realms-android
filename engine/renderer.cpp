@@ -706,6 +706,14 @@ bool Renderer::sprite(const WorldSprite& asset,Vec3 at,float width,float time,Co
     spriteDraws_.push_back({it->second,at,width,width*std::clamp(aspect,.15f,6.f),uv,color,ground,additive,direction});
     return true;
 }
+bool Renderer::projectileMaterial(const WorldSprite& asset,Vec3 at,Vec3 direction,float scale,float time,Color trail) {
+    if (!sprite(asset,at,scale,time,{1,1,1,1},false,0,false,direction)) return false;
+    // A spherical material may look the same when rotated. Its narrow
+    // trailing wake makes the actual travel direction apparent.
+    trail.a*=.36f;
+    streak(at-direction*(scale*.35f),direction,scale*1.45f,scale*.14f,trail);
+    return true;
+}
 void Renderer::streak(Vec3 head,Vec3 direction,float length,float width,Color color) {
     if (spriteDraws_.size()>=384 || length<=0 || width<=0 || dot(direction,direction)<.5f) return;
     spriteDraws_.push_back({whiteTex_,head-direction*(length*.5f),length,width,{0,0,1,1},color,false,true,direction});
@@ -763,13 +771,9 @@ void Renderer::flush() {
             Vec3 dx{right.x*s.width*.5f,right.y*s.width*.5f,0};
             Vec3 dy=s.ground ? Vec3{forward.x*s.height*.5f,forward.y*s.height*.5f,0}
                             : Vec3{forward.x*s.height*.32f,forward.y*s.height*.32f,s.height*.38418746f};
-            if (dot(s.direction,s.direction)>.5f) {
-                dx=s.direction*(s.width*.5f);
-                Vec3 side=cross(s.direction,Vec3{-forward.x*.76837491f,-forward.y*.76837491f,.64f});
-                if (dot(side,side)<1e-6f) side={right.x,right.y,0};
-                dy=normalized(side)*(s.height*.5f);
-            }
             std::array<Vec3,4> pos{s.at-dx-dy,s.at+dx-dy,s.at+dx+dy,s.at-dx+dy};
+            if (dot(s.direction,s.direction)>.5f)
+                pos=directionalQuad(s.at,s.direction,{-forward.x*.76837491f,-forward.y*.76837491f,.64f},s.width,s.height);
             if (s.ground) for (auto& p:pos) p.z=map_.floor(p.x,p.y)+.08f;
             const auto [u0,v0,u1,v1]=s.uv;
             std::array<Vec2,4> tex{{{u0,v1},{u1,v1},{u1,v0},{u0,v0}}};

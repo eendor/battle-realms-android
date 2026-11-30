@@ -104,11 +104,7 @@ std::vector<ParticleSample> sampleEmitter(const EmitterSpec& raw,float age,uint3
 
 std::array<float,4> WorldSprite::frame(float seconds,uint32_t phase) const {
     if (frames.empty()) return {0,0,1,1};
-    double elapsed=std::isfinite(seconds) ? std::max(0.f,seconds) : 0.f;
-    size_t i=phase%frames.size();
-    if (atlas.interval>0 && std::isfinite(atlas.interval))
-        i=(i+size_t(std::fmod(elapsed/atlas.interval,double(frames.size()))))%frames.size();
-    return atlas.frame(frames[i]);
+    return atlas.frame(frames[sequenceFrameIndex(frames.size(),atlas.interval,seconds,phase)]);
 }
 
 EffectLibrary::EffectLibrary(File effects,File textures) {
@@ -174,6 +170,28 @@ const WorldSprite* EffectLibrary::sprite(const std::string& name) {
         warnings.push_back(key+": "+e.what());
         return nullptr;
     }
+}
+const WorldSprite* EffectLibrary::material(const std::string& name) {
+    auto key=effectPath(name);
+    if (key.empty() || !key.ends_with(".tga")) return nullptr;
+    auto [it,fresh]=sprites_.try_emplace("material:"+key);
+    auto& result=it->second;
+    if (!fresh) return result.image ? &result : nullptr;
+    try {
+        const auto* source=locate(key,1);
+        require(source,"Missing material texture "+key);
+        auto tk=std::to_string(source->archive)+":"+canonical(source->path);
+        auto found=images_.find(tk);
+        if (found==images_.end()) {
+            auto decoded=std::make_shared<Image>(decodeTga(archives_[source->archive]->read(source->path)));
+            require(decoded->w>0 && decoded->h>0 && decoded->rgba.size()==size_t(decoded->w)*decoded->h*4,"Invalid material texture");
+            found=images_.emplace(tk,std::move(decoded)).first;
+        }
+        result.atlas.texture=source->path;
+        result.frames={0};
+        result.image=found->second;
+        return &result;
+    } catch (const std::exception& e) { warnings.push_back(key+": "+e.what()); return nullptr; }
 }
 const std::vector<const WorldSprite*>& EffectLibrary::effect(const std::string& descriptor) {
     auto key=effectPath(descriptor);

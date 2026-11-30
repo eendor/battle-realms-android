@@ -39,6 +39,7 @@ Rules::Rules(File file) {
     effects=optionalTable("Data_Effects");
     provinces=optionalTable("Data_Provinces");
     dialogueResources=optionalTable("Data_DialogueResources");
+    materials=optionalTable("Data_Materials");
     for (auto& [id,row] : keyed(book,"Enum_StaticObjectType","Code")) staticObjectCodes[row.text("Description")]=id;
     for (auto& [id,row] : keyed(book,"Enum_ObjectType","Code")) objectCodes[row.text("Description")]=id;
     for (auto& [id,row] : keyed(book,"Enum_BattleGearAcquisitionType","Code")) acquisitionSymbols[id]=row.text("Description");

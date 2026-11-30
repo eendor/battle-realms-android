@@ -1,4 +1,5 @@
 #include "skin.hpp"
+#include <algorithm>
 
 namespace br {
 std::string stemOf(const std::string& path) {
@@ -59,5 +60,34 @@ Sprite Skin::crop(const std::string& name,float x,float y,float w,float h) {
     if (!t) return {};
     float W=float(t->w), H=float(t->h);
     return {t->id,{(x+.5f)/W,(y+.5f)/H,(x+w-.5f)/W,(y+h-.5f)/H},w,h};
+}
+SpriteSequence Skin::sequence(const std::string& name) {
+    SpriteSequence out;
+    if (!get(name)) return out;
+    const auto& u=uvas_.at(stemOf(name));
+    out.interval=u.interval;
+    for (uint32_t i=0;i<u.frames;++i) {
+        auto f=u.frame(i);
+        if (std::all_of(f.begin(),f.end(),[](float v){return std::isfinite(v) && v>=0 && v<=1.001f;}) &&
+            f[2]>f[0] && f[3]>f[1]) {
+            auto s=get(name,i);
+            if (s) out.frames.push_back(s);
+        }
+    }
+    return out;
+}
+SpriteSequence Skin::sequence(const WorldSprite& asset) {
+    SpriteSequence out;
+    if (!asset.image || asset.frames.empty()) return out;
+    const auto& img=*asset.image;
+    if (img.w<=0 || img.h<=0 || img.rgba.size()!=size_t(img.w)*img.h*4) return out;
+    auto id=canvas_.upload(img.w,img.h,img.rgba.data());
+    out.interval=asset.atlas.interval;
+    for (auto i:asset.frames) {
+        auto f=asset.atlas.frame(i);
+        out.frames.push_back({id,{f[0]+.5f/img.w,f[1]+.5f/img.h,f[2]-.5f/img.w,f[3]-.5f/img.h},
+                              (f[2]-f[0])*img.w,(f[3]-f[1])*img.h});
+    }
+    return out;
 }
 }

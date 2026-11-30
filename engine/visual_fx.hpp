@@ -31,6 +31,17 @@ inline Quat alignDirection(Vec3 axis,Vec3 direction) {
     float scale=std::sqrt(2.f*(1.f+cosine));
     return {scale*.5f,n.x/scale,n.y/scale,n.z/scale};
 }
+// The long edge follows the physical tangent, even for a camera-parallel
+// flight. A perpendicular side vector prevents degenerate quads at the poles.
+inline std::array<Vec3,4> directionalQuad(Vec3 at,Vec3 direction,Vec3 view,float length,float width) {
+    direction=normalized(direction);
+    if (!(dot(direction,direction)>.5f)) direction={1,0,0};
+    auto side=cross(direction,view);
+    if (!(dot(side,side)>1e-6f))
+        side=cross(direction,std::abs(direction.z)<.9f?Vec3{0,0,1}:Vec3{0,1,0});
+    Vec3 dx=direction*(length*.5f),dy=normalized(side)*(width*.5f);
+    return {at-dx-dy,at+dx-dy,at+dx+dy,at-dx+dy};
+}
 // The inner and outer edges both follow the ground. The fixed mesh stays
 // small enough to stream for each visible marker with no per-marker allocation.
 inline constexpr int groundRingSegments=64;

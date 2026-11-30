@@ -12,7 +12,7 @@ public:
     explicit Rules(File workbook);
     using Table=std::map<int,DataRow>;
     Table units, buildings, clans, weapons, gear, abilities, techniques, upgrades;
-    Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies, models, projectiles;
+    Table unitGear, gearSlots, pathing, forests, startingTowns, startingArmies, models, projectiles, materials;
     Table unitInnates, spells, magicObjects, effects, provinces, dialogueResources;
     Table sounds, soundEvents, speech, speechEvents, unitSpeech, weaponSfx, music, clanSfx;
     Table staticObjects, objects, teamColors;   // map props (Data_StaticObjects / Data_Objects), player colours

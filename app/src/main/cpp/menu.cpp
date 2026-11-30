@@ -1,5 +1,7 @@
 #include "menu.hpp"
 #include "skirmish_save.hpp"
+#include "audio.hpp"
+#include "mobile.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -63,6 +65,12 @@ void Menu::loadGraphics() {
     try {
         skin_=std::make_unique<Skin>(os_.open("Interface/Interface.H2O"),*canvas_,0);
         chrome_.load(*skin_);
+        try {
+            EffectLibrary effects(os_.open("Effects/Effects.H2O"),os_.open("Textures/Textures.H2O"));
+            chrome_.loadAmbient(*skin_,effects);
+            for (const auto& warning:effects.warnings) logWarn("menu_effect %s",warning.c_str());
+        } catch (const std::exception& e) { logWarn("menu_effect %s",e.what()); }
+        logInfo("menu_sequences glow=%zu spark=%zu flame=%zu",chrome_.ambientGlow.frames.size(),chrome_.ambientSpark.frames.size(),chrome_.ambientFlame.frames.size());
         for (int i=0;i<4;++i) crests_[size_t(i)]=skin_->get(std::string("Console_Chat_")+clanNames[i]);
         for (auto& w:skin_->warnings) logWarn("menu_art_warning %s",w.c_str());
     } catch (const std::exception& e) { logWarn("menu_art fallback=flat reason=%s",e.what()); skin_.reset(); }
@@ -500,7 +508,7 @@ void Menu::drawOptions(const MenuChoice& c) {
     chrome_.logo(cv,L,T,U*3.6f,headH);
     fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Options",U*.48f,gold);
     float py=T+headH+U*.22f;
-    float pw=std::min(R-L,U*13.f), ph=std::min(B-barH-U*.22f-py,U*7.8f), px=(W-pw)/2;
+    float pw=std::min(R-L,U*13.f), ph=std::min(B-barH-U*.22f-py,U*7.8f), px=(L+R-pw)/2;
     chrome_.panel(cv,px,py,pw,ph,density_);
     float pad=U*.34f, ox=px+pad, ow=pw-2*pad, oy=py+pad;
     float rowH=std::min(U*.78f,(ph-2*pad)/8.f), gap=rowH*0.18f;
@@ -721,6 +729,30 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
     if (std::find(maps_.begin(),maps_.end(),c.map)==maps_.end() && !maps_.empty()) c.map=maps_.front();
     if (auto it=std::find(maps_.begin(),maps_.end(),c.map); it!=maps_.end()) scroll_=std::max(0.f,float(it-maps_.begin()-2)*u()*.72f);
     os_.text("showStatus","");
+    std::unique_ptr<Rules> audioRules;
+    std::unique_ptr<Audio> menuAudio;
+    int transitionCue=-1;
+    try {
+        audioRules=std::make_unique<Rules>(os_.open("Battle Realms.xlsx"));
+        menuAudio=std::make_unique<Audio>(*audioRules,[&](const std::string& path){return os_.open(path);});
+        try { menuAudio->setVolumes(MobileSettings::decode(readMissionFile(privateStorage("mobile-settings.txt"))).volume); }
+        catch (const std::exception&) { /* default volume on first visit */ }
+        for (const auto& [id,row]:audioRules->soundEvents)
+            if (row.contains("Name") && canonical(row.text("Name"))=="menu_screen_spins_on") transitionCue=id;
+    } catch (const std::exception& e) { logWarn("menu_audio_unavailable %s",e.what()); }
+    auto cue=[&](const char* name) {
+        if (!menuAudio || !menuAudio->ready()) return;
+        int before=menuAudio->played();
+        if (std::string_view(name)=="transition") menuAudio->effectEvent(transitionCue,.55f);
+        else menuAudio->clanEffect(c.clan,std::string_view(name)=="press"?"SFXButtonPressed":"SFXButtonReleased");
+        if (menuAudio->played()>before) logInfo("menu_audio cue=%s played=%d decoded=%d",name,menuAudio->played(),menuAudio->decoded());
+    };
+    MenuMotion motion;
+    std::string highlight;
+    auto measuredScreen=screen_;
+    float frameTime=0;
+    int frames=0;
+    cue("transition");
     auto previous=std::chrono::steady_clock::now();
     struct Touch { float x,y; bool moved; std::string hit; };
     std::map<SDL_FingerID,Touch> touches;
@@ -731,11 +763,15 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) return false;
             if (e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_APP_DIDENTERBACKGROUND) {
-                active=false; touches.clear(); pressed_.clear(); dragging_=false; continue;
+                active=false; touches.clear(); pressed_.clear(); highlight.clear(); dragging_=false;
+                frameTime=0; frames=0;
+                if (menuAudio) menuAudio->pause(true);
+                continue;
             }
             if (e.type==SDL_APP_DIDENTERFOREGROUND) {
                 active=true; previous=std::chrono::steady_clock::now(); insets_=os_.insets(); signature_.clear();
                 SDL_GL_GetDrawableSize(window_,&w_,&h_);
+                if (menuAudio) menuAudio->pause(false);
             }
             if (!active) continue;
             if (e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED) { SDL_GL_GetDrawableSize(window_,&w_,&h_); insets_=os_.insets(); }
@@ -743,6 +779,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 if (screen_==Screen::LanLobby) { if (lan_) lan_->close(); lan_.reset(); screen_=Screen::Lan; }
                 else if (screen_!=Screen::Title) { discovery_.stop(); screen_=Screen::Title; }
                 else return false;
+                hits_.clear(); touches.clear(); pressed_.clear(); highlight.clear();
             }
             float px=0, py=0;
             bool down=false, up=false, motion=false;
@@ -762,6 +799,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 touches[fid]={px,py,false,hit};
                 bool isList=(hit=="list" || hit=="camp.list");
                 pressed_=isList ? "" : hit;
+                if (!pressed_.empty()) { highlight=pressed_; cue("press"); }
                 if (isList) { dragging_=true; dragStart_=py; scrollStart_=scroll_; }
             } else if (motion) {
                 auto it=touches.find(fid);
@@ -778,25 +816,37 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 if (t.hit=="list") {
                     for (auto& h : hits_) if (h.id=="list" && h.contains(px,py)) {
                         int row=int((py-h.y+scroll_)/(u()*.72f));
-                        if (row>=0 && row<int(maps_.size())) { c.map=maps_[size_t(row)]; logInfo("menu_tap id=map value=%s",c.map.c_str()); }
+                        if (row>=0 && row<int(maps_.size())) { c.map=maps_[size_t(row)]; cue("release"); logInfo("menu_tap id=map value=%s",c.map.c_str()); }
                     }
                 } else if (t.hit=="camp.list") {
                     for (auto& h : hits_) if (h.id=="camp.list" && h.contains(px,py)) {
                         int row=int((py-h.y+scroll_)/(u()*.72f));
                         const auto& list=missions_;
-                        if (row>=0 && row<int(list.size())) { c.missionId=list[size_t(row)].id; }
+                        if (row>=0 && row<int(list.size())) { c.missionId=list[size_t(row)].id; cue("release"); }
                     }
                 } else if (!t.hit.empty()) {
                     bool inside=false;
                     for (auto& h : hits_) if (h.id==t.hit && h.contains(px,py)) inside=true;
-                    if (inside) tap(t.hit,c,start,quit);
+                    if (inside) {
+                        auto old=screen_;
+                        if (tap(t.hit,c,start,quit)) cue("release");
+                        if (screen_!=old) { hits_.clear(); touches.clear(); highlight.clear(); }
+                    }
                 }
             }
         }
         // Poll LAN discovery & active LAN lobby
         auto now=std::chrono::steady_clock::now();
-        float dt=std::min(.1f,std::chrono::duration<float>(now-previous).count());
-        clock_+=dt; previous=now;
+        float elapsed=std::max(0.f,std::chrono::duration<float>(now-previous).count());
+        float dt=std::min(.1f,elapsed);
+        previous=now;
+        if (active) clock_+=dt;
+        if (screen_!=measuredScreen) {
+            measuredScreen=screen_; motion.enter(); cue("transition");
+            frameTime=0; frames=0;
+        }
+        motion.advance(dt,active,!pressed_.empty());
+        if (active && menuAudio) menuAudio->pump();
         uint64_t nowMs=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         if (screen_==Screen::Lan) discovery_.poll(nowMs);
         if (screen_==Screen::LanLobby && lan_) {
@@ -828,6 +878,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         if (start) { discovery_.stop(); logInfo("menu_start mode=%d map=%s players=%zu hud=%d",int(c.mode),c.map.c_str(),c.slots.size(),c.hud); return true; }
         if (!active || w_<=0 || h_<=0 || !SDL_GL_GetCurrentContext()) { SDL_Delay(30); continue; }
         if (!canvas_->valid()) { loadGraphics(); logInfo("%s","menu_gles_resources_recovered"); }
+        chrome_.motion=motion;
         glViewport(0,0,w_,h_);
         glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         hits_.clear();
@@ -838,9 +889,23 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         else if (screen_==Screen::Lan) drawLan(c);
         else if (screen_==Screen::LanLobby) drawLanLobby(c);
         else drawOptions(c);
+        if (!highlight.empty() && motion.pressAmount>.01f) {
+            for (const auto& h:hits_) if (h.id==highlight && h.w>4 && h.h>4)
+                canvas_->frame(h.x+2,h.y+2,h.w-4,h.h-4,2.f*density_,{1,.76f,.32f,.7f*motion.pressAmount});
+        } else if (pressed_.empty()) highlight.clear();
+        if (motion.veil()>0) canvas_->rect(0,0,float(w_),float(h_),{0,0,0,motion.veil()});
         canvas_->end();
         SDL_GL_SwapWindow(window_);
         logLayout(c.hud);
+        frameTime+=elapsed; ++frames;
+        if (frameTime>=2.f) {
+            const char* names[]={"title","setup","campaign","lan","lobby","options"};
+            logInfo("menu_motion screen=%s fps=%.1f frames=%d time=%.2f glow_frame=%zu flame_frame=%zu",
+                    names[int(screen_)],frames/frameTime,frames,motion.time,
+                    sequenceFrameIndex(chrome_.ambientGlow.frames.size(),chrome_.ambientGlow.interval,clock_),
+                    sequenceFrameIndex(chrome_.ambientFlame.frames.size(),chrome_.ambientFlame.interval,clock_));
+            frameTime=0; frames=0;
+        }
     }
 }
 

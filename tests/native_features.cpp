@@ -11,6 +11,7 @@
 #include "sound.hpp"
 #include "interface.hpp"
 #include "mobile.hpp"
+#include "menu_motion.hpp"
 #include "skirmish_save.hpp"
 #include <limits>
 #include <cstdio>
@@ -32,6 +33,38 @@ int main(int argc, char** argv) {
     };
 
     Rules rules(open("Battle Realms.xlsx"));
+    {
+        int failures=0;
+        auto check=[&](bool passed,const char* why) { if (!passed) { ++failures; std::cerr<<why<<"\n"; } };
+        MenuMotion motion;
+        motion.advance(.05f,true,true);
+        check(motion.pressAmount>0 && motion.pressAmount<1,"Menu press response snaps instead of easing");
+        motion.advance(.05f,true,false);
+        check(motion.pressAmount>0 && motion.pressAmount<1,"Menu release does not decay");
+        motion.enter();
+        check(motion.veil()>.2f,"Menu screen entry has no transition");
+        const float start=motion.time;
+        motion.advance(1,false,false);
+        check(motion.time==start,"Suspended menu clock advanced");
+        for (int i=0;i<60;++i) motion.advance(1.f/60.f,true,false);
+        check(motion.veil()==0 && motion.pressAmount<.01f,"Menu transition did not settle");
+        EffectLibrary fx(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
+        const auto* stone=fx.material("Projectiles/Stoneball.tga");
+        check(stone && stone->image && stone->frames.size()==1,"Direct material art was not loaded");
+        Archive ui(open("Interface/Interface.H2O"));
+        for (const char* name:{"Effects/Flame_Glow.UVA","Effects/spark02.UVA"}) {
+            auto a=parseUva(ui.read(name));
+            check(a.frames>1 && a.interval>0 && a.frame(sequenceFrameIndex(a.frames,a.interval,a.interval*1.1f))!=a.frame(0),
+                  "Menu atlas did not progress at its declared frame interval");
+            check(sequenceFrameIndex(a.frames,a.interval,0)==0 && sequenceFrameIndex(a.frames,a.interval,-1)==0,
+                  "Invalid menu clock advanced frames");
+        }
+        const auto* flame=fx.sprite("big flame.UVA");
+        check(flame && flame->frames.size()>1 && flame->frame(0)!=flame->frame(flame->atlas.interval*1.1f),
+              "Menu ambient effect does not animate");
+        check(sequenceFrameIndex(4,.125f,.5f)==0,"Menu animation did not loop");
+        require(failures==0,"Menu and projectile polish regressions");
+    }
     {
         // Authored mono MS ADPCM block: two initial samples, two signed nibbles.
         Bytes wav;
@@ -141,6 +174,45 @@ int main(int argc, char** argv) {
             require(dot(alignDirection(axis,d).rotate(axis),d)>.999f,"Rigid projectile forward axis not aligned to 3D tangent");
         }
         require(dot(alignDirection({0,1,0},{0,-1,0}).rotate({0,1,0}),{0,-1,0})>.999f,"Antiparallel projectile alignment failed");
+        require(catalog.projectileArt.size()==rules.projectiles.size(),"Missing projectile art row");
+        EffectLibrary effects(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
+        int models=0,materials=0,fx=0,streaks=0;
+        for (const auto& [id,art]:catalog.projectileArt) {
+            const auto& row=rules.projectiles.at(id);
+            Projectile shot{0,1,2,Weapon{}, {2,3,4},{12,17,5},0,1.3f};
+            shot.weapon.gravity=float(row.number("Gravity"));
+            for (float f:{0.f,.2f,.5f,.8f,1.f}) {
+                auto p=shot.posAt(f),d=shot.direction(f);
+                require(std::isfinite(dot(d,d)) && dot(d,d)>.99f,"Nonfinite projectile tangent");
+                if (!art.modelKey.empty())
+                    require(dot(alignDirection(art.axis,d).rotate(art.axis),d)>.999f,"Installed projectile model axis misaligned");
+                for (Vec3 view:{Vec3{0,0,1},d}) {
+                    auto quad=directionalQuad(p,d,view,.8f,.2f);
+                    require(dot(normalized(quad[1]-quad[0]),d)>.999f &&
+                            dot(quad[3]-quad[0],quad[3]-quad[0])>.03f &&
+                            std::abs(dot(quad[1]-quad[0],quad[3]-quad[0]))<.001f,
+                            "Directional fallback geometry collapsed or did not align");
+                }
+            }
+            if (!art.modelKey.empty()) { require(cache.contains(art.modelKey) && !cache.at(art.modelKey).vertices.empty(),"Empty projectile mesh"); ++models; }
+            else if (art.artType==1 && art.artId>=0) {
+                require(!art.material.empty(),"Material row was not bound");
+                auto* image=art.uva.empty()?nullptr:effects.sprite(art.uva);
+                if (!image) image=effects.material(art.material);
+                require(image && image->image && !image->frames.empty(),"Declared projectile material unavailable: "+art.material);
+                ++materials;
+            } else {
+                int effect=art.artType==0 && art.artId>=0?art.artId:art.inFlightEffect;
+                if (auto it=rules.effects.find(effect); it!=rules.effects.end() && !effects.effect(it->second.text("FileName")).empty()) ++fx;
+                else ++streaks;
+            }
+        }
+        require(!catalog.projectileArt.at(17).modelKey.empty(),"Missing model has no installed compatible alternate");
+        require(catalog.projectileArt.at(27).modelKey.empty(),"Dummy row unexpectedly received a fabricated model");
+        require(models+materials+fx+streaks==int(rules.projectiles.size()) && materials>0 && fx>0 && streaks>0,
+                "Full projectile visual routes not covered");
+        std::cout<<"projectile_visual_coverage rows="<<rules.projectiles.size()<<" models="<<models<<" materials="<<materials
+                 <<" effects="<<fx<<" streaks="<<streaks<<"\n";
     }
     {
         int poses=0,clips=0,moving=0;

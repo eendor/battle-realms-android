@@ -3,6 +3,7 @@
 // 9-slice corners + horizontal/vertical links, arrows, check box, winner star, loading bar,
 // logo pages, 4 x 3 dragon mosaic) plus clan-themed in-game menu frames (<Clan>_Menu.tga).
 #include "skin.hpp"
+#include "menu_motion.hpp"
 
 namespace br {
 struct Chrome {
@@ -16,8 +17,12 @@ struct Chrome {
     // Clan in-game menu chrome (<Clan>_In_Game_Menu_*)
     Sprite clanBtn, clanBtnDown, clanHLink, clanVLink;
     std::array<Sprite,4> clanCorner;
+    SpriteSequence ambientGlow, ambientSpark, ambientFlame;
+    MenuMotion motion;
+    bool animateMenu{};
 
     void load(Skin& skin);
+    void loadAmbient(Skin& skin,EffectLibrary& effects);
     void background(Canvas& cv,float w,float h,float time) const;
     void logo(Canvas& cv,float x,float y,float w,float h) const;
     void panel(Canvas& cv,float x,float y,float w,float h,float density,float alpha=1,bool clanStyle=false) const;
