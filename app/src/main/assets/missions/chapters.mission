@@ -1,0 +1,889 @@
+# Independent chapter choreography. Story: shelf, leader type, starting landmark,
+# opening actor/subtitle ID, journal goal ID (-1: tutorial briefing).
+# Cast: map player slot, simulation owner (0 player, 1 hostile, 2 allied), group.
+# Stages execute in order. Sites refer to named map placements or waypoint records.
+mission tut_1 "1. Rebuilding Issen" "Tutorial 1.sam" 0 3 1101
+story Tutorials 92 WP_KENJI1 Geisha 200 -1
+brief "Follow Yumi north to meet Sperri. Establish a village, gather rice and water, and train your first Spearman."
+site village WP_SPERRI 6
+site guide WP_YUMI1 4
+trigger guide once
+when timer 0
+do spawn 2 unit 3 1 guide yumi
+do reveal 0 village
+end
+stage meet "Take Kenji north to Sperri's clearing."
+when inside 0 unit any hero village
+do spawn 0 unit 5 1 village sperri
+do voice Geisha 340
+end
+stage hut "Build a Peasant Hut near the clearing."
+when count 0 building 6 * >= 1
+do voice Geisha 590
+end
+stage rice "Harvest rice with a Peasant."
+when harvest 0 1
+do voice Geisha 690
+end
+stage water "Gather water from the pond or a Well."
+when harvest 0 2
+do voice Geisha 740
+end
+stage warrior "Build a Dojo and train a Spearman."
+when count 0 unit 8 * >= 1
+do voice Geisha 1000
+end
+endmission
+
+mission tut_2 "2. Unit Alchemy" "Tutorial 2.sam" 0 3 1102
+unlock tut_1
+story Tutorials 92 WP_KENJI2 Geisha 1030 -1
+brief "Use the Target Range and Bathhouse at New Issen to combine training paths and recruit a healer."
+cast 0 0 village
+site school WP_SPEARMAN1 5
+trigger students once
+when timer 0
+do spawn 0 unit 8 1 school pupil
+do spawn 0 unit 5 2 school workers
+end
+stage alchemy "Train your Spearman in the Target Range to make a Dragon Warrior."
+when count 0 unit 2 * >= 1
+do voice Geisha 1120
+end
+stage healer "Send a Peasant to the Bathhouse to train a Geisha."
+when count 0 unit 3 * >= 1
+do voice Geisha 1270
+end
+endmission
+
+mission tut_3 "3. The Raid on New Issen" "Tutorial 3.sam" 0 3 1103
+unlock tut_2
+story Tutorials 92 WP_KENJI3 Geisha 1320 -1
+brief "Repel the raid, put out the fire at Sparrow's Song and man the Watchtower."
+cast 0 0 village
+cast 6 1 outpost
+site raiders WP_RAIDER1 5
+site defenders WP_WARRIOR1 5
+site bath BATHHOUSE 7
+trigger raid_party once
+when timer 0
+do spawn 0 unit 2 4 defenders guards
+do spawn 0 unit 5 2 bath crew
+do spawn 1 unit 25 1 raiders attackers
+do spawn 1 unit 20 1 raiders attackers
+do order 1 unit any attackers attack-move bath
+do reveal 0 raiders
+do music combat
+end
+trigger lost_bath once
+when death 0 building any BATHHOUSE >= 1
+do defeat 0
+end
+stage raid "Defeat the Raider and Cannoneer."
+when death 1 unit any attackers >= 2
+do ignite 0 building any BATHHOUSE
+do focus bath
+do voice Geisha 1560
+end
+stage fire "Douse the Bathhouse with your Peasants."
+when fire-out 0 building any BATHHOUSE
+do voice Geisha 1765
+end
+stage tower "Train an Archer and garrison the Watchtower."
+when garrisoned 0 unit 0 *
+end
+endmission
+
+mission tut_4 "4. Horses and Techniques" "Tutorial 4.sam" 0 3 1104
+unlock tut_3
+story Tutorials 92 WP_KENJI4 Geisha 2100 -1
+brief "Tame a horse, bring it to the Stables, mount a warrior and research Arrow Craftsmanship at the Target Range."
+cast 0 0 village
+site horse WP_HORSEPEASANT 5
+trigger ride once
+when timer 0
+do spawn -1 unit UNIT_U_WILDHORSE 2 horse herd
+do spawn 0 unit 5 2 horse handlers
+do spawn 0 unit 8 2 horse riders
+do reveal 0 horse
+end
+stage mount "Tame a horse with a Peasant and mount a warrior at the Stables."
+when mounted 0 unit any *
+do points 0 4
+end
+stage research "Spend Yang on Arrow Craftsmanship at the Target Range."
+when researched 0 1
+end
+endmission
+
+mission dragon_1a "1A. The Choice" "Dragon1A.sam" 0 3 2001
+story Dragon 92 H_KENJI Kenji 460 0
+cast 0 0 party
+cast 1 2 villagers
+cast 2 2 bandits
+site village WAYPOINT_TOWN_CENTER 10
+trigger town once
+when timer 0
+do reveal 0 village
+end
+stage choice "Choose whom Kenji will attack: the raiders or the villagers."
+when counter alignment >= 1
+do music combat
+end
+trigger dragon once
+when counter alignment == 1
+do voice goal 1
+do order 1 unit any foes attack-move village
+end
+trigger serpent once
+when counter alignment == 2
+do voice goal 1000
+end
+trigger lost_village once
+when counter alignment == 1
+when count 0 unit 5 villagers == 0
+do defeat 0
+end
+stage settle "Defeat the opposing party and keep Kenji alive."
+when count 1 unit any foes == 0
+end
+endmission
+
+mission dragon_2b "2B. Shinja's Keep" "Dragon B.sam" 0 3 2002
+unlock dragon_1a_dragon
+story Dragon 92 H_KENJI Kenji 560 10
+cast 0 0 company
+cast 1 2 garrison
+cast 2 1 serpent
+site entry WP_MAINENTRY 8
+site keep WP_SHINJAKEEP 8
+raid 40 29 2 entry home
+stage keep "Destroy Shinja's Keep."
+when death 1 building any SHINJA_KEEP >= 1
+do reveal 0 keep
+do order 1 unit any H_SHINJA attack-move home
+end
+stage general "Defeat Shinja in battle."
+when death 1 unit 107 * >= 1
+end
+endmission
+
+mission dragon_2c "2C. The Mercenaries" "Dragon C.sam" 0 3 2003
+unlock dragon_2b
+story Dragon 92 DAMAGED_HUT Kenji 570 12
+cast 0 0 village
+cast 1 1 mercenaries
+cast 4 2 militia
+site crossing WP_W_WATER_CROSSING 6
+trigger relief once
+when timer 0
+do spawn 0 unit 5 2 home workers
+do spawn 0 unit 8 3 home vanguard
+do reveal 0 crossing
+end
+stage road "Secure the western water crossing with Kenji."
+when inside 0 unit any hero crossing
+do transfer 2 unit any militia 0
+end
+stage valley "Defeat the mercenary guards and their Watchtower."
+when count 1 unit any mercenaries == 0
+when death 1 building any WATCHTOWER >= 1
+end
+endmission
+
+mission dragon_3d "3D. Wolf Country" "Dragon D.sam" 0 5 2004
+unlock dragon_2c
+story Dragon 92 KENJI Kenji 650 14
+cast 0 0 company
+cast 1 1 miners
+cast 2 1 patrol
+cast 3 2 arah
+site bow ARAH 8
+trigger scout once
+when timer 0
+do reveal 0 bow
+end
+stage ally "Reach Arah with Kenji to enlist her."
+when inside 0 unit any hero bow
+do transfer 2 unit any arah 0
+end
+stage clear "Defeat the Wolf miners and destroy their town."
+when count 1 any any miners == 0
+end
+endmission
+
+mission dragon_3e "3E. Riverside" "Dragon E.sam" 0 5 2005
+unlock dragon_3d
+story Dragon 92 WP_KENJI1 Kenji 640 15
+cast 1 2 riverside
+cast 4 2 farmers
+site first WP_TOWN1 8
+site second WP_TOWN2 8
+site ambush WP_WOLFBASE 8
+trigger escort once
+when timer 0
+do spawn 0 unit 105 1 home company
+do spawn 0 unit 8 2 home company
+do reveal 0 first
+end
+stage first_town "Bring Kenji to the first village."
+when inside 0 unit any hero first
+do transfer 2 any any riverside 0
+do reveal 0 second
+end
+stage second_town "Rally the farmers of the second village."
+when inside 0 unit any hero second
+do transfer 2 any any farmers 0
+do spawn 1 unit 45 4 ambush wolves
+do order 1 unit any wolves attack-move second
+do music combat
+end
+stage hold "Defeat the Wolf detachment at Riverside."
+when death 1 unit any wolves >= 4
+end
+endmission
+
+mission dragon_4g "4G. Swan's Pool" "Dragon G.sam" 0 5 2006
+unlock dragon_3e
+story Dragon 92 KENJI Geisha 140 30
+cast 0 0 defenders
+cast 1 0 geisha
+cast 3 1 west
+cast 4 1 north
+site pool WAYPOINT_SWANSPOOL 9
+trigger assault once
+when timer 0
+do order 1 unit any west attack-move pool
+do music combat
+end
+trigger pool_lost once
+when death 0 building any SWANSPOOL >= 1
+do defeat 0
+end
+stage west "Protect Swan's Pool from the western attack."
+when count 1 unit any west == 0
+do order 1 unit any north attack-move pool
+end
+stage north "Repel the second Wolf company."
+when count 1 unit any north == 0
+end
+endmission
+
+mission dragon_6h "6H. The Seat of the Dragon" "Dragon 6H.sam" 0 2 2007
+unlock dragon_4g
+story Dragon 96 WP_KENJI1 Kenji 940 40
+cast 1 1 wolves
+cast 2 1 lotus
+cast 3 2 ruins
+site capital SERPENTHOLM 8
+trigger army once
+when timer 0
+do spawn 0 unit 5 4 home workers
+do spawn 0 unit 2 4 home warriors
+do spawn 0 unit 7 2 home samurai
+do spawn 0 building hut 1 home base
+do reveal 0 capital
+end
+stage town "Remove the Wolf and Lotus settlements at Serpentholm."
+when count 1 building any wolves == 0
+when count 1 building any lotus == 0
+end
+stage claim "Bring Kenji to Serpentholm's ruins."
+when inside 0 unit any hero capital
+end
+endmission
+
+mission dragon_7i "7I. The Wolf Flank" "Dragon I.sam" 0 5 2008
+unlock dragon_6h
+story Dragon 96 Otomo Kenji 920 50
+cast 0 0 company
+cast 1 1 main
+cast 2 1 flank
+cast 4 1 valley
+site approach Waypoint1 7
+trigger outpost once
+when timer 0
+do spawn 0 building hut 1 home base
+do reveal 0 approach
+end
+stage flank "Break the flanking Wolf settlement."
+when count 1 building any flank == 0
+do order 1 unit any main attack-move home
+end
+stage drive "Destroy the remaining Wolf settlements."
+when count 1 building any main == 0
+when count 1 building any valley == 0
+end
+endmission
+
+mission dragon_8l "8L. The Dragon's Spire" "Dragon L.sam" 0 2 2009
+unlock dragon_7i
+story Dragon 96 WP_KENJI_START Kenji 1180 60
+cast 3 1 lotus
+site middle WP_KENJI_MID 7
+site ambush WP_AMBUSH2 6
+site summit WP_DRAGON 7
+trigger pilgrims once
+when timer 0
+do spawn 0 unit 2 2 home company
+do reveal 0 middle
+end
+stage climb "Guide Kenji through the lower pass."
+when inside 0 unit any hero middle
+do spawn 1 unit 38 4 ambush archers
+do order 1 unit any archers attack-move middle
+do reveal 0 summit
+do voice goal 61
+end
+stage summit "Reach the Dragon at the summit."
+when inside 0 unit any hero summit
+end
+endmission
+
+mission dragon_10h "10H. Shinja's Betrayal" "Dragon 10H.sam" 0 3 2010
+unlock dragon_8l
+story Dragon 99 WP_KENJI1 Kenji 1360 80
+cast 0 0 people
+cast 2 1 lotus
+cast 3 1 shinja
+site general WP_SHINJA 6
+trigger rebuild once
+when timer 0
+do spawn 0 building hut 1 home village
+do spawn 0 unit 2 3 home escort
+end
+stage keep "Destroy Shinja's rebuilt Keep and his Lotus outpost."
+when death 1 building any SHINJAKEEP >= 1
+when count 1 building any lotus == 0
+do spawn 1 unit 107 1 general traitor
+do reveal 0 general
+end
+stage traitor "Defeat Shinja."
+when death 1 unit any traitor >= 1
+end
+endmission
+
+mission dragon_12p "12P. The Lotus Plateau" "Dragon P.sam" 0 2 2011
+unlock dragon_10h
+story Dragon 99 WP_START Kenji 1560 110
+cast 0 0 vanguard
+cast 1 1 forward
+cast 2 1 east
+cast 3 1 west
+cast 4 1 keep
+cast 6 0 allies
+site pass WP_AMBUSH1 7
+raid 60 38 4 pass home
+trigger camp once
+when timer 0
+do spawn 0 building hut 1 home village
+do spawn 0 unit 7 3 home company
+end
+stage breach "Breach the forward Lotus camp."
+when count 1 building any forward == 0
+do order 1 unit any east attack-move home
+end
+stage plateau "Destroy the remaining Lotus towns on the plateau."
+when count 1 building any east == 0
+when count 1 building any west == 0
+when count 1 building any keep == 0
+end
+endmission
+
+mission dragon_13r "13R. The Orb and the Horde" "Dragon R.sam" 0 2 2012
+unlock dragon_12p
+story Dragon 99 WP_KENJI1 Kenji 1600 120
+cast 0 0 dragon
+cast 1 1 outer
+cast 5 1 sanctum
+cast 7 0 allies
+site zymeth WP_ZYMETH 7
+site horde WP_HORDE1 7
+site nightvol WP_NIGHTVOL 7
+trigger keep once
+when timer 0
+do spawn 0 building hut 1 home camp
+end
+stage breach "Destroy the Lotus Keep to draw out Zymeth."
+when death 1 building BUILDING_L_KEEP sanctum >= 1
+do spawn 1 unit UNIT_H_ZYMETH 1 zymeth warlock
+do reveal 0 zymeth
+end
+stage duel "Defeat Zymeth at the Orb."
+when death 1 unit any warlock >= 1
+do spawn 1 unit 63 8 horde swarm
+do order 1 unit any swarm attack-move home
+do voice goal 121
+do music combat
+end
+stage horde "Defeat the Hordelings to expose their leader."
+when death 1 unit any swarm >= 8
+do spawn 1 unit 67 1 nightvol master
+do reveal 0 nightvol
+end
+stage nightvol "Defeat Nightvol."
+when death 1 unit any master >= 1
+end
+endmission
+
+mission serpent_2b "2B. The Price of Loyalty" "Serpent B.sam" 3 0 3002
+unlock dragon_1a_serpent
+story Serpent 94 H_KENJI Kenji 1720 1010
+cast 0 0 party
+cast 1 2 farmers
+cast 2 1 shinja
+site gate WP_MAINENTRY 8
+raid 45 0 3 gate home
+stage keep "Tear down Shinja's Keep."
+when death 1 building any SHINJA_KEEP >= 1
+do order 1 unit any H_SHINJA attack-move home
+end
+stage loyalty "Defeat Shinja to compel his allegiance."
+when death 1 unit 107 * >= 1
+end
+endmission
+
+mission serpent_2c "2C. Otomo's Mercenaries" "Serpent C.sam" 3 0 3003
+unlock serpent_2b
+story Serpent 94 SHINJA_POINT_1 Kenji 1740 1012
+cast 1 1 village
+cast 4 1 hired
+site cross WP_SE_WATER_CROSSING 7
+trigger vanguard once
+when timer 0
+do spawn 0 unit 29 4 home swords
+do spawn 0 unit 21 3 home bows
+do spawn 0 unit 24 2 home workers
+do spawn 0 building hut 1 home camp
+end
+raid 60 4 2 cross home
+stage tower "Destroy the Watchtower guarding the village."
+when death 1 building any WATCHTOWER >= 1
+do order 1 unit any hired attack-move home
+end
+stage rout "Defeat Otomo's hired warriors."
+when count 1 unit any hired == 0
+end
+endmission
+
+mission serpent_3d "3D. The Wolf Occupation" "Serpent D.sam" 3 5 3004
+unlock serpent_2c
+story Serpent 94 KENJI3 Kenji 1860 1020
+cast 0 0 party
+cast 1 1 town
+cast 2 1 miners
+cast 3 2 budo
+site ally WP_BUDO 7
+trigger scout once
+when timer 0
+do reveal 0 ally
+end
+stage budo "Find Budo and take command of his settlement."
+when inside 0 unit any hero ally
+do transfer 2 any any budo 0
+do spawn 0 unit UNIT_H_BUDO 1 ally retinue
+end
+stage town "Raze the two Wolf settlements."
+when count 1 building any town == 0
+when count 1 building any miners == 0
+end
+endmission
+
+mission serpent_4g "4G. Guarding the Orb" "Serpent G.sam" 3 2 3005
+unlock serpent_3d
+story Serpent 94 KENJI Kenji 2000 1030
+cast 0 0 company
+cast 1 0 pool
+cast 2 1 lotus
+site shrine WAYPOINT_SWANSPOOL 8
+site north WP_N_SQUAD 6
+trigger assault once
+when timer 0
+do order 1 unit any lotus attack-move shrine
+do music combat
+end
+trigger lost once
+when death 0 building any pool >= 1
+do defeat 0
+end
+stage hold "Defend the Geisha's home from the Lotus."
+when count 1 unit any lotus == 0
+do spawn 1 unit 43 3 north warlocks
+do order 1 unit any warlocks attack-move shrine
+end
+stage relief "Repel the Warlocks without losing Swan's Pool."
+when death 1 unit any warlocks >= 3
+end
+endmission
+
+mission serpent_6h "6H. Reclaim Serpentholm" "Serpent 6H.sam" 3 5 3006
+unlock serpent_4g
+story Serpent 98 WP_SHINJA1 Kenji 2100 1060
+cast 1 1 wolf
+cast 2 1 lotus
+cast 5 2 capital
+site throne Serpentholm 10
+trigger invaders once
+when timer 0
+do spawn 0 unit 107 1 home general
+do spawn 0 unit 24 4 home workers
+do spawn 0 building hut 1 home camp
+do spawn 0 unit 26 4 home ronin
+do reveal 0 throne
+end
+stage towns "Destroy the Wolf and Lotus towns at Serpentholm."
+when count 1 building any wolf == 0
+when count 1 building any lotus == 0
+end
+stage seat "Occupy the ruins with Kenji."
+when inside 0 unit any hero throne
+end
+endmission
+
+mission serpent_8l "8L. The Dark Spire" "Serpent L.sam" 3 0 3007
+unlock serpent_6h
+story Serpent 98 WP_SHINJA1 Kenji 2240 1080
+cast 0 0 party
+cast 2 1 village
+site summit WP_NECRO 7
+site rebels WP_TOWN 7
+trigger journey once
+when timer 0
+do reveal 0 summit
+end
+stage spire "Reach the Necromancer at the spire."
+when inside 0 unit any hero summit
+do spawn 0 unit 104 1 summit necromancer
+do spawn 1 unit 4 5 rebels rebels
+do order 1 unit any rebels attack-move summit
+do voice goal 1090
+end
+stage rebellion "Defeat the rebels with the Necromancer's help."
+when death 1 unit any rebels >= 5
+end
+endmission
+
+mission serpent_10h "10H. Otomo's Rebellion" "Serpent 10H.sam" 3 0 3008
+unlock serpent_8l
+story Serpent 101 Swordsman Kenji 2440 1095
+cast 0 0 capital
+cast 1 1 rebels
+cast 2 1 wolves
+cast 3 1 allies
+stage wolf "Break the Wolf outpost allied with Otomo."
+when count 1 building any wolves == 0
+do order 1 unit any Otomo attack-move home
+end
+stage otomo "Destroy Otomo's Keep and defeat the rebel general."
+when death 1 building any OtomoKeep >= 1
+when death 1 unit 105 rebels >= 1
+end
+endmission
+
+mission serpent_13q "13Q. The Last Opposition" "Serpent Q.sam" 3 5 3009
+unlock serpent_10h
+story Serpent 101 Kenji Kenji 2680 1301
+cast 0 0 party
+cast 3 1 fortress
+cast 6 0 allies
+site gray WP_GRAYBACK 7
+site horde WP_HORDELING1 7
+site master WP_NIGHTVOL 7
+stage siege "Breach the Wolf Keep to draw out Grayback."
+when death 1 building BUILDING_W_KEEP fortress >= 1
+do spawn 1 unit 89 1 gray lord
+do reveal 0 gray
+end
+stage ruler "Defeat Grayback."
+when death 1 unit any lord >= 1
+do spawn 1 unit 63 8 horde swarm
+do order 1 unit any swarm attack-move home
+do voice goal 1302
+end
+stage horde "Repel the Hordelings."
+when death 1 unit any swarm >= 8
+do spawn 1 unit 67 1 master nightvol
+do reveal 0 master
+end
+stage dominion "Kill Nightvol to secure the realm."
+when death 1 unit any nightvol >= 1
+end
+endmission
+
+mission wolf_1 "1. Shale for Rice" "Wolf 1.bre" 5 2 4001
+story Wolf 138 WP_GRAYBACK_START WOTW_Grayback 1080 2010
+cast 0 0 miners
+cast 3 1 spiders
+cast 4 1 rock
+site taskmaster WP_BUDO_STAND 6
+site digger WP_DIGGER_1_START 5
+trigger workers once
+when timer 0
+do spawn 0 unit 53 1 digger sledger
+do spawn 2 unit UNIT_H_BUDO 1 taskmaster budo
+end
+stage shale "Break both shale piles for Budo."
+when death 1 building 104 rock >= 2
+do voice WOTW_Grayback 1100
+do reveal 0 taskmaster
+end
+stage rice "Return to Budo with Grayback."
+when inside 0 unit any hero taskmaster
+do voice WOTW_Grayback 1110
+end
+endmission
+
+mission wolf_2 "2. The Slave Rebellion" "Wolf 2.bre" 5 2 4002
+unlock wolf_1
+story Wolf 138 WP_GRAYBACK_1 WOTW_Grayback 2000 2021
+cast 1 1 overseers
+cast 2 2 slaves
+cast 3 1 rubble
+cast 4 1 barriers
+site prison WP_LONGTOOTH_CELL 7
+trigger miner once
+when timer 0
+do spawn 0 unit 53 1 home companion
+end
+stage pile "Break the shale pile to begin the uprising."
+when death 1 building any SHALE_PILE >= 1
+do voice goal 2020
+do reveal 0 prison
+end
+stage rescue "Reach Longtooth's cell."
+when inside 0 unit any hero prison
+do transfer 2 unit any slaves 0
+do spawn 0 unit UNIT_H_LONGTOOTH 1 prison freed
+do voice WOTW_Grayback 2100
+end
+stage revolt "Defeat the mine overseers."
+when count 1 unit any overseers == 0
+end
+endmission
+
+mission wolf_3 "3. Through the Deep Mines" "Wolf 3.bre" 5 2 4003
+unlock wolf_2
+story Wolf 138 WP_GRAYBACK_START WOTW_Grayback 3000 2030
+cast 1 1 lotus
+cast 4 1 barriers
+cast 5 1 cells
+site captives WP_SLEDGER_SLAVES 6
+site exit WP_EXIT 7
+trigger party once
+when timer 0
+do spawn 0 unit UNIT_H_LONGTOOTH 1 home escort
+do spawn 0 unit 53 2 home miners
+end
+stage free "Smash the Sledger cells."
+when death 1 building any SLEDGER_CAGE_1 >= 1
+when death 1 building any SLEDGER_CAGE_2 >= 1
+do spawn 0 unit 53 3 captives freed
+do remove 1 building any barriers
+do reveal 0 exit
+end
+stage escape "Lead Grayback to the mine exit."
+when inside 0 unit any hero exit
+end
+endmission
+
+mission wolf_4 "4. The Other Exit" "Wolf 4.bre" 5 2 4004
+unlock wolf_3
+story Wolf 138 WP_GRAYBACK_START WOTW_Grayback 4000 2040
+cast 1 1 guards
+cast 3 2 slaves
+cast 4 1 foundries
+cast 5 1 cages
+site captives WP_SLEDGER_SLAVES 7
+site exit WP_EXIT 8
+stage break "Free the Sledgers from their first cell."
+when death 1 building any SLEDGER_CAGE_1 >= 1
+do transfer 2 unit any slaves 0
+do spawn 0 unit 53 3 captives freed
+end
+stage escape "Find the other exit with Grayback."
+when inside 0 unit any hero exit
+end
+endmission
+
+mission wolf_5 "5. The Signal Fire" "Wolf 5.bre" 5 2 4005
+unlock wolf_4
+story Wolf 89 GRAYBACK WOTW_Grayback 5400 2050
+cast 0 0 survivors
+cast 1 1 lotus
+cast 2 1 fort
+cast 3 0 miners
+cast 7 0 tower
+site relief WP_LONGTOOTH_START 6
+site fire WOLF_TOWER_1 8
+trigger beacon once
+when timer 0
+do reveal 0 fire
+end
+stage signal "Garrison the Wolf Watchtower with a Pitch Slinger."
+when garrisoned 0 unit 52 *
+do spawn 0 unit UNIT_H_LONGTOOTH 1 relief allies
+do spawn 0 unit 48 4 relief allies
+do focus relief
+end
+stage fortress "Break the Lotus settlement."
+when count 1 building any fort == 0
+end
+endmission
+
+mission wolf_6 "6. Gaihla's Sanctuary" "Wolf 6.bre" 5 3 4006
+unlock wolf_5
+story Wolf 137 WP_GRAYBACK_START WOTW_Grayback 6000 2060
+cast 0 0 people
+cast 2 0 druidesses
+cast 3 0 temple
+cast 4 1 coven
+site utara WP_UTARA 7
+site grove WP_DRYAD_1 7
+trigger siege once
+when timer 0
+do spawn 0 unit UNIT_H_LONGTOOTH 1 home escort
+do order 1 unit any coven attack-move grove
+end
+trigger temple_lost once
+when death 0 building any temple >= 1
+do defeat 0
+end
+stage witches "Defend the Forest Temple and rout Utara's Witches."
+when count 1 unit any coven == 0
+do spawn 1 unit UNIT_H_UTARA 1 utara leader
+do reveal 0 utara
+end
+stage utara "Defeat Utara while the Forest Temple stands."
+when death 1 unit any leader >= 1
+end
+endmission
+
+mission wolf_8 "8. Soban's Laboratory" "Wolf 8.bre" 5 2 4008
+unlock wolf_6
+story Wolf 142 WP_WILDEYE_1 WOTW_Wildeye 8000 2070
+cast 0 1 town
+cast 1 1 lab
+site relief WP_GRAYBACK_1 6
+site prison STUB_10 8
+trigger diversion once
+when timer 0
+do spawn 0 unit 48 1 home companion
+end
+stage delay "Destroy three buildings to expose Soban's town."
+when death 1 building any town >= 3
+do spawn 0 unit 137 1 relief grayback
+do spawn 0 unit 45 4 relief rebels
+do remove 1 building 100 lab
+do reveal 0 prison
+do voice goal 2071
+end
+stage laboratory "Raze the laboratory to free Gaihla."
+when death 1 building 105 lab >= 1
+do spawn 0 unit UNIT_H_GAIHLA 1 prison rescued
+end
+endmission
+
+mission wolf_9 "9. Sanctuary at the Monastery" "Wolf 9.bre" 5 2 4009
+unlock wolf_8
+story Wolf 137 WP_GRAYBACK_START WOTW_Grayback 9000 2080
+cast 1 1 issyl
+cast 2 1 koril
+cast 4 2 monks
+cast 7 1 barriers
+site shelter MONK_HUT 9
+site exit WP_SCENARIO_GOAL 8
+trigger escort once
+when timer 0
+do spawn 0 unit UNIT_H_GAIHLA 1 home gaihla
+do spawn 0 unit 53 3 home guard
+do reveal 0 shelter
+end
+trigger lost once
+when death 0 unit any gaihla >= 1
+do defeat 0
+end
+stage shelter "Escort Gaihla to the abandoned monastery."
+when inside 0 unit any gaihla shelter
+do transfer 2 any any monks 0
+do spawn 0 unit UNIT_H_TAO 1 shelter tao
+do spawn 0 unit 51 3 shelter workers
+do voice goal 2081
+end
+stage barriers "Destroy Issyl's and Koril's Keeps."
+when death 1 building any KEEP_ISSYL >= 1
+when death 1 building any KEEP_KORIL >= 1
+do remove 1 building any barriers
+do reveal 0 exit
+end
+stage exit "Lead Grayback beyond the barriers."
+when inside 0 unit any hero exit
+end
+endmission
+
+mission wolf_10 "10. The Royal Academies" "Wolf 10.bre" 5 3 4010
+unlock wolf_9
+story Wolf 89 Grayback WOTW_Grayback 10010 2090
+cast 0 0 party
+cast 2 1 north
+cast 4 1 academies
+cast 5 1 academies
+cast 6 1 academies
+cast 7 1 guard
+site west WP_ACADEMY_W 7
+trigger camp once
+when timer 0
+do spawn 0 building hut 1 home camp
+do reveal 0 west
+end
+stage west "Destroy the first Royal Academy."
+when death 1 building 84 academies >= 1
+do voice WOTW_Grayback 10200
+end
+stage taro "Raze all three Royal Academies to force Taro's withdrawal."
+when death 1 building 84 academies >= 3
+end
+endmission
+
+mission wolf_11 "11. Yvaine's Stronghold" "Wolf 11.bre" 5 2 4011
+unlock wolf_10
+story Wolf 89 WP_GRAYBACK_1 WOTW_Grayback 11030 2100
+cast 0 0 company
+cast 1 1 lower
+cast 3 1 upper
+cast 6 1 keep
+cast 7 1 barriers
+site keep KEEP 10
+trigger camp once
+when timer 0
+do spawn 0 building hut 1 home base
+do spawn 0 unit 45 3 home warriors
+end
+stage towns "Raze the lower and upper Lotus settlements."
+when count 1 building any lower == 0
+when count 1 building any upper == 0
+do remove 1 building any barriers
+do reveal 0 keep
+do voice WOTW_Grayback 11300
+end
+stage keep "Destroy Yvaine's Keep."
+when death 1 building any keep >= 1
+end
+endmission
+
+mission wolf_12 "12. The White Wolf's Skull" "Wolf 12.bre" 5 2 4012
+unlock wolf_11
+story Wolf 136 WP_GRAYBACK_1 WOTW_Grayback 12000 2110
+cast 1 1 devices
+cast 2 1 sentries
+site yvaine WP_YVAINE_1 6
+stage skull "Shatter the four controls powering the totem."
+when death 1 building any devices >= 4
+do spawn 1 unit 144 1 yvaine witch
+do reveal 0 yvaine
+do voice WOTW_Grayback 12030
+do music combat
+end
+stage winter "Defeat Yvaine and end the winter."
+when death 1 unit any witch >= 1
+end
+endmission

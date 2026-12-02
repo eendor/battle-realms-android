@@ -438,6 +438,7 @@ Renderer::Renderer(const Map& map,const std::vector<Image>& tiles,const std::map
 }
 
 Renderer::~Renderer() {
+    if (lost_) return;
     for (auto& p : patches_) { p.land.clear(); p.water.clear(); }
     for (auto& [m,b] : bodies_) {
         b.batch.clear(); glDeleteTextures(1,&b.texture);
@@ -451,6 +452,13 @@ Renderer::~Renderer() {
     if (bloodDecal_) glDeleteTextures(1,&bloodDecal_);
     glDeleteTextures(1,&tileArray_); glDeleteTextures(1,&fog_); glDeleteTextures(1,&whiteTex_);
     glDeleteProgram(shader_);
+}
+size_t Renderer::residentModels() const {
+    return std::count_if(bodies_.begin(),bodies_.end(),[](const auto& entry){
+        const auto& b=entry.second;
+        return glIsVertexArray(b.batch.vao) && glIsBuffer(b.batch.vbo) && glIsTexture(b.texture) &&
+            (!b.batch.ebo || glIsBuffer(b.batch.ebo)) && (!b.batch.skin || glIsBuffer(b.batch.skin));
+    });
 }
 std::string Renderer::driver() const {
     return std::string(reinterpret_cast<const char*>(glGetString(GL_VERSION)))+" / "+

@@ -20,7 +20,7 @@ struct MenuChoice {
     std::vector<sim::PlayerSlot> slots;
     int localPlayer{0};
     // Campaign mission selection
-    std::string missionId{"relay_watch"};
+    std::string missionId{"tut_1"};
     std::optional<MissionScript> missionScript;
     bool resumeMission{};
     std::optional<MissionSave> skirmishResume;
@@ -72,6 +72,7 @@ private:
     std::string missionStatus_;
     bool unlocked(const MissionScript& s) const { return s.unlockAfter.empty() || completedMissions_.contains(s.unlockAfter); }
     const MissionScript* chosenMission(const std::string& id) const;
+    std::span<const MissionScript> shelf(const std::string& section) const;
 
     float u() const { return std::max(24.f*density_,std::min(42.f*density_,float(h_)*0.085f)); }
     float edge(float fraction) const { return std::clamp(float(h_)*fraction,7.f,18.f); }

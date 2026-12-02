@@ -207,6 +207,65 @@ uint64_t World::stateHash() const {
     return h;
 }
 
+float World::techValue(int owner,int type,Tech effect,int subject) const {
+    bool additive=effect==Tech::Charges || effect==Tech::CatchHorse || effect==Tech::StayMounted || effect==Tech::IgnoreSlopes;
+    float result=additive ? 0.f : 1.f;
+    if (owner<0 || size_t(owner)>=players_.size()) return result;
+    for (int id:players_[owner].techniques) {
+        const auto& tk=cat_.techniques.at(id);
+        if (!tk.affects(type,cat_.unit(type).clan)) continue;
+        if ((effect==Tech::TrainCost || effect==Tech::TrainTime) && tk.trainingBuilding>=0 && tk.trainingBuilding!=subject) continue;
+        if (effect>=Tech::Charges && effect<=Tech::StaminaCost && (tk.abilities[0]>=0 || tk.abilities[1]>=0) &&
+            std::find(tk.abilities.begin(),tk.abilities.end(),subject)==tk.abilities.end()) continue;
+        for (const auto& e:tk.effects) if (e.kind==effect) {
+            if (additive) result+=effect==Tech::Charges ? tk.longParam : 1;
+            else result*=e.value;
+        }
+    }
+    return result;
+}
+
+Weapon World::researchedWeapon(const Entity& u,Weapon w) const {
+    if (!w.valid() || u.owner<0 || size_t(u.owner)>=players_.size()) return w;
+    const auto& k=cat_.unit(u.type);
+    for (int id:players_[u.owner].techniques) {
+        const auto& tk=cat_.techniques.at(id);
+        if (!tk.affects(u.type,k.clan) || (tk.weaponSlot==1 && k.primary!=w.type) ||
+            (tk.weaponSlot==2 && k.secondary!=w.type)) continue;
+        for (const auto& e:tk.effects) switch (e.kind) {
+        case Tech::Damage: w.damage*=e.value; break;
+        case Tech::Range: w.maxRange*=e.value; break;
+        case Tech::Area: w.aoe*=e.value; break;
+        case Tech::Siege: w.siege*=e.value; break;
+        case Tech::FireValue: w.fire*=e.value; break;
+        case Tech::Height: w.up*=e.value; w.down*=e.value; break;
+        case Tech::Poison: w.poisonDamage+=e.value; w.poisonSeconds=std::max(w.poisonSeconds,float(tk.longParam)); break;
+        default: break;
+        }
+    }
+    return w;
+}
+
+float World::trainingTime(const Entity& b,const Training& slot) const {
+    return float(slot.seconds/std::max(.01,slot.rate))*techValue(b.owner,slot.output,Tech::TrainTime,b.type);
+}
+
+void World::refreshResearch(Entity& u,int previousOwner,const TechniqueKind* changed,int sign) {
+    const auto& k=cat_.unit(u.type);
+    float hp=k.hp*techValue(u.owner,u.type,Tech::Health);
+    if (hp!=u.maxHp) { u.hp*=hp/std::max(1.f,u.maxHp); u.maxHp=hp; }
+    u.stamina=std::min(u.stamina,k.stamina*techValue(u.owner,u.type,Tech::Stamina));
+    for (auto& [id,left]:u.abilityCharges) {
+        int delta=int(techValue(u.owner,u.type,Tech::Charges,id)-techValue(previousOwner,u.type,Tech::Charges,id));
+        if (changed && changed->affects(u.type,k.clan) &&
+            ((changed->abilities[0]<0 && changed->abilities[1]<0) ||
+             std::find(changed->abilities.begin(),changed->abilities.end(),id)!=changed->abilities.end()))
+            for (const auto& effect:changed->effects) if (effect.kind==Tech::Charges) delta+=sign*changed->longParam;
+        left=std::max(0,left+delta);
+        if (id==u.ability) u.charges=left;
+    }
+}
+
 void World::initUnitAbilities(Entity& u) {
     const auto& k=cat_.unit(u.type);
     u.gearAbilities.clear();
@@ -218,7 +277,7 @@ void World::initUnitAbilities(Entity& u) {
         if (ab>=0 && cat_.abilities.contains(ab) &&
             std::find(u.gearAbilities.begin(),u.gearAbilities.end(),ab)==u.gearAbilities.end()) {
             u.gearAbilities.push_back(ab);
-            u.abilityCharges[ab]=cat_.abilities.at(ab).charges;
+            u.abilityCharges[ab]=cat_.abilities.at(ab).charges+int(techValue(u.owner,u.type,Tech::Charges,ab));
         }
     }
     if (!u.gearAbilities.empty()) {
@@ -231,8 +290,9 @@ int World::spawnUnit(int player,int type,Vec2 at) {
     const auto& k=cat_.unit(type);
     Entity e; e.id=int(ents_.size()); e.owner=player; e.type=type; e.kind=Kind::Unit;
     e.pos=grid_.nearestOpen(at); e.goal=e.pos; e.orderPoint=e.guardPost=e.patrolOrigin=e.pos; e.z=map_.floor(e.pos.x,e.pos.y);
-    float hpScale=(player>=0 && size_t(player)<players_.size()) ? (1.f+players_[player].hpBonus) : 1.f;
-    e.hp=e.maxHp=k.hp*hpScale; e.stamina=k.stamina; e.facing=float(random()%628)/100.f;
+    float hpScale=techValue(player,type,Tech::Health);
+    e.maxHp=k.hp*hpScale; e.hp=e.maxHp*k.initialHealthPercent*.01f;
+    e.stamina=std::min(k.stamina,k.initialStamina); e.facing=float(random()%628)/100.f;
     initUnitAbilities(e);
     ents_.push_back(std::move(e));
     events.push_back({Event::Spawn,player,ents_.back().id,ents_.back().pos,type});
@@ -403,7 +463,7 @@ bool World::abilityReady(const Entity& u,int abilityId) const {
 bool World::canCastAbility(const Entity& u,int abilityId) const {
     if (!u.alive || u.hidden || u.mounted || !abilityReady(u,abilityId)) return false;
     const auto& a=cat_.abilities.at(abilityId);
-    return u.stamina>=std::max(a.staminaMin,a.staminaCost) &&
+    return u.stamina>=std::max(a.staminaMin,a.staminaCost)*techValue(u.owner,u.type,Tech::StaminaCost,abilityId) &&
         canAfford(u.owner,std::max(0,a.riceCost),std::max(0,a.waterCost)) &&
         players_[u.owner].points>=int(std::max(0.f,a.yinyangCost)) &&
         std::none_of(u.effects.begin(),u.effects.end(),[](const auto& ef){return ef.stunned;});
@@ -663,6 +723,7 @@ void World::issue(const Command& c) {
         auto* b=get(c.target);
         if (!b || b->kind!=Kind::Building || b->owner!=c.player || !b->complete || b->techResearch>=0) break;
         if (!cat_.techniques.contains(c.value) || pl.techniques.contains(c.value)) break;
+        if (std::any_of(ents_.begin(),ents_.end(),[&](const auto& e){return e.alive && e.owner==c.player && e.techResearch==c.value;})) break;
         const auto& tk=cat_.techniques.at(c.value);
         if (tk.building!=b->type || !canAfford(c.player,tk.rice,tk.water) || pl.points<tk.yinyang) break;
         pl.rice-=float(tk.rice); pl.water-=float(tk.water); pl.points-=tk.yinyang;
@@ -708,7 +769,8 @@ void World::issue(const Command& c) {
         if (best) {
             const auto* recipe=cat_.rules->recipe(b->type,best->type);
             const auto& out=cat_.unit(recipe->output);
-            if (!canAfford(c.player,out.rice,out.water)) break;
+            float cost=techValue(c.player,out.type,Tech::TrainCost,b->type);
+            if (!canAfford(c.player,int(std::ceil(out.rice*cost)),int(std::ceil(out.water*cost)))) break;
             for (auto& r : rice_) if (r.user==best->id) r.user=-1;
             reset(*best); best->order=Order::Enter; best->target=b->id; best->job=Resource::None;
         }
@@ -752,7 +814,7 @@ void World::issue(const Command& c) {
             auto* u=mine(id);
             if (!u || u->kind!=Kind::Unit || u->hidden || !gearReady(*u)) continue;
             const auto& a=cat_.abilities.at(u->ability);
-            if (a.toggle && a.setWeapon>=0) u->abilityOn=!u->abilityOn && !u->mounted && u->stamina>=std::max(a.staminaMin,a.staminaCost);
+            if (a.toggle && a.setWeapon>=0) u->abilityOn=!u->abilityOn && canCastAbility(*u,a.type);
             else if (a.toggle && u->abilityOn) u->abilityOn=false;
             else applyAbility(*u,a,u->pos,-1);
         }
@@ -785,9 +847,10 @@ void World::issue(const Command& c) {
             for (auto& e : ents_) if (e.alive && e.kind==Kind::Unit && e.owner==c.player && e.type==c.value) return;
             for (auto& e : ents_) if (e.alive && e.owner==c.player && std::find(e.produce.begin(),e.produce.end(),c.value)!=e.produce.end()) return;
         }
-        if (!canAfford(c.player,u.rice,u.water) || pl.points<u.yinyang || population(c.player)>=cap(c.player)) break;
-        pl.rice-=float(u.rice); pl.water-=float(u.water); pl.points-=u.yinyang;
-        if (b->produce.empty()) for (auto& s : slots) if (s.output==c.value) b->trainLeft=float(s.seconds/std::max(.01,s.rate));
+        float cost=techValue(c.player,u.type,Tech::TrainCost,b->type);
+        if (!canAfford(c.player,int(std::ceil(u.rice*cost)),int(std::ceil(u.water*cost))) || pl.points<u.yinyang || population(c.player)>=cap(c.player)) break;
+        pl.rice-=u.rice*cost; pl.water-=u.water*cost; pl.points-=u.yinyang;
+        if (b->produce.empty()) for (auto& s : slots) if (s.output==c.value) b->trainLeft=trainingTime(*b,s);
         b->produce.push_back(c.value);
         break;
     }
@@ -1162,12 +1225,13 @@ float World::speedOf(const Entity& u) const {
     const auto& k=cat_.unit(u.type);
     float s=(u.run && !u.exhausted ? k.run : k.walk)*k.ground[size_t(ground(u.pos))];
     if (u.mounted) s*=k.mountSpeed;
-    if (u.owner>=0 && size_t(u.owner)<players_.size()) s*=(1.f+players_[u.owner].speedBonus);
+    s*=techValue(u.owner,u.type,Tech::Speed);
+    if (u.mounted && cat_.horseTrainedType>=0) s*=techValue(u.owner,cat_.horseTrainedType,Tech::Speed);
     for (const auto& ef : u.effects) {
         if (ef.stunned) return 0;
         s*=ef.moveMult;
     }
-    if (!u.path.empty() && u.step<u.path.size()) {
+    if (!u.path.empty() && u.step<u.path.size() && !techValue(u.owner,u.type,Tech::IgnoreSlopes)) {
         Vec2 to=u.path[u.step], d=sub(to,u.pos);
         float l=len(d);
         if (l>.01f) {
@@ -1285,7 +1349,8 @@ float World::multiplier(const Entity& a,const Entity& t,const Weapon& w) const {
         float arm=t.kind==Kind::Unit ? cat_.unit(t.type).armor[dc] : cat_.building(t.type).armor[dc];
         if (t.kind==Kind::Unit) {
             for (const auto& ef : t.effects) arm+=ef.armorDelta[dc];
-            if (t.owner>=0 && size_t(t.owner)<players_.size()) arm-=players_[t.owner].armorBonus;
+            static constexpr Tech armor[]={Tech::Blunt,Tech::Slash,Tech::Explosive,Tech::Fire,Tech::Magic,Tech::Pierce};
+            arm*=techValue(t.owner,t.type,armor[dc]);
             arm=std::clamp(arm,0.15f,3.f);
         }
         m*=arm;
@@ -1294,7 +1359,6 @@ float World::multiplier(const Entity& a,const Entity& t,const Weapon& w) const {
     float dz=az-t.z;
     if (dz>w.heightDiff) m*=w.down;        // striking downhill: high-ground bonus
     else if (-dz>w.heightDiff) m*=w.up;    // striking uphill
-    if (a.owner>=0 && size_t(a.owner)<players_.size()) m*=(1.f+players_[a.owner].damageBonus);
     for (const auto& ef : a.effects) m*=ef.damageMult;
     if (a.kind==Kind::Unit) {
         const auto& k=cat_.unit(a.type);
@@ -1336,7 +1400,7 @@ void World::attack(Entity& u,Entity& t) {
     float d=gap(*this,u,t);
     auto ability=u.abilityOn && u.ability>=0 ? &cat_.abilities.at(u.ability) : nullptr;
     if (ability && ability->setWeapon>=0 && swapped_.type!=ability->setWeapon) swapped_=cat_.weapon(ability->setWeapon);
-    const Weapon& w=weaponFor(u,d);
+    const Weapon w=researchedWeapon(u,weaponFor(u,d));
     if (!w.valid()) { u.order=Order::Idle; return; }
     float reach=std::max(.4f,w.maxRange);
     // Range to a building is measured to its footprint edge (gap). Blocked navigation cells
@@ -1362,8 +1426,9 @@ void World::attack(Entity& u,Entity& t) {
     u.cooldown=w.recovery;
     u.anim=u.mounted ? (w.cls==2 ? Anim::MntMissile : Anim::MntMelee) : (w.cls==2 ? Anim::Missile : Anim::Melee); u.animTime=0;
     if (ability && ability->setWeapon==w.type) {
-        u.stamina-=ability->staminaCost;
-        if (ability->autoOff || u.stamina<ability->staminaMin) u.abilityOn=false;
+        float cost=techValue(u.owner,u.type,Tech::StaminaCost,ability->type);
+        u.stamina-=ability->staminaCost*cost;
+        if (ability->autoOff || u.stamina<ability->staminaMin*cost) u.abilityOn=false;
         if (ability->charges>0) {
             u.charges=--u.abilityCharges[u.ability];
             if (u.charges<=0) u.abilityOn=false;
@@ -1413,6 +1478,12 @@ void World::impact(const Entity& source,int target,Vec2 at,const Weapon& w,bool 
         const Vec2 point=e.pos;
         damage(e,w.damage*multiplier(source,e,w)*falloff,w.damageClass,source.owner,source.id);
         if (e.hp>=before) return;
+        if (e.alive && e.kind==Kind::Unit && w.poisonDamage>0 && w.poisonSeconds>0) {
+            StatusEffect poison; poison.ability=-2-w.type; poison.left=w.poisonSeconds;
+            poison.dotDps=w.poisonDamage*falloff/w.poisonSeconds; poison.sourcePlayer=source.owner;
+            std::erase_if(e.effects,[&](const auto& ef){return ef.ability==poison.ability && ef.sourcePlayer==source.owner;});
+            e.effects.push_back(poison);
+        }
         Vec2 direction=sub(point,splash ? at : source.pos);
         if (len(direction)<1e-4f) direction=sub(point,source.pos);
         direction=len(direction)>1e-4f ? mul(direction,1.f/len(direction)) : Vec2{1,0};
@@ -1456,8 +1527,10 @@ void World::updateProjectiles() {
             Entity source=ents_[s.source]; source.pos={s.from.x,s.from.y}; source.owner=s.owner;
             source.z=s.sourceGroundZ;
             if (s.weapon.aoe>0) impact(source,s.target,at,s.weapon,true);
-            else if (t && !t->hidden && (t->kind==Kind::Building || dist(t->pos,at)<radius(*t)+.6f))
-                impact(source,s.target,at,s.weapon,false);
+            else if (t && !t->hidden && (t->kind==Kind::Building || dist(t->pos,at)<radius(*t)+.6f)) {
+                float avoidance=t->kind==Kind::Unit ? techValue(t->owner,t->type,Tech::MissileAvoidance) : 1.f;
+                if (avoidance<=1 || random()%1000>=std::min(900.f,(avoidance-1)*100.f)) impact(source,s.target,at,s.weapon,false);
+            }
         }
         shots_[i]=shots_.back(); shots_.pop_back();
     }
@@ -1611,7 +1684,8 @@ bool World::transferMissionEntity(int id,int owner) {
     if (!e || e->hidden || owner<0 || size_t(owner)>=players_.size() ||
         e->training>=0 || !e->queue.empty() || !e->garrison.empty() || e->masterUnit>=0) return false;
     if (e->kind==Kind::Unit && e->owner>=0) issue({Command::Stop,e->owner,{id}});
-    e=get(id); e->owner=owner; e->target=-1; e->order=Order::Idle; e->job=Resource::None;
+    e=get(id); int oldOwner=e->owner; e->owner=owner; e->target=-1; e->order=Order::Idle; e->job=Resource::None;
+    if (e->kind==Kind::Unit && oldOwner!=owner) refreshResearch(*e,oldOwner);
     e->path.clear(); e->goal=e->guardPost=e->pos;
     for (auto& r:rice_) if (r.field==id) r.owner=owner;
     return true;
@@ -1818,7 +1892,7 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
         if ((a.maxCreated>0 && owned>=a.maxCreated) || population(u.owner)>=cap(u.owner)+2) return;
     }
     pl.rice-=float(std::max(0,a.riceCost)); pl.water-=float(std::max(0,a.waterCost)); pl.points-=int(std::max(0.f,a.yinyangCost));
-    u.stamina-=std::max(0.f,a.staminaCost);
+    u.stamina-=std::max(0.f,a.staminaCost)*techValue(u.owner,u.type,Tech::StaminaCost,a.type);
     if (a.charges>0) u.charges=--u.abilityCharges[a.type];
     if (a.createUnit>=0 && cat_.units.contains(a.createUnit)) {
         const int uid=u.id, owner=u.owner;
@@ -1894,11 +1968,7 @@ void World::applyAbility(Entity& u,const Ability& a,Vec2 at,int target) {
             if (it!=cat_.techniques.end()) {
                 const auto& k=it->second;
                 enemy.techniques.erase(it->first);
-                enemy.damageBonus=std::max(0.f,enemy.damageBonus-k.damageBonus);
-                enemy.armorBonus=std::max(0.f,enemy.armorBonus-k.armorBonus);
-                enemy.speedBonus=std::max(0.f,enemy.speedBonus-k.speedBonus);
-                enemy.hpBonus=std::max(0.f,enemy.hpBonus-k.hpBonus);
-                enemy.staminaBonus=std::max(0.f,enemy.staminaBonus-k.staminaBonus);
+                for (auto& e:ents_) if (e.alive && e.owner==owner && e.kind==Kind::Unit) refreshResearch(e,owner,&k,-1);
                 refund=int(std::floor(k.yinyang*a.upgradeRefund));
                 pl.points=std::min(cat_.rules->world.integer("MaximumYinYangPoints"),pl.points+refund);
             }
@@ -2042,7 +2112,7 @@ void World::updateBuilding(Entity& b) {
             u->animTime+=Dt;
             if ((u->anim==Anim::Missile || u->anim==Anim::Melee) && u->animTime>0.9f) u->anim=Anim::Idle;
             const auto& uk=cat_.unit(u->type);
-            const Weapon& w=uk.missile;
+            const Weapon w=researchedWeapon(*u,uk.missile);
             if (!w.valid() || u->cooldown>0 ||
                 std::any_of(u->effects.begin(),u->effects.end(),[](const auto& ef){return ef.disarmed || ef.stunned;})) continue;
             float range=std::max(6.f,w.maxRange+5.f);
@@ -2087,9 +2157,8 @@ void World::updateBuilding(Entity& b) {
         if (cat_.techniques.contains(b.techResearch)) {
             const auto& tk=cat_.techniques.at(b.techResearch);
             auto& pl=players_[b.owner];
-            pl.techniques.insert(tk.type);
-            pl.damageBonus+=tk.damageBonus; pl.armorBonus+=tk.armorBonus;
-            pl.speedBonus+=tk.speedBonus; pl.hpBonus+=tk.hpBonus; pl.staminaBonus+=tk.staminaBonus;
+            if (pl.techniques.insert(tk.type).second)
+                for (auto& e:ents_) if (e.alive && e.owner==b.owner && e.kind==Kind::Unit) refreshResearch(e,b.owner,&tk,1);
             events.push_back({Event::Gear,b.owner,b.id,b.pos,tk.type});
         }
         b.techResearch=-1;
@@ -2104,11 +2173,11 @@ void World::updateBuilding(Entity& b) {
         // Stables store one trained mount; no duplicated physical horse.
         if (k.stables && type==cat_.horseTrainedType) {
             if (b.storedHorses<4) {
-                ++b.storedHorses; b.stabledHealth.push_back(cat_.unit(type).hp);
+                ++b.storedHorses; b.stabledHealth.push_back(cat_.unit(type).hp*techValue(b.owner,type,Tech::Health));
                 events.push_back({Event::Mount,b.owner,b.id,b.pos,1});
             }
             if (!b.produce.empty())
-                for (auto& s : k.slots) if (s.output==b.produce.front()) b.trainLeft=float(s.seconds/std::max(.01,s.rate));
+                for (auto& s : k.slots) if (s.output==b.produce.front()) b.trainLeft=trainingTime(b,s);
             return;
         }
         Vec2 at=edgeTowards(b,b.rally), rally=b.rally;
@@ -2120,7 +2189,7 @@ void World::updateBuilding(Entity& b) {
         events.push_back({Event::Summon,owner,id,at,type});
         auto& bb=ents_[bid];
         if (!bb.produce.empty())
-            for (auto& s : cat_.building(bb.type).slots) if (s.output==bb.produce.front()) bb.trainLeft=float(s.seconds/std::max(.01,s.rate));
+            for (auto& s : cat_.building(bb.type).slots) if (s.output==bb.produce.front()) bb.trainLeft=trainingTime(bb,s);
         return;
     }
     if (b.training<0 && !b.queue.empty()) startTraining(b);
@@ -2134,10 +2203,11 @@ void World::startTraining(Entity& b) {
     const auto* r=cat_.rules->recipe(b.type,u->type);
     if (!r) { b.queue.pop_front(); u->hidden=false; u->pos=edgeTowards(b,b.rally); return; }
     const auto& out=cat_.unit(r->output);
-    if (!canAfford(b.owner,out.rice,out.water)) return;  // waits inside until affordable
-    players_[b.owner].rice-=float(out.rice); players_[b.owner].water-=float(out.water);
+    float cost=techValue(b.owner,out.type,Tech::TrainCost,b.type);
+    if (!canAfford(b.owner,int(std::ceil(out.rice*cost)),int(std::ceil(out.water*cost)))) return;
+    players_[b.owner].rice-=out.rice*cost; players_[b.owner].water-=out.water*cost;
     b.queue.pop_front();
-    b.training=id; b.trainLeft=float(r->seconds/std::max(.01,r->rate));
+    b.training=id; b.trainLeft=trainingTime(b,*r);
 }
 
 void World::finishTraining(Entity& b) {
@@ -2148,7 +2218,7 @@ void World::finishTraining(Entity& b) {
     if (r) {
         const auto& out=cat_.unit(r->output);
         float health=u->hp/std::max(1.f,u->maxHp);
-        u->type=r->output; u->maxHp=out.hp; u->hp=std::max(1.f,out.hp*std::max(health,.5f));
+        u->type=r->output; u->maxHp=out.hp*techValue(b.owner,out.type,Tech::Health); u->hp=std::max(1.f,u->maxHp*std::max(health,.5f));
         u->stamina=out.stamina; u->carryRice=u->carryWater=0;
         initUnitAbilities(*u);
         events.push_back({Event::Trained,b.owner,u->id,b.pos,r->output});
@@ -2215,17 +2285,19 @@ void World::think(Entity& u) {
         if (u.stamina<=0) { u.stamina=0; u.abilityOn=false; }
     }
     // Health recovers slowly out of combat up to the unit's recovery cap.
-    float regenMultiplier=1.f;
+    float regenMultiplier=techValue(u.owner,u.type,Tech::HealRate);
     for (const auto& effect:u.effects) regenMultiplier*=effect.regenMult;
     if (seconds()-u.lastHit>regenDelay && u.hp<u.maxHp*k.regenCap) u.hp=std::min(u.maxHp*k.regenCap,u.hp+k.regen*regenMultiplier*Dt);
     if (u.stagger>0) { u.stagger=std::max(0.f,u.stagger-Dt); u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     if (stunned) { u.anim=u.mounted ? Anim::MntIdle : Anim::Idle; return; }
     // A generic healer prioritizes wounded or debuffed nearby allies.
-    if (k.healer && u.stamina>=12.f && (u.id+tick_)%10==0 && (u.order==Order::Idle || u.order==Order::Move || u.order==Order::AttackMove)) {
+    float healCost=k.healer ? techValue(u.owner,u.type,Tech::StaminaCost) : 1.f;
+    int healTicks=k.healSpell==11 ? std::max(1,int(std::round(10*techValue(u.owner,u.type,Tech::RavenRecovery)))) : 10;
+    if (k.healer && u.stamina>=std::max(k.healMinimum,k.healCost)*healCost && (u.id+tick_)%healTicks==0 && (u.order==Order::Idle || u.order==Order::Move || u.order==Order::AttackMove)) {
         Entity* wounded=nullptr; float worst=0.92f;
         for (auto& e : ents_) {
             if (!e.alive || e.hidden || e.kind!=Kind::Unit || e.owner<0 || isEnemy(u.owner,e.owner) || e.id==u.id) continue;
-            if (dist(u.pos,e.pos)>9.f) continue;
+            if (dist(u.pos,e.pos)>k.healRange) continue;
             float frac=e.hp/std::max(1.f,e.maxHp);
             if (std::any_of(e.effects.begin(),e.effects.end(),harmful)) frac-=.35f;
             if (frac<worst) { worst=frac; wounded=&e; }
@@ -2234,7 +2306,7 @@ void World::think(Entity& u) {
             wounded->hp=std::min(wounded->maxHp,wounded->hp+18.f);
             auto removed=std::erase_if(wounded->effects,harmful);
             if (removed) events.push_back({Event::Cleanse,u.owner,wounded->id,wounded->pos,int(removed)});
-            u.stamina=std::max(0.f,u.stamina-8.f);
+            u.stamina=std::max(0.f,u.stamina-k.healCost*healCost);
             u.anim=Anim::Special; u.animTime=0;
             events.push_back({Event::Heal,u.owner,wounded->id,wounded->pos,0});
         }
@@ -2257,7 +2329,7 @@ void World::think(Entity& u) {
             u.guardReturning=moving;
             break;
         }
-        float range=u.stance==Stance::StandGround ? std::max(k.melee.maxRange,k.missile.maxRange)+1 : k.peasant ? 3.f : sight;
+        float range=u.stance==Stance::StandGround ? std::max(researchedWeapon(u,k.melee).maxRange,researchedWeapon(u,k.missile).maxRange)+1 : k.peasant ? 3.f : sight;
         if (engage(range)) { u.order=Order::Attack; break; }
         break;
     }
@@ -2479,9 +2551,9 @@ void World::think(Entity& u) {
         if (!h || h->type!=cat_.horseWildType || h->owner>=0 || !cat_.units.contains(cat_.horseTrainedType)) { u.order=Order::Idle; break; }
         if (!travel(u,h->pos,1.6f) || dist(u.pos,h->pos)>1.8f) { moving=true; u.work=0; break; }
         u.anim=Anim::Harvest;
-        if ((u.work+=Dt)>=2.5f) {
+        if ((u.work+=Dt)>=2.5f || techValue(u.owner,u.type,Tech::CatchHorse)) {
             u.work=0;
-            h->owner=u.owner; h->type=cat_.horseTrainedType; h->maxHp=cat_.unit(h->type).hp;
+            h->owner=u.owner; h->type=cat_.horseTrainedType; h->maxHp=cat_.unit(h->type).hp*techValue(h->owner,h->type,Tech::Health);
             h->hp=std::min(h->hp,h->maxHp); h->path.clear(); h->order=Order::Idle; h->run=false;
             u.escortStable=nearestStable(u);
             if (u.escortStable>=0) { h->escortHandler=u.id; u.order=Order::LeadHorse; }
@@ -2541,22 +2613,25 @@ void World::think(Entity& u) {
     case Order::Heal: {
         auto* t=get(u.target);
         if (!t || t->hp>=t->maxHp) { u.order=Order::Idle; break; }
-        if (!approach(u,t->pos,6.f)) { moving=!u.path.empty(); break; }
-        if (u.stamina>=8.f) {
+        if (!approach(u,t->pos,k.healRange)) { moving=!u.path.empty(); break; }
+        if (u.stamina>=k.healMinimum*healCost) {
             t->hp=std::min(t->maxHp,t->hp+22.f*Dt);
-            u.stamina=std::max(0.f,u.stamina-6.f*Dt);
+            u.stamina=std::max(0.f,u.stamina-k.healCost*healCost*Dt);
             u.anim=Anim::Special;
         }
         break;
     }
     }
     if (moving && u.run && !u.exhausted) {
-        u.stamina-=k.runDrain*Dt;
+        float drain=techValue(u.owner,u.type,Tech::RunCost);
+        if (u.mounted && cat_.horseTrainedType>=0) drain*=techValue(u.owner,cat_.horseTrainedType,Tech::RunCost);
+        u.stamina-=k.runDrain*drain*Dt;
         if (u.stamina<=0) { u.stamina=0; u.exhausted=true; }
     } else {
-        float rec=k.recovery*(1.f+players_[u.owner].staminaBonus);
-        u.stamina=std::min(k.stamina,u.stamina+rec*Dt);
-        if (u.exhausted && u.stamina>=k.stamina*exhaustedUntil) u.exhausted=false;
+        float rec=k.recovery*techValue(u.owner,u.type,Tech::StaminaRate);
+        float maximum=k.stamina*techValue(u.owner,u.type,Tech::Stamina);
+        u.stamina=std::min(maximum,u.stamina+rec*Dt);
+        if (u.exhausted && u.stamina>=maximum*exhaustedUntil) u.exhausted=false;
     }
     bool busyAnim=u.anim==Anim::Melee || u.anim==Anim::Missile || u.anim==Anim::MntMelee || u.anim==Anim::MntMissile ||
                   workAnim(u.anim) || u.anim==Anim::Special;

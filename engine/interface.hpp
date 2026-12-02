@@ -55,6 +55,7 @@ struct WorldSprite {
 class EffectLibrary {
 public:
     EffectLibrary(File effects,File textures);
+    explicit EffectLibrary(const OpenAsset& open);
     const std::vector<const WorldSprite*>& effect(const std::string& descriptor);
     const WorldSprite* sprite(const std::string& name);
     // A declared material texture without a UVA record is a valid single-cell sprite.
@@ -62,12 +63,14 @@ public:
     std::vector<std::string> warnings;
 private:
     struct Location { int archive; std::string path; };
-    std::array<std::unique_ptr<Archive>,2> archives_;
+    std::vector<Archive> archives_;
     std::map<std::string,Location> members_;
+    std::map<std::pair<int,std::string>,const Location*> basenames_;
     std::map<std::string,WorldSprite> sprites_;
     std::map<std::string,std::shared_ptr<const Image>> images_;
     std::map<std::string,std::vector<const WorldSprite*>> effects_;
     const Location* locate(const std::string& key,int preferred=-1) const;
+    void index(File file);
 };
 
 // Crossed alpha-tested quads textured with one Rice.UVA growth frame.

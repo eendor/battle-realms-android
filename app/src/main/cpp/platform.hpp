@@ -16,8 +16,8 @@ template<class... A> void logWarn(const char* fmt,A... args) { __android_log_pri
 
 // New, independently authored mission text is shipped as an app asset;
 // saved journals/progress stay in private Android storage.
-inline std::string missionAsset() {
-    auto* file=SDL_RWFromFile("missions/operations.mission","rb");
+inline std::string missionAsset(const char* path) {
+    auto* file=SDL_RWFromFile(path,"rb");
     require(file,"Cannot open packaged independent mission definitions");
     auto close=[](SDL_RWops* f){SDL_RWclose(f);};
     std::unique_ptr<SDL_RWops,decltype(close)> handle(file,close);

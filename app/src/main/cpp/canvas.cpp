@@ -60,6 +60,7 @@ Canvas::Canvas(int cellW,int cellH,const std::vector<uint8_t>& atlas,const std::
     glActiveTexture(GL_TEXTURE0);
 }
 Canvas::~Canvas() {
+    if (lost_) return;
     glDeleteProgram(prog_); glDeleteBuffers(1,&vbo_); glDeleteVertexArrays(1,&vao_); glDeleteTextures(1,&tex_);
     if (!owned_.empty()) glDeleteTextures(GLsizei(owned_.size()),owned_.data());
 }

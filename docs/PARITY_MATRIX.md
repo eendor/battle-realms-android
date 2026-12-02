@@ -1,5 +1,35 @@
 # Static engine gap matrix — Pack 4
 
+## Campaign and workbook verification (2026-12-02)
+
+| Area | Verified against installed data | Limit |
+| --- | --- | --- |
+| Story | 4 Tutorials, 12 Dragon, 8 Serpent, 11 Wolf; actual single-player maps, authored cast/landmarks, 81 stages. All 35 openings, replay and leader defeat exercised on host. Actual Tutorial 1 recruitment and both Goal 0 outcomes/unlocks tested. Dragon 1A launched, suspended and resumed from the Android menu. | Independent chapter choreography. The host gate does not play every stage of all 35 chapters to victory. |
+| Dialogue | 50 actor-cue references bind to LTE text. 36 have exact English voice members across the chapter set; 13 tutorial cues and one Wolf cue are subtitle-only in these archives. Wolf goals use the expansion table; Goal 0/1/1000 use the Kenji table. | Counts refer to references in the definitions, not every line in the game's dialogue collection. |
+| Effects | Runtime world-art index includes `Models.H2O` and `Interface.H2O` alongside Effects and Textures. `check_features` reports 575 resolved descriptors, 561 animated layers, **70 diagnostics**, down from 137. | 53 missing LFX descriptors, 2 missing UVA records, 7 missing texture references, 8 resulting empty-layer descriptors. The 62 missing references have 58 distinct basenames; none occurred in the 39,145-member index of all 25 installed archives. |
+| HUD and meshes | `check_models`: 0 model warnings; 1,002 building samples passed. 97 multiplayer maps contain 97 distinct prop meshes and 50 effect/creature kinds, with 0 unresolved prop kinds. Dragon 1A recovered 147 GPU model batches with valid mesh buffers and textures. | The Lotus/Wolf rice buttons have UVA records but their named `Lotus_Buttons_02.tga` / `Wolf_Buttons_02.tga` atlases are absent. `Lotus_Button_Absorption.uva` is absent. The Alchemist building has a skeleton but no `D_ALCHEMIST.lwt` (bind pose); `Channeler_Raven.lmd` still uses the documented substitute. |
+| GLES and audio | Real Android surface teardown and invalidated EGL context on `RTS_35_local`: SDL emitted `SDL_RENDER_DEVICE_RESET`, re-uploaded terrain, fog, model and HUD resources, and continued mixing. | Verified on the x86_64 AVD. The signed ARM64 build was verified separately. |
+
+### Gameplay table audit
+
+Counts below are installed data rows, not claims that every column has independently verified semantics.
+
+| Table | Rows | Runtime evidence and remaining limits |
+| --- | ---: | --- |
+| `Data_Units` | 155 | Initial health percentage and initial fatigue are distinct from caps; recovery starts at the spawned value. Primary/secondary weapon IDs scope techniques independently of melee/missile dispatch. Not every animation or mounted stat has an original-formula comparison. |
+| `Data_Buildings` | 111 | Placement, footprint, construction, fire, garrison/dock, production and repair execute in the simulation. Chapter placements can include neutral and third-clan structures. Original scripted per-building behavior is not implied. |
+| `Data_Weapons` | 194 | Damage class, cooldown, range, splash, fire and siege are used on actual strikes; projectile launch captures the modified weapon. Poison damage/time produce timed damage. Height and falloff use the documented engine formulas. |
+| `Data_Abilities` | 234 | Cast checks, stamina spending, status effects, projectiles, summons and magic payloads have behavioral coverage. All 234 installed `Delay` values are zero; this does not validate nonzero-delay timing or every bespoke ability. |
+| `Data_Techniques` | 82 | 72 have research buildings; 71 of those declare at least one effect. Four independent effect/parameter slots, unit/clan eligibility, actual weapon slots, ability and training filters replace icon-derived bonuses. Row 81 declares no effect and receives no invented weapon bonus. |
+| `Data_Clans` | 6 | Starting resources, caps, carrying and the peasant spawn schedule are exercised across the four playable clans; the other rows are not counted as playable clans. |
+| `Data_WorldVariables` | 1 | `BuildingRepairMult=2.5` is already applied in live repair. Score thresholds and point limits feed the simulation. The presence of a world setting is not a behavioral test of that setting. |
+
+Related tables: the 22 `Data_Spells` rows include the Dragon, Lotus and Serpent heal ranges and stamina costs; the 131 projectile rows retain 104 model, 7 material, 11 effect and 9 streak presentation paths. Avoidance probabilities, raven recovery cadence and bespoke mount/gear interactions have not been matched to the original executable. Weapon slots or effects without a corresponding active attack are not evidence of a visible change.
+
+The force-unseat protection on Stirrups has no nonfatal forced-dismount path to modify in the current simulation. Mounted gear casts and a separate Channeler raven attack also remain incomplete. The Archer regression verifies weapon-slot selection on an actual attack; it does not establish behavioral parity for all 72 research rows.
+
+## Historical Pack 4 baseline
+
 Baseline: `97a2d971618fbd514376c3a41634370cfceceac4`. This is an independent engine compatibility/gap audit, not a recovered specification of the commercial executable. No PC game execution or live capture harness is used. Existing local databases (three I64 files under ignored `docs/re/`) and 67 script DLLs were inventoried by file metadata; IDA Professional 9.5 is installed. Do not publish databases, disassembly, binary extracts, raw decompilation, or original assets. The executable's proprietary implementation, exact original formulas and script VM are not reproduced here.
 
 | Area | Current engine/source evidence | Independent implementation target / gap |

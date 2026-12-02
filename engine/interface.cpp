@@ -108,30 +108,45 @@ std::array<float,4> WorldSprite::frame(float seconds,uint32_t phase) const {
 }
 
 EffectLibrary::EffectLibrary(File effects,File textures) {
-    archives_[0]=std::make_unique<Archive>(std::move(effects));
-    archives_[1]=std::make_unique<Archive>(std::move(textures));
-    for (int i=0;i<2;++i) for (const auto& member:archives_[i]->list())
-        members_.emplace(std::to_string(i)+":"+effectPath(member.path),Location{i,member.path});
+    index(std::move(effects)); index(std::move(textures));
+}
+EffectLibrary::EffectLibrary(const OpenAsset& open):EffectLibrary(open("Effects/Effects.H2O"),open("Textures/Textures.H2O")) {
+    index(open("Models/Models.H2O"));
+    index(open("Interface/Interface.H2O"));
+}
+void EffectLibrary::index(File file) {
+    int i=int(archives_.size());
+    for (const auto& member:archives_.emplace_back(std::move(file)).list()) {
+        auto key=effectPath(member.path);
+        if (!key.ends_with(".lfx") && !key.ends_with(".uva") && !key.ends_with(".tga")) continue;
+        auto it=members_.emplace(std::to_string(i)+":"+key,Location{i,member.path}).first;
+        auto base=key.substr(key.find_last_of('/')+1);
+        auto [b,fresh]=basenames_.emplace(std::pair{i,base},&it->second);
+        if (!fresh) b->second=nullptr;
+    }
 }
 const EffectLibrary::Location* EffectLibrary::locate(const std::string& input,int preferred) const {
     const std::string key=effectPath(input);
     if (key.empty()) return nullptr;
-    for (int i:{preferred,0,1}) {
-        if (i<0 || i>1) continue;
+    for (int pass=-1;pass<int(archives_.size());++pass) {
+        int i=pass<0 ? preferred : pass;
+        if (i<0) continue;
         auto it=members_.find(std::to_string(i)+":"+key);
         if (it!=members_.end()) return &it->second;
     }
     const std::string base=key.substr(key.find_last_of('/')==std::string::npos ? 0 : key.find_last_of('/')+1);
-    for (int archive:{preferred,-1}) {
-        const Location* found=nullptr;
-        for (const auto& [k,v]:members_) if ((archive<0 || archive==v.archive) &&
-            (effectPath(v.path)==base || effectPath(v.path).ends_with("/"+base))) {
-            if (found) return nullptr; // never silently guess between ambiguous atlas names
-            found=&v;
+    const Location* found=nullptr;
+    for (int i=0;i<int(archives_.size());++i) {
+        auto it=basenames_.find({i,base});
+        if (it==basenames_.end()) continue;
+        if (i==preferred) return it->second;
+        if (found || !it->second) {
+            auto priority=basenames_.find({preferred,base});
+            return priority==basenames_.end() ? nullptr : priority->second;
         }
-        if (found) return found;
+        found=it->second;
     }
-    return nullptr;
+    return found;
 }
 const WorldSprite* EffectLibrary::sprite(const std::string& name) {
     std::string key=effectPath(name);
@@ -143,7 +158,7 @@ const WorldSprite* EffectLibrary::sprite(const std::string& name) {
     try {
         const auto* source=locate(key);
         require(source!=nullptr,"Missing UVA record "+key);
-        result.atlas=parseUva(archives_[source->archive]->read(source->path));
+         result.atlas=parseUva(archives_[source->archive].read(source->path));
         auto atlasName=result.atlas.texture;
         if (atlasName.empty()) atlasName=source->path.substr(0,source->path.size()-4)+".tga";
         const auto sourcePath=effectPath(source->path);
@@ -154,7 +169,7 @@ const WorldSprite* EffectLibrary::sprite(const std::string& name) {
         std::string tk=std::to_string(tex->archive)+":"+canonical(tex->path);
         auto found=images_.find(tk);
         if (found==images_.end()) {
-            auto decoded=std::make_shared<Image>(decodeTga(archives_[tex->archive]->read(tex->path)));
+            auto decoded=std::make_shared<Image>(decodeTga(archives_[tex->archive].read(tex->path)));
             require(decoded->w>0 && decoded->h>0 && decoded->rgba.size()==size_t(decoded->w)*decoded->h*4,"Invalid sprite texture");
             found=images_.emplace(tk,std::move(decoded)).first;
         }
@@ -183,7 +198,7 @@ const WorldSprite* EffectLibrary::material(const std::string& name) {
         auto tk=std::to_string(source->archive)+":"+canonical(source->path);
         auto found=images_.find(tk);
         if (found==images_.end()) {
-            auto decoded=std::make_shared<Image>(decodeTga(archives_[source->archive]->read(source->path)));
+            auto decoded=std::make_shared<Image>(decodeTga(archives_[source->archive].read(source->path)));
             require(decoded->w>0 && decoded->h>0 && decoded->rgba.size()==size_t(decoded->w)*decoded->h*4,"Invalid material texture");
             found=images_.emplace(tk,std::move(decoded)).first;
         }
@@ -204,7 +219,7 @@ const std::vector<const WorldSprite*>& EffectLibrary::effect(const std::string& 
         }
         const auto* source=locate(key,0);
         require(source!=nullptr,"Missing LFX descriptor "+key);
-        const auto record=parseLfx(archives_[source->archive]->read(source->path));
+        const auto record=parseLfx(archives_[source->archive].read(source->path));
         for (const auto& layer:record.spriteLayers) if (auto* s=sprite(layer)) it->second.push_back(s);
         require(!it->second.empty(),"No decodable sprite layers");
     } catch (const std::exception& e) { warnings.push_back(key+": "+e.what()); }

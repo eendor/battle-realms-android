@@ -3,6 +3,53 @@
 
 namespace br {
 namespace {
+// The two actor lists immediately follow the player table. An absent list
+// occupies one zero word, not a version/count pair.
+void readCast(View bytes,const std::vector<std::string>& names,Map& map) {
+    Reader r(bytes);
+    for (bool building:{false,true}) {
+        if (!r.get<uint32_t>()) continue;
+        auto count=r.get<uint32_t>();
+        require(count<=r.left()/56,"Truncated map cast");
+        for (uint32_t i=0;i<count;++i) {
+            auto q=r.get<std::array<float,4>>();
+            auto at=r.get<Vec3>();
+            auto type=r.get<uint32_t>(), symbol=r.get<uint32_t>();
+            r.take(4);
+            auto label=r.get<uint32_t>(), slot=r.get<uint32_t>();
+            r.take(4);
+            auto hp=r.get<uint32_t>();
+            require(symbol<names.size() && label<names.size() && type<65536 && slot<=9 && hp<=100 &&
+                    std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z),"Invalid map cast member");
+            map.cast.push_back({at,2*std::atan2(q[3],q[0]),int(type),int(slot),int(hp),building,names[label]});
+        }
+    }
+}
+
+void readWaypoints(View bytes,const std::vector<std::string>& names,Map& map) {
+    // Only accept a complete versioned array of distinct labels, on-map XYZ
+    // and finite radii. Other sections also contain individual name indices.
+    for (size_t off=0;off+28<=bytes.size();++off) {
+        if (bytes[off]!=1) continue;
+        Reader r(bytes.subspan(off));
+        if (r.get<uint32_t>()!=1) continue;
+        auto count=r.get<uint32_t>();
+        if (!count || count>names.size() || count>r.left()/20) continue;
+        bool named=false;
+        std::vector<Map::Waypoint> found;
+        for (uint32_t i=0;i<count;++i) {
+            auto index=r.get<uint32_t>(); auto pos=r.get<Vec3>(); auto radius=r.get<float>();
+            if (index>=names.size() || names[index].empty() || !(radius>0 && radius<500) ||
+                !(pos.x>=0 && pos.x<map.width*2 && pos.y>=0 && pos.y<map.height*2) || !std::isfinite(pos.z)) break;
+            auto key=canonical(names[index]);
+            named|=key.starts_with("wp_") || key.starts_with("waypoint");
+            if (std::any_of(found.begin(),found.end(),[&](const auto& p){return p.name==names[index];})) break;
+            found.push_back({pos,names[index]});
+        }
+        if (named && found.size()==count && count>map.waypoints.size()) map.waypoints=std::move(found);
+    }
+}
+
 std::vector<Map::RicePlant> findRice(View tail,const std::vector<std::string>& names,const Map& map) {
     auto name=std::find(names.begin(),names.end(),"OBJECT_STATIC_RICEWILD");
     if (name==names.end() || tail.size()<68) return {};
@@ -199,6 +246,8 @@ Map parseMap(View bytes) {
     require(r.get<uint32_t>()==1,"Invalid player records");
     r.take(size_t(r.get<uint32_t>())*72);
     auto objects=r.take(r.left());
+    readCast(objects,names,m);
+    readWaypoints(objects,names,m);
     m.starts=findTeamStarts(objects,names,m,players);
     m.rice=findRice(objects,names,m);
     m.props=findProps(objects,names,m);

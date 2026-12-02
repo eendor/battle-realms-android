@@ -41,6 +41,8 @@ public:
     enum class AbilityVisual : uint8_t { Aura, Cleanse, Blind, Link, Theft, Sacrifice, Raise, Sweep, Expire };
     Renderer(const Map& map,const std::vector<Image>& tiles,const std::map<std::string,Model>& models);
     ~Renderer();
+    void contextLost() { lost_=true; }
+    size_t residentModels() const;
     bool valid() const { return glIsProgram(shader_) && glIsTexture(tileArray_) && glIsTexture(fog_) && glIsTexture(whiteTex_); }
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
@@ -78,6 +80,7 @@ private:
     int width_{1},height_{1};
     float seconds_{};
     bool stencil_{};
+    bool lost_{};
     GLuint shader_{},tileArray_{},fog_{},whiteTex_{};
     GLint cameraLoc_{}, scaleLoc_{}, offsetLoc_{}, modeLoc_{}, angleLoc_{}, tintLoc_{}, basisLoc_{}, sizeLoc_{}, orientationLoc_{};
     GLint rotationsLoc_{},shiftsLoc_{},fogScaleLoc_{},fogOnLoc_{},teamLoc_{},timeLoc_{},shadowLoc_{};

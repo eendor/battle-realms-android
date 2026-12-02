@@ -48,7 +48,17 @@ Menu::Menu(SDL_Window* window,Platform& os) : window_(window), os_(os) {
         }
         std::sort(maps_.begin(),maps_.end(),[](auto& a,auto& b){ return lower(mapTitle(a))<lower(mapTitle(b)); });
     } catch (const std::exception& e) { logWarn("menu_maps reason=%s",e.what()); }
-    try { missions_=parseMissionScripts(missionAsset()); }
+    try {
+        singleLevels_=std::make_unique<Archive>(os.open("Levels/Levels_Single.H2O"));
+        auto chapters=parseMissionScripts(missionAsset("missions/chapters.mission"));
+        Rules rules(os.open("Battle Realms.xlsx"));
+        resolveChapterText(chapters,rules,[&](const std::string& path){return os.open(path);});
+        missions_=std::move(chapters);
+    } catch (const std::exception& e) { missionStatus_=e.what(); logWarn("chapter_definitions %s",e.what()); }
+    try {
+        auto ops=parseMissionScripts(missionAsset("missions/operations.mission"));
+        missions_.insert(missions_.end(),ops.begin(),ops.end());
+    }
     catch (const std::exception& e) { missionStatus_=e.what(); logWarn("mission_definitions %s",e.what()); }
     try {
         for (auto& n : os.list("AIProfiles")) if (n.ends_with(".ini")) profiles_.push_back(n.substr(0,n.size()-4));
@@ -306,6 +316,11 @@ const MissionScript* Menu::chosenMission(const std::string& id) const {
     for (auto& m:missions_) if (m.id==id) return &m;
     return missions_.empty() ? nullptr : &missions_.front();
 }
+std::span<const MissionScript> Menu::shelf(const std::string& section) const {
+    auto first=std::find_if(missions_.begin(),missions_.end(),[&](const auto& m){return m.section==section;});
+    auto last=std::find_if(first,missions_.end(),[&](const auto& m){return m.section!=section;});
+    return {first,last};
+}
 
 void Menu::drawCampaign(const MenuChoice& c) {
     auto& cv=*canvas_;
@@ -314,17 +329,23 @@ void Menu::drawCampaign(const MenuChoice& c) {
     float L=safeL(), R=safeR(), T=safeT(), B=safeB();
     float headH=U*.86f;
     chrome_.logo(cv,L,T,U*3.6f,headH);
-    fitText(cv,L+U*3.85f,T,R-(L+U*3.85f),headH,"Scripted Operations",U*.48f,gold);
+    static constexpr std::array<const char*,5> tabs={"Tutorials","Dragon","Serpent","Wolf","Operations"};
+    const MissionScript* chosen=chosenMission(c.missionId);
+    float tabsX=L+U*3.85f, tabW=(R-tabsX)/tabs.size();
+    for (size_t i=0;i<tabs.size();++i) {
+        auto id=std::string("camp.tab.")+tabs[i];
+        hits_.push_back({id,tabsX+i*tabW,T,tabW,headH});
+        chrome_.plate(cv,tabsX+i*tabW,T,tabW-2,headH,tabs[i],U*.32f,pressed_==id,true,chosen && chosen->section==tabs[i]);
+    }
     float top=T+headH+U*.20f, barH=std::min(U*.96f,(B-T)*.13f), bottom=B-barH-U*.16f, ph=bottom-top;
     float listW=(R-L)*.40f, gap=U*.22f, detX=L+listW+gap, detW=R-detX;
-    const auto& missions=missions_;
-    const MissionScript* chosen=chosenMission(c.missionId);
     if (!chosen) {
         fitText(cv,L+U*.3f,top,R-L-U*.6f,U*1.0f,missionStatus_.empty()?"No mission definitions":missionStatus_,U*.32f,parchment);
         hits_.push_back({"setup.back",L,B-barH,U*4.8f,barH});
         chrome_.plate(cv,L,B-barH,U*4.8f,barH,"Back",U*.42f,pressed_=="setup.back"); return;
     }
     // Chapter list
+    auto missions=shelf(chosen->section);
     chrome_.panel(cv,L,top,listW,ph,density_);
     float pad=U*.24f, rowH=U*.72f, lx=L+pad, ly=top+pad, lw=listW-2*pad, lh=ph-2*pad;
     float content=rowH*float(missions.size());
@@ -346,7 +367,7 @@ void Menu::drawCampaign(const MenuChoice& c) {
     chrome_.panel(cv,detX,top,detW,ph,density_);
     float px=detX+pad, py=top+pad, pw=detW-2*pad;
     float ps=std::min(pw*.38f,ph*.46f);
-    if (auto s=preview(chosen->mapFile)) cv.image(s.tex,px,py,ps,ps,s.uv);
+    if (auto s=preview(chosen->mapFile,!chosen->heroType.empty())) cv.image(s.tex,px,py,ps,ps,s.uv);
     else cv.rect(px,py,ps,ps,{0,0,0,.6f});
     cv.frame(px-2,py-2,ps+4,ps+4,2*density_,{.85f,.68f,.34f,1});
     float tx=px+ps+U*.24f, tw=detX+detW-pad-tx;
@@ -567,6 +588,10 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
         return true;
     }
     if (id=="title.skirmish") { screen_=Screen::Setup; c.mode=MenuChoice::Mode::Skirmish; return true; }
+    if (id.starts_with("camp.tab.")) {
+        auto list=shelf(id.substr(9)); if (list.empty()) return false;
+        c.missionId=list.front().id; scroll_=0; signature_.clear(); return true;
+    }
     if (id=="title.campaign") { screen_=Screen::Campaign; c.mode=MenuChoice::Mode::Campaign; scroll_=0; return true; }
     if (id=="title.lan") { screen_=Screen::Lan; discovery_.startListening(); lanStatus_.clear(); return true; }
     if (id=="title.options") { screen_=Screen::Options; return true; }
@@ -767,12 +792,13 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
     auto previous=std::chrono::steady_clock::now();
     struct Touch { float x,y; bool moved; std::string hit; };
     std::map<SDL_FingerID,Touch> touches;
-    bool active=true;
+    bool active=true, reset=false;
     while (true) {
         bool start=false, quit=false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) return false;
+            if (e.type==SDL_RENDER_DEVICE_RESET) { reset=true; continue; }
             if (e.type==SDL_APP_WILLENTERBACKGROUND || e.type==SDL_APP_DIDENTERBACKGROUND) {
                 active=false; touches.clear(); pressed_.clear(); highlight.clear(); dragging_=false;
                 motion.pointerOpacity=0;
@@ -834,7 +860,8 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
                 } else if (t.hit=="camp.list") {
                     for (auto& h : hits_) if (h.id=="camp.list" && h.contains(px,py)) {
                         int row=int((py-h.y+scroll_)/(u()*.72f));
-                        const auto& list=missions_;
+                        auto selected=chosenMission(c.missionId); if (!selected) continue;
+                        auto list=shelf(selected->section);
                         if (row>=0 && row<int(list.size())) { c.missionId=list[size_t(row)].id; cue("release"); }
                     }
                 } else if (!t.hit.empty()) {
@@ -890,7 +917,11 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
         if (quit) return false;
         if (start) { discovery_.stop(); logInfo("menu_start mode=%d map=%s players=%zu hud=%d",int(c.mode),c.map.c_str(),c.slots.size(),c.hud); return true; }
         if (!active || w_<=0 || h_<=0 || !SDL_GL_GetCurrentContext()) { SDL_Delay(30); continue; }
-        if (!canvas_->valid()) { loadGraphics(); logInfo("%s","menu_gles_resources_recovered"); }
+        if (reset || !canvas_->valid()) {
+            if (reset) canvas_->contextLost();
+            loadGraphics(); signature_.clear(); reset=false;
+            logInfo("%s","menu_gles_resources_recovered");
+        }
         chrome_.motion=motion;
         glViewport(0,0,w_,h_);
         glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);

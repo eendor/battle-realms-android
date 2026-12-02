@@ -81,16 +81,16 @@ private:
 
 // Original declarative scenario format. All values are validated before use.
 enum class MissionKind { Unit, Building, Any };
-enum class ObjectiveState { Active, Complete, Failed };
+enum class ObjectiveState { Active, Complete, Failed, Pending };
 enum class ObjectiveClass { Primary, Secondary, Bonus };
 struct MissionObjective {
     std::string id, text;
     ObjectiveClass category{};
     ObjectiveState state{};
 };
-struct MissionZone { std::string id; int anchor{-1}; Vec2 point{}; float radius{}; };
+struct MissionZone { std::string id; int anchor{-1}; Vec2 point{}; float radius{}; std::string landmark; };
 struct MissionSelector { int owner{-2}; MissionKind kind{MissionKind::Any}; std::string type{"any"}, group{"*"}; };
-enum class ConditionKind { Timer, Interval, Enter, Exit, Count, Death, Resource, Flag, Counter };
+enum class ConditionKind { Timer, Interval, Enter, Exit, Count, Death, Resource, Flag, Counter, Inside, Mounted, Garrisoned, Researched, FireOut, Harvest };
 struct MissionCondition {
     ConditionKind kind{};
     MissionSelector select;
@@ -98,7 +98,7 @@ struct MissionCondition {
     int player{}, value{};
     uint64_t ticks{};
 };
-enum class MissionActionKind { Spawn, Order, Objective, Reveal, Conceal, Flag, Counter, Dialogue, Music, Focus, Victory, Defeat, Transfer };
+enum class MissionActionKind { Spawn, Order, Objective, Reveal, Conceal, Flag, Counter, Dialogue, Music, Focus, Victory, Defeat, Transfer, Ignite, Remove, Points };
 struct MissionAction {
     MissionActionKind kind{};
     MissionSelector select;
@@ -113,6 +113,10 @@ struct MissionTrigger {
 };
 struct MissionScript {
     std::string id, title, mapFile, briefing, unlockAfter;
+    std::string section{"Operations"}, heroType;
+    struct CastSlot { int owner; std::string group; };
+    std::map<int,CastSlot> cast;
+    int goal{-1};
     int playerClan{}, enemyClan{3};
     uint32_t seed{1};
     uint64_t fingerprint{};
@@ -121,6 +125,7 @@ struct MissionScript {
     std::vector<MissionTrigger> triggers;
 };
 std::vector<MissionScript> parseMissionScripts(std::string_view text);
+void resolveChapterText(std::vector<MissionScript>& chapters,const Rules& rules,const OpenAsset& open);
 struct MissionCue {
     MissionActionKind kind{};
     DialogueCue dialogue;
@@ -131,6 +136,9 @@ class MissionRuntime {
 public:
     MissionRuntime(const MissionScript& script,sim::World& world);
     void update(sim::World& world);
+    void issue(const sim::Command& command,sim::World& world);
+    int alignmentTarget(bool dragon,const sim::World& world) const;
+    std::string alignmentUnlock() const;
     const MissionScript& script() const { return script_; }
     const std::vector<MissionObjective>& objectives() const { return objectives_; }
     int counter(const std::string& key) const;
@@ -176,6 +184,6 @@ void replayMission(const MissionSave& save,sim::World& world,MissionRuntime& run
 void writeMissionFile(const std::string& path,std::string_view text);
 std::string readMissionFile(const std::string& path);
 std::set<std::string> readMissionProgress(const std::string& path);
-void completeMission(const std::string& path,const std::string& id);
+void completeMission(const std::string& path,const std::string& id,const std::string& alignment={});
 
 }

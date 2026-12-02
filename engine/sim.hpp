@@ -23,6 +23,7 @@ struct Weapon {
     float heightDiff{1.2f}, up{1}, down{1};
     int cls{-1}, damageClass{-1}, projectile{-1};
     float projectileSpeed{20}, gravity{6}, launchHeight{};
+    float poisonDamage{}, poisonSeconds{};
     bool homing{true};
     bool valid() const { return type>=0; }
 };
@@ -47,21 +48,35 @@ struct Ability {
     bool feral{}, companionHowl{};
     int sourceEffect{-1}, targetEffect{-1};
 };
+// Enum_TechniqueEffectType (the armor order differs from Enum_DamageClassType).
+enum class Tech { None=-1, Blunt, Explosive, Fire, Magic, Pierce, Slash, Charges, Duration, GearRange, StaminaCost,
+    TrainCost, TrainTime, HealRate, Health, Stamina, Speed, RunCost, StaminaRate, Poison, Siege, Area, Damage,
+    FireValue, Height, Range, CatchHorse, IgnoreSlopes, MissileAvoidance, RavenRecovery, TerrainSpeed, StayMounted };
 struct TechniqueKind {
     int type{-1}, clan{-1}, building{-1}, rice{}, water{}, yinyang{};
     float seconds{12};
     std::string name, icon;
-    float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
+    struct Effect { Tech kind{Tech::None}; float value{}; };
+    std::array<Effect,4> effects{};
+    std::array<int,4> units{-1,-1,-1,-1};
+    std::array<int,2> abilities{-1,-1};
+    int entireClan{-1}, weaponSlot{-1}, trainingBuilding{-1}, longParam{};
+    bool affects(int type,int clanId) const {
+        return (entireClan>=0 && entireClan==clanId) || std::find(units.begin(),units.end(),type)!=units.end();
+    }
 };
 struct UnitKind {
     int type{-1}, clan{-1}, cls{-1}, model{-1};
     std::string name, descriptor, portrait;  // portrait: Data_Units UnitPortrait UVA
-    float hp{100}, regen{}, regenCap{1}, stamina{100}, recovery{}, runDrain{};
+    float hp{100}, initialHealthPercent{100}, regen{}, regenCap{1}, stamina{100}, initialStamina{100}, recovery{}, runDrain{};
     float walk{2}, run{4}, los{16}, losForest{.5f}, radius{.45f}, up{1}, down{1};
     float releaseHeight{1.5f}, bodyHeight{1.f};
     std::array<float,size_t(Ground::Count)> ground{};
     std::array<float,6> armor{1,1,1,1,1,1};  // Enum_DamageClassType order
     Weapon melee, missile;
+    int primary{-1}, secondary{-1};
+    int healSpell{-1};
+    float healRange{6}, healCost{8}, healMinimum{12};
     int rice{}, water{}, yinyang{}, deathYY{};
     bool attacks{true}, peasant{}, hero{}, healer{}, canEnterWatchtower{}, spooksHorses{}, organic{true};
     int mountType{-1}, defaultGear{-1}, numOwnedWolves{0};
@@ -128,7 +143,8 @@ struct Catalog {
     std::map<int,std::string> modelOf, buildingModelOf;  // unit/building type -> model cache key
     static Catalog build(const Rules& rules);
     // Loads the clans' rigs and meshes for root-motion speeds, radii and footprints.
-    void measure(ModelLibrary& library,const std::set<int>& clans,std::map<std::string,Model>& cache);
+    void measure(ModelLibrary& library,const std::set<int>& clans,std::map<std::string,Model>& cache,
+                 const std::set<int>& extraUnits={},const std::set<int>& extraBuildings={});
     Weapon weapon(int type) const;
     const UnitKind& unit(int t) const { return units.at(t); }
     const BuildingKind& building(int t) const { return buildings.at(t); }
@@ -285,7 +301,6 @@ struct Player {
     Vec2 start{};
     std::set<int> gear;        // purchased battle gear
     std::set<int> techniques;  // researched techniques
-    float damageBonus{0}, armorBonus{0}, speedBonus{0}, hpBonus{0}, staminaBonus{0};
     int kills{}, losses{};
 };
 struct Event { enum Type { Spawn, Trained, Built, Died, Attack, Hit, Birds, Gear, Summon, Harvest, Defeat, Magic, Mount, Garrison, Upgrade, Explosion, Ignite, Heal, Cleanse, Raise, Link, Steal, Sacrifice, Disarm, SweepStarted, SweepHit, SummonExpired, GearSacrifice, Contagion, Companion, Feral, Armor, Blessing, Charge, Trample, Damage } type; int player; int entity; Vec2 pos; int value{}; float damage{}; Vec2 direction{}; };
@@ -385,6 +400,7 @@ public:
     const std::vector<uint8_t>& fog(int player) const { return fog_[player]; }  // 0 unknown 1 explored 2 visible
     uint32_t random();
     float multiplier(const Entity& attacker,const Entity& target,const Weapon& w) const;
+    Weapon researchedWeapon(const Entity& u,Weapon weapon) const;
     void destroy(int id) { if (auto* e=get(id)) killed(*e,-1); }  // scenario setup and scripted removal
     void finishCampaign(int winningTeam);
     void missionFog(int player,Vec2 center,float radius,bool reveal);
@@ -415,6 +431,9 @@ private:
     std::vector<FogOverride> missionFog_;
     void applyMissionFog();
     int repairs_{};
+    float techValue(int owner,int type,Tech effect,int subject=-1) const;
+    void refreshResearch(Entity& unit,int previousOwner,const TechniqueKind* changed=nullptr,int sign=0);
+    float trainingTime(const Entity& building,const Training& slot) const;
     void stepBody();
     void sanitize();
     void think(Entity& u);

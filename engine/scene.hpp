@@ -45,6 +45,14 @@ struct Map {
     // Campaign/script waypoints (WP_*, CAM_*) decoded from object names or records.
     struct Waypoint { Vec3 position; std::string name; };
     std::vector<Waypoint> waypoints;
+    struct Placement {
+        Vec3 position;
+        float facing;
+        int type, slot, healthPercent;
+        bool building;
+        std::string label;
+    };
+    std::vector<Placement> cast;
     std::vector<std::string> objectNames;
     std::vector<Tile> tiles;
     // TTS material letter -> Enum_TerrainCompositionType, -1 when unknown.

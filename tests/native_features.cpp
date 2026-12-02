@@ -34,6 +34,130 @@ int main(int argc, char** argv) {
 
     Rules rules(open("Battle Realms.xlsx"));
     {
+        auto path=std::filesystem::path(__FILE__).parent_path().parent_path()/"app/src/main/assets/missions/chapters.mission";
+        auto chapters=parseMissionScripts(readMissionFile(path.string()));
+        require(chapters.size()==35,"35 playable story definitions required");
+        resolveChapterText(chapters,rules,open);
+        Archive single(open("Levels/Levels_Single.H2O"));
+        auto cat=Catalog::build(rules);
+        for (const auto& chapter:chapters) {
+            auto map=parseMap(single.read(chapter.mapFile));
+            MatchSetup setup; setup.scripted=true; setup.spawnWildlife=false; setup.seed=chapter.seed;
+            setup.slots={{chapter.playerClan,false,0},{chapter.enemyClan,false,1},{chapter.playerClan,false,0}};
+            World w(cat,map,setup); MissionRuntime r(chapter,w);
+            require(r.group("hero").size()==1 && w.get(r.group("hero").front())->owner==0,"Missing playable story hero: "+chapter.id);
+            require(!w.over() && r.objectives().size()>=2,"No playable stages: "+chapter.id);
+            w.step(); r.update(w); w.events.clear();
+            MissionSave s{chapter.id,r.save(),chapter.fingerprint,w.tick(),w.stateHash(),{}};
+            World restored(cat,map,setup); MissionRuntime resumed(chapter,restored);
+            replayMission(decodeMissionSave(encodeMissionSave(s)),restored,resumed);
+            if (chapter.id=="tut_1") {
+                resumed.issue({Command::Move,0,resumed.group("hero"),resumed.zoneCenter("village")},restored);
+                for (int i=0;i<2400 && !resumed.counter("stage");++i) {
+                    restored.step(); resumed.update(restored); restored.events.clear();
+                }
+                require(resumed.objectives()[0].state==ObjectiveState::Complete && resumed.objectives()[1].state==ObjectiveState::Active &&
+                        resumed.group("sperri").size()==1 && restored.get(resumed.group("sperri").front())->type==5,
+                        "Reaching the tutorial clearing did not recruit Sperri and advance the objective");
+            }
+            if (chapter.id=="dragon_1a") for (bool dragon:{false,true}) {
+                World choice(cat,map,setup); MissionRuntime branch(chapter,choice);
+                int horse=-1; for (int id:branch.group("bandits")) if (choice.get(id)->type==cat.horseTrainedType) horse=id;
+                require(horse>=0,"Missing Chapter 1A horse");
+                branch.issue({Command::Attack,0,branch.group("hero"),{},horse},choice);
+                require(!branch.counter("alignment"),"Attacking a horse selected Kenji's allegiance");
+                int target=branch.alignmentTarget(dragon,choice);
+                Command attack{Command::Attack,0,branch.group("hero"),{},target};
+                branch.issue(attack,choice); choice.step(); branch.update(choice);
+                require(choice.get(target)->owner==1 && branch.objectives()[0].state==ObjectiveState::Complete &&
+                        branch.objectives()[1].state==ObjectiveState::Active,"Alignment did not start the correct battle");
+                MissionSave saved{chapter.id,branch.save(),chapter.fingerprint,choice.tick(),choice.stateHash(),{{0,attack}}};
+                World next(cat,map,setup); MissionRuntime loaded(chapter,next);
+                replayMission(decodeMissionSave(encodeMissionSave(saved)),next,loaded);
+                for (int id:loaded.group("foes")) next.destroy(id);
+                next.step(); loaded.update(next);
+                require(next.isWinner(0),"Branch battle did not resolve to victory");
+                const auto proof=std::filesystem::current_path()/"generated"/(dragon?"dragon-choice.txt":"serpent-choice.txt");
+                completeMission(proof.string(),chapter.id,loaded.alignmentUnlock());
+                auto progress=readMissionProgress(proof.string());
+                for (const auto& successor:chapters) if (successor.id=="dragon_2b" || successor.id=="serpent_2b")
+                    require(progress.contains(successor.unlockAfter)==(dragon==(successor.id=="dragon_2b")),"Wrong alignment unlock");
+            }
+            w.destroy(r.group("hero").front()); w.step(); r.update(w);
+            require(w.over() && !w.isWinner(0),"Lost story party leader did not resolve defeat: "+chapter.id);
+        }
+        std::cout<<"chapter_runtime_ok chapters="<<chapters.size()<<" alignment_branches=2 tutorial_recruit=1\n";
+    }
+    {
+        // These are the Issen start coordinates in the shipped Tutorial 1 SAM,
+        // not the multiplayer start nearest the middle of the map.
+        Archive single(open("Levels/Levels_Single.H2O"));
+        auto map=parseMap(single.read("Tutorial 1.sam"));
+        auto kenji=std::find_if(map.waypoints.begin(),map.waypoints.end(),[](const auto& p){return p.name=="WP_KENJI1";});
+        int failures=0;
+        auto check=[&](bool ok,const char* message){if (!ok) {++failures; std::cerr<<message<<'\n';}};
+        check(kenji!=map.waypoints.end() && std::abs(kenji->position.x-20.14f)<.02f &&
+              std::abs(kenji->position.y-15.98f)<.02f,"Tutorial start is not the authored Kenji waypoint");
+        EffectLibrary effects(open);
+        auto layers=effects.effect("Arrow_Flying.lfx");
+        check(!layers.empty() && layers.front()->image && !layers.front()->frames.empty(),
+              "Installed model-archive flight effect has no drawable frame");
+        auto scenario=rules;
+        int archer=rules.unitCode("UNIT_D_ARCHER");
+        scenario.units.at(archer)["InitialFatigue"]="23";
+        // The icon deliberately contradicts the data. All four effects, the
+        // primary weapon and the affected unit must come from workbook columns.
+        auto& tech=scenario.techniques.at(1);
+        tech["Portrait"]="Armor.UVA"; tech["Effect1"]="24"; tech["FloatParam1"]="3";
+        tech["Effect2"]="13"; tech["FloatParam2"]="1.5";
+        tech["Effect3"]="21"; tech["FloatParam3"]="2";
+        tech["Effect4"]="16"; tech["FloatParam4"]="0.5";
+        auto cat=Catalog::build(scenario);
+        MatchSetup setup; setup.scripted=true; setup.spawnWildlife=false; setup.fogOfWar=false; setup.players={{0,false},{3,false}};
+        World w(cat,map,setup);
+        int id=w.spawnUnit(0,archer,{20,16});
+        check(w.get(id)->stamina==23,"InitialFatigue ignored at spawn");
+        w.step();
+        check(std::abs(w.get(id)->stamina-23-cat.unit(archer).recovery*Dt)<.001f,
+              "Idle recovery did not start from workbook initial stamina");
+        auto& study=cat.techniques.at(1); study.seconds=Dt;
+        int building=w.placeBuilding(0,study.building,{50,50},true);
+        w.players()[0].points=10;
+        w.issue({Command::BuyTechnique,0,{},{},building,1}); w.step();
+        check(std::abs(w.get(id)->maxHp-cat.unit(archer).hp*1.5f)<.01f,"Research did not change an existing eligible unit's HP");
+        int recruit=w.spawnUnit(0,archer,{22,16}), other=w.spawnUnit(0,8,{26,16}), rival=w.spawnUnit(1,archer,{49,16});
+        check(w.get(recruit)->maxHp==w.get(id)->maxHp && w.get(other)->maxHp==cat.unit(8).hp &&
+              w.get(rival)->maxHp==cat.unit(archer).hp,"Research leaked to wrong unit or owner");
+        w.get(id)->stance=Stance::StandGround; w.get(rival)->stance=Stance::Passive;
+        require(std::hypot(w.get(id)->pos.x-w.get(rival)->pos.x,w.get(id)->pos.y-w.get(rival)->pos.y)>
+            cat.unit(archer).missile.maxRange+2,"Technique fixture target is inside unresearched range");
+        w.issue({Command::Attack,0,{id},{},rival}); w.step();
+        auto shot=std::find_if(w.projectiles().begin(),w.projectiles().end(),[&](const auto& p){return p.source==id;});
+        check(shot!=w.projectiles().end() && std::abs(shot->weapon.damage-2*cat.unit(archer).missile.damage)<.01f &&
+              std::abs(shot->weapon.maxRange-3*cat.unit(archer).missile.maxRange)<.01f,"Researched primary weapon used unmodified damage/range");
+        require(failures==0,"Campaign map, effect and workbook regressions");
+        std::cout<<"archer_technique_ok hp="<<w.get(id)->maxHp<<" primary_damage="<<shot->weapon.damage
+                 <<" primary_range="<<shot->weapon.maxRange<<'\n';
+        // The installed Arrow Craftsmanship row has only the primary-range multiplier.
+        auto installed=Catalog::build(rules);
+        World stock(installed,map,setup);
+        int bow=stock.spawnUnit(0,archer,{20,16}), target=stock.spawnUnit(1,archer,{39,16});
+        stock.get(bow)->stance=Stance::StandGround; stock.get(target)->stance=Stance::Passive;
+        const auto& craftsmanship=installed.techniques.at(1);
+        int range=stock.placeBuilding(0,craftsmanship.building,{50,50},true);
+        stock.players()[0].points=craftsmanship.yinyang;
+        stock.issue({Command::Attack,0,{bow},{},target}); stock.step();
+        require(stock.projectiles().empty(),"Unresearched Archer already reaches the extended-range target");
+        stock.issue({Command::BuyTechnique,0,{},{},range,1});
+        for (int i=0;i<=int(craftsmanship.seconds*TickHz)+2 && !stock.players()[0].techniques.contains(1);++i) stock.step();
+        stock.issue({Command::Attack,0,{bow},{},target}); stock.step();
+        require(!stock.projectiles().empty() && stock.projectiles().back().source==bow &&
+                std::abs(stock.projectiles().back().weapon.maxRange-19.5f)<.001f &&
+                stock.projectiles().back().weapon.damage==installed.unit(archer).missile.damage &&
+                stock.get(bow)->maxHp==installed.unit(archer).hp,"Installed Arrow Craftsmanship changed the wrong stats");
+        std::cout<<"arrow_craftsmanship_ok stock_range=15 researched_range=19.5\n";
+    }
+    {
         int failures=0;
         auto check=[&](bool passed,const char* why) { if (!passed) { ++failures; std::cerr<<why<<"\n"; } };
         MenuMotion motion;
@@ -154,7 +278,7 @@ int main(int argc, char** argv) {
                 moving.back().offset.z>0 && moving.back().scale>initial[0].scale &&
                 moving.back().alpha<initial[0].alpha,"Emitter rate, motion and curves did not change over lifetime");
         motion.rate=0; require(sampleEmitter(motion,1,9).empty(),"Disabled emitter produced particles");
-        EffectLibrary effects(open("Effects/Effects.H2O"),open("Textures/Textures.H2O"));
+        EffectLibrary effects(open);
         int loaded=0, animated=0;
         for (const auto& [id,row]:rules.effects) {
             if (!row.contains("FileName") || row.text("FileName").empty()) continue;
@@ -983,7 +1107,8 @@ int main(int argc, char** argv) {
         theft.range=3; theft.dot=true; theft.damage=20; theft.duration=2; theft.stealRice=12; theft.stealWater=6;
         theft.removeEnemyUpgrade=true; theft.upgradeRefund=.5f;
         constexpr int stolenTech=10027;
-        TechniqueKind technology; technology.type=stolenTech; technology.yinyang=4; technology.damageBonus=.2f;
+        TechniqueKind technology; technology.type=stolenTech; technology.yinyang=4;
+        technology.units[0]=fighterType; technology.effects[0]={Tech::Damage,1.2f};
         testCatalog.techniques[stolenTech]=technology;
         testCatalog.abilities[theftId]=theft;
         Ability sacrifice; sacrifice.type=sacrificeId; sacrifice.affectEnemies=true; sacrifice.affectUnits=true;
@@ -1016,14 +1141,16 @@ int main(int argc, char** argv) {
         drain.players()[0].rice=50; drain.players()[0].water=50;
         drain.players()[0].points=0;
         drain.players()[1].rice=80; drain.players()[1].water=80;
-        drain.players()[1].techniques.insert(stolenTech); drain.players()[1].damageBonus=.2f;
+        drain.players()[1].techniques.insert(stolenTech);
+        check(drain.researchedWeapon(*drain.get(enemy),fighter.melee).damage>fighter.melee.damage,
+              "Theft fixture has no researched weapon damage to remove");
         drain.issue({Command::SelectAbility,0,{source},{},-1,theftId});
         drain.issue({Command::UseAbility,0,{source},{63,60},enemy});
         check(drain.players()[0].rice==62 && drain.players()[1].rice==68 &&
               drain.players()[0].water==56 && drain.players()[1].water==74,
               "Resource theft must transfer once per hostile owner and conserve totals");
         check(!drain.players()[1].techniques.contains(stolenTech) &&
-              drain.players()[1].damageBonus==0 && drain.players()[0].points==2,
+              drain.researchedWeapon(*drain.get(enemy),fighter.melee).damage==fighter.melee.damage && drain.players()[0].points==2,
               "Removed upgrade did not revert its bonus and return the configured point fraction");
         advance(drain,20);
         check(drain.get(enemy)->hp<100 && drain.get(enemy2)->hp<100,"Poison did not tick on both valid targets");
@@ -1376,7 +1503,8 @@ int main(int argc, char** argv) {
         advance(escort,600);
         check(escort.get(st)->storedHorses==1 && !escort.get(wildHorse),"Horse escort failed to reach friendly storage");
 
-        TechniqueKind tech; tech.type=techId; tech.clan=0; tech.building=stableType; tech.rice=1; tech.seconds=.2f; tech.damageBonus=.1f;
+        TechniqueKind tech; tech.type=techId; tech.clan=0; tech.building=stableType; tech.rice=1; tech.seconds=.2f;
+        tech.units[0]=riderType; tech.effects[0]={Tech::Damage,1.1f};
         eco.techniques[techId]=tech; eco.buildings[stableType].techniques.push_back(techId);
         // This planner fixture has ranged-capable riders, independent of
         // the melee cavalry fixtures exercised earlier in this block.

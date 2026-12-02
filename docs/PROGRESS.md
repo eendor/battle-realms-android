@@ -2,6 +2,12 @@
 
 ## Current gate
 
+### 35 playable chapters, workbook techniques and GLES recovery (2026-12-02)
+
+* Campaign now has Tutorials (4), Dragon (12), Serpent (8), and Winter of the Wolf (11). The 35 definitions run in `MissionRuntime` on their installed single-player maps; Relay Watch and Supply Route remain on the Operations tab. The host gate loads each opening, checks a controllable leader, restores a checkpoint, and verifies defeat on leader loss. It also walks Kenji to Sperri in Tutorial 1, verifies recruitment and the next objective, and tests both Goal 0 alignments through journal replay, victory and the branch-specific unlock. An explicit attack on a horse originally triggered alignment; `generated/chapter-branch-before.txt` records the failure.
+* The installed Arrow Craftsmanship row takes primary bow range from **15 to 19.5**, with unchanged HP and damage. The independent four-effect fixture produces a 315-HP Archer with a 32-damage, 45-range shot; other units and the opposing Archer keep their base stats. The same fixture failed before the scoped implementation. `check_features` also reports 575 resolved effect descriptors, 561 animated layers and 70 diagnostics. The all-archive accounting and gameplay table limits are in `PARITY_MATRIX.md`.
+* Host: `check_models` **0 model warnings** (1,002 lifecycle samples); `check_rules` 155 units / 111 buildings / 58 training paths; `check_sound` 74 members verified; `check_match scenario` victory at 393 s, `melee` 165 swings in 165.15 s, `crash 12` **12/12 victories** and zero coordinate repairs. `check_features` passed including `chapter_runtime_ok`, `archer_technique_ok`, `arrow_craftsmanship_ok`, Operations and LAN lockstep. Python discovery passed **22/22**. Logs: `generated/chapter-final-*.txt`.
+
 ### Rotating planar menu art and ballistic motion beams (2026-11-30)
 
 * Runtime Interface archive inventory found separate Yin, Yang and ring model descriptors (140, 54 and 88 triangles respectively), and one actual menu cursor UVA frame. The supplied menu skeleton has no usable rotation interval. The independent menu composition renders those textured planes from the local archive, fits their circular exterior centers to account for separate mesh origins, holds the surrounding ring stationary, and rotates the two halves every six seconds. The cursor fades at the outer edge of a touch target. Existing glow, spark and flame atlas motion, button cues and fade transitions remain intact. No original menu choreography is claimed.

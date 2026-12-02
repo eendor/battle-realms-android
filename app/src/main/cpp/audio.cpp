@@ -271,7 +271,7 @@ void Audio::dialogue(const OpenAsset& open,const std::string& archivePath,const 
             if (!c.ends_with(".wav")) continue;
             lib.names.emplace(c,m.path);
             if (hint.empty() && pick.empty()) pick=c;
-            if (!hint.empty() && c.find(hint)!=c.npos) { pick=c; break; }
+            if (c==hint || (!hint.ends_with(".wav") && !hint.empty() && c.find(hint)!=c.npos)) { pick=c; break; }
         }
         if (pick.empty()) { warn("dialogue_member_missing "+wavHint); return; }
         if (!pick.empty() && !stream(lib,pick,1.f,false,false)) {
