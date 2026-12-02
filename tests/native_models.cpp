@@ -2,6 +2,7 @@
 // HUD atlas records the Android HUD uses, and fails on any missing asset.
 #include "interface.hpp"
 #include "sim.hpp"
+#include "visual_fx.hpp"
 #include <filesystem>
 #include <iostream>
 
@@ -59,6 +60,22 @@ int main(int argc,char** argv) {
                                 "Invalid idle piece transform for "+building.name);
                 }
             }
+        }
+        br::Map hillside; hillside.width=hillside.height=8; hillside.tiles.resize(64);
+        for (int y=0;y<8;++y) for (int x=0;x<8;++x) hillside.tiles[y*8+x].z=float(x)*.35f;
+        for (const auto& [key,authoredHeight] : std::map<std::string,float>{
+                {"d_well.lmd",.684f},{"l_well.lmd",.601f},{"s_well.lmd",.494f},{"w_well.lmd",.038f}}) {
+            const auto& well=cache.at(key);
+            br::require(well.wellSurface.has_value(),key+": missing intact water surface");
+            const auto& surface=*well.wellSurface;
+            br::require(std::abs(surface.center.z-authoredHeight)<.002f &&
+                        surface.radius.x>.35f && surface.radius.y>.35f &&
+                        surface.center.x-surface.radius.x>=well.lo.x && surface.center.x+surface.radius.x<=well.hi.x &&
+                        surface.center.y-surface.radius.y>=well.lo.y && surface.center.y+surface.radius.y<=well.hi.y,
+                        key+": water surface does not fit the authored basin");
+            const auto pool=br::exposedWellSurface(hillside,{6,6,hillside.floor(6,6)},surface);
+            br::require(pool.center.z>hillside.floor(pool.center.x+pool.radius.x,pool.center.y)+.04f,
+                        key+": pool is buried at its upslope edge");
         }
         // Count visible index ranges, including the water and decorations in nested descriptors.
         for (const auto& [key,expected] : std::map<std::string,int>{

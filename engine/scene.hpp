@@ -134,6 +134,8 @@ struct Model {
     // Scaffolding and debris can legitimately extend beyond the intact
     // collision mesh. Keep the visual footprint separate from navigation.
     float constructionRadius{}, ruinsRadius{};
+    struct WellSurface { Vec3 center; Vec2 radius; };
+    std::optional<WellSurface> wellSurface;
     void pose(float seconds,Anim anim,BonePalette& palette) const;
     void pose(float seconds,bool walking,BonePalette& palette) const { pose(seconds,walking?Anim::Walk:Anim::Idle,palette); }
     void sample(float seconds, bool walking, std::vector<Vertex>& posed) const;

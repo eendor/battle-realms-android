@@ -44,6 +44,20 @@ inline std::array<Vec3,4> directionalQuad(Vec3 at,Vec3 direction,Vec3 view,float
 }
 // The inner and outer edges both follow the ground. The fixed mesh stays
 // small enough to stream for each visible marker with no per-marker allocation.
+// Keep the horizontal surface above the terrain inside the basin.
+inline Model::WellSurface exposedWellSurface(const Map& map,Vec3 origin,Model::WellSurface surface) {
+    surface.center=origin+surface.center;
+    float floor=map.floor(surface.center.x,surface.center.y);
+    for (int i=0;i<16;++i) {
+        const float angle=2.f*std::numbers::pi_v<float>*float(i)/16.f;
+        const float x=surface.center.x+surface.radius.x*std::cos(angle);
+        const float y=surface.center.y+surface.radius.y*std::sin(angle);
+        if (const auto z=map.tryFloor(x,y)) floor=std::max(floor,*z);
+    }
+    surface.center.z=std::max(surface.center.z+.035f,floor+.055f);
+    return surface;
+}
+
 inline constexpr int groundRingSegments=64;
 inline constexpr float groundRingLift=.10f;
 using GroundRingMesh=std::array<Vertex,groundRingSegments*6>;

@@ -1216,6 +1216,8 @@ void Game::drawWorld() {
                     }
                 }
                 renderer_->structure(d,e.progress,integrity,collapse);
+                if (k.well && e.alive && e.complete && d.model->wellSurface)
+                    renderer_->wellWater(d.pos,*d.model->wellSurface);
                 if (ruin) continue;
                 // Render garrisoned units visibly standing ON TOP of the Watchtower lookout platform!
                 if (k.watchtower && e.complete && !e.garrison.empty()) {

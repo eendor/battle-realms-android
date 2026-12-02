@@ -60,7 +60,7 @@ void main() {
                      (v.z*0.76837491+along*0.64)*scale.y,
                      -(-along*0.76837491+v.z*0.64)/4096.0,1.0);
     normal=vec3(rotate2(n0.xy),n0.z);
-    texCoord=vec3(uv,layer);
+    texCoord=vec3(mode==7 ? p.xy : uv,layer);
     worldPos=world;
     distanceFromCenter=length(v.xy);
     fogCoord=world.xy*fogScale;
@@ -117,6 +117,16 @@ void main() {
         c=mix(c,vec3(.73,.84,.81),foam*.24);
         float alpha=mix(.58,.89,smoothstep(.08,2.0,depth))*smoothstep(-.05,.56,depth);
         color=vec4(c*shade,alpha); return;
+    }
+    if (mode==7) {
+        float rim=length(texCoord.xy);
+        float wave=sin(dot(worldPos.xy,vec2(9.2,5.8))-time*2.4);
+        float crossWave=sin(dot(worldPos.xy,vec2(-6.1,12.0))+time*1.8);
+        float ripples=.5+.5*sin(rim*19.0-time*2.2+wave*.55);
+        vec3 water=mix(vec3(.055,.23,.31),vec3(.11,.44,.55),(.5+.5*wave)*.45+ripples*.42);
+        water+=vec3(.39,.53,.55)*pow(max(0.0,crossWave),7.0)*ripples*.33;
+        color=vec4(water*shade,(1.0-smoothstep(.86,1.0,rim))*.97);
+        return;
     }
     if (mode==3) { color=vec4(tint.rgb*shade,tint.a); return; }
     if (mode==5) {
@@ -505,7 +515,7 @@ void Renderer::pose(Vec3 offset,float angle,int mode,Vec3 size,Quat orientation)
 }
 void Renderer::begin(const Camera& camera,float seconds) {
     cam_=camera; cam_.aspect=float(width_)/float(height_); seconds_=seconds;
-    queue_.clear(); discs_.clear(); decals_.clear(); spriteDraws_.clear();
+    queue_.clear(); discs_.clear(); decals_.clear(); spriteDraws_.clear(); wellWater_.clear();
     glClearColor(.05f,.07f,.07f,1); glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|(stencil_ ? GL_STENCIL_BUFFER_BIT : 0));
     glEnable(GL_DEPTH_TEST); glDisable(GL_BLEND); glUseProgram(shader_);
@@ -736,6 +746,10 @@ void Renderer::streak(Vec3 head,Vec3 direction,float length,float width,Color co
     if (spriteDraws_.size()>=384 || length<=0 || width<=0 || dot(direction,direction)<.5f) return;
     spriteDraws_.push_back({whiteTex_,head-direction*(length*.5f),length,width,{0,0,1,1},color,false,true,direction});
 }
+void Renderer::wellWater(Vec3 origin,const Model::WellSurface& surface) {
+    wellWater_.push_back(exposedWellSurface(map_,origin,surface));
+}
+
 void Renderer::flush() {
     glActiveTexture(GL_TEXTURE1);
     if (!decals_.empty() && bloodDecal_) {
@@ -777,6 +791,17 @@ void Renderer::flush() {
     }
     for (const auto& item : queue_) drawBody(item,false);
     glUniform4f(teamLoc_,0,0,0,0);
+    if (!wellWater_.empty()) {
+        // Keep the terrain and opaque well rim in the depth test.
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE); glUniform1f(fogOnLoc_,1);
+        for (const auto& surface:wellWater_) {
+            pose(surface.center,0,7,{surface.radius.x,surface.radius.y,1});
+            solid_.draw();
+        }
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        wellWater_.clear();
+    }
     if (!spriteDraws_.empty()) {
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE); glUniform1f(fogOnLoc_,1);

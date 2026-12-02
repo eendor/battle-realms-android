@@ -2,6 +2,13 @@
 
 ## Current gate
 
+### Well water surfaces (2026-12-02)
+
+* All four Well descriptors reference `Water_Shimmering.lfx`, which uses `Water Shimmering.UVA`. Dragon and Serpent also reference intact water meshes. Lotus references a construction water plane. Wolf's three intact meshes contain stone, supports and foliage, while its shimmer emitter sits only 0.038 model units above ground and its construction water mesh is outside the intact descriptor.
+* Finished Wells now render an animated pool at the authored basin tag or emitter, with enough lift to clear the terrain sampled within the pool. The opaque rim and props still occlude the water. The failing-first model test checks all four basin anchors, bounds and slope clearance. All host gates passed with zero model warnings, 12/12 crash-seed victories and 22 Python tests. The signed ARM64 APK passed v2 verification.
+
+* Inspected all four completed wells on `emulator-5554` / `RTS_35_local`. Wolf was built through the skirmish HUD. The other three used a local visual fixture with the production renderer. Captures and a comparison are in `generated/well-water-emulator/`. The emulator was restored to the regular x86_64 test APK.
+
 ### Campaign and skirmish playtest polish (2026-12-02)
 
 * The 35-entry host audit covers map and site resolution, voiced archive members, entity groups, checkpoint restore and defeat on leader loss. It also tests progression on both alignment branches and prioritizes the choice made in the current run. Thirteen tutorial cues and one Wolf cue have English subtitles with no matching local WAV and are explicitly subtitle-only.

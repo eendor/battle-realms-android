@@ -678,6 +678,18 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
         rig.extra[size_t(Anim::BldgDestroy)]={};
         rig.extra[size_t(Anim::BldgRuins)]={};
     }
+    // The wells reference an LFX separate from the opaque geometry. Use
+    // the basin tag when supplied, or the Wolf shimmer emitter.
+    if (declares("water_shimmering.lfx")) {
+        auto anchor=std::find(rig.names.begin(),rig.names.end(),"bone_tag_wellwater_1");
+        Vec2 radius=stem(descriptor)=="l_well" ? Vec2{.70f,.65f} : Vec2{.52f,.52f};
+        if (anchor==rig.names.end()) {
+            anchor=std::find(rig.names.begin(),rig.names.end(),"bone_emmiter_shimmeringwater");
+            radius={.77f,.69f};
+        }
+        if (anchor!=rig.names.end()) m.wellSurface=Model::WellSurface{
+            rig.world[size_t(anchor-rig.names.begin())],radius};
+    }
     m.rig=std::move(rig);
     // Include the swept envelope of moving pieces, not just the rest pose.
     // A stable ring covers the whole construction animation without pulsing

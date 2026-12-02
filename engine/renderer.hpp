@@ -68,6 +68,7 @@ public:
     bool sprite(const WorldSprite& asset,Vec3 at,float width,float time,Color color={1,1,1,1},bool ground=false,uint32_t phase=0,bool additive=false,Vec3 direction={});
     bool projectileMaterial(const WorldSprite& asset,Vec3 at,Vec3 direction,float scale,float time,Color trail);
     void streak(Vec3 head,Vec3 direction,float length,float width,Color color);
+    void wellWater(Vec3 origin,const Model::WellSurface& surface);
     void water();
     std::string driver() const;
     // Shadows need a stencil buffer; without one they are skipped rather than double-darkened.
@@ -103,6 +104,7 @@ private:
     struct Disc { Vec3 at; float radius; Color color; bool filled; bool shard{}; float aspect{1},angle{}; };
     std::vector<DrawModel> queue_;
     std::vector<Disc> discs_;
+    std::vector<Model::WellSurface> wellWater_;
     bool visible(const Patch& p) const;
     void pose(Vec3 offset,float angle,int mode,Vec3 size={1,1,1},Quat orientation={}) const;
     void drawBody(const DrawModel& item,bool shadowPass);
