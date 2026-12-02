@@ -93,6 +93,10 @@ bool Grid::clear(Vec2 a,Vec2 b) const {
     float nx=dx!=0 ? ((sx>0 ? (x+1)*cell-a.x : a.x-x*cell)/std::abs(dx)) : inf;
     float ny=dy!=0 ? ((sy>0 ? (y+1)*cell-a.y : a.y-y*cell)/std::abs(dy)) : inf;
     for (int guard=0;(x!=tx || y!=ty) && guard<100000;++guard) {
+        // An endpoint on a tile edge belongs to the floored cell. Once this
+        // axis reaches that cell, stop testing crossings past the endpoint.
+        if (x==tx) nx=inf;
+        if (y==ty) ny=inf;
         if (std::abs(nx-ny)<1e-6f) {
             if (!open(x+sx,y) || !open(x,y+sy)) return false;
             x+=sx; y+=sy; nx+=ddx; ny+=ddy;

@@ -40,6 +40,7 @@ struct Args {
     std::string map{"[ZE] Crescent Island.bre"}, profile{"kenji"}, missionId;
     std::optional<MissionScript> missionScript;
     bool resumeMission{};
+    std::shared_ptr<const std::vector<MissionScript>> missions;
     std::optional<MissionSave> skirmishResume;
     int clan{0}, enemy{3}, speed{1}, hud{100}, town{1}, army{2}, localPlayer{0}, difficulty{1};
     bool autoplay{}, left{}, twist{}, invertPan{}, audio{true}, menu{}, fogOfWar{true};
@@ -196,7 +197,7 @@ enum class Act {
     Group, Zen, Idle, Army, BoxSelect, Minimap, AttackMove, ForceMove, Run, Guard, Stand, Passive, Stop,
     Stances, Multi, Build, WaterRice, BuildPick, Confirm, CancelMode, Ability, CallPeasant, Summon, Gear, Center, PeasantFilter, Selection,
     Portrait, Dismount, Ungarrison, TowerPower, Upgrade, Demolish, Technique, ChooseDragon, ChooseSerpent, DismissDialogue, Patrol, InvertPan,
-    Objectives, SaveMission, Rally, AttackAlert, Settings, Slider, Fps, SettingsBack, TestDialogue, LoadSkirmish
+    Objectives, SaveMission, Rally, AttackAlert, Settings, Slider, Fps, SettingsBack, TestDialogue, LoadSkirmish, NextChapter
 };
 enum class Look : uint8_t { Plain, Round, Tile, Pill, Chip };
 struct Button {
@@ -278,7 +279,8 @@ public:
         logInfo("game_ready map=%s clans=%d,%d viewport=%dx%d density=%.2f insets=%d,%d,%d,%d gl=%s",m_.args.map.c_str(),m_.args.clan,
                 m_.args.enemy,w_,h_,density_,insets_[0],insets_[1],insets_[2],insets_[3],renderer_->driver().c_str());
     }
-    enum class Outcome { Quit, Menu };
+    enum class Outcome { Quit, Menu, Advance };
+    const std::string& nextChapter() const { return nextChapter_; }
     Outcome run();
 private:
     SDL_Window* window_;
@@ -405,8 +407,11 @@ private:
     size_t idleCursor_{};
     std::vector<std::array<float,3>> minimap_;
     int miniW_{}, miniH_{};
-    bool logged_{}, overLogged_{}, toMenu_{};
+    bool logged_{}, overLogged_{}, toMenu_{}, advancing_{};
+    std::string nextChapter_;
     std::string layoutSignature_, cameraSignature_, missionObjectiveSignature_;
+    std::optional<Vec2> focusedObjective_;
+    float objectivePulseUntil_{};
     float cameraMoved_{-1};
     float combatUntil_{};
     Vec2 mouseDown_{}; bool mouseDrag_{}, mouseLeft_{};
@@ -433,11 +438,11 @@ private:
 
     void reset() {
         selection_.clear(); boxPeasants_.clear(); groups_.clear(); alerts_={}; settingsOpen_=false;
-        mode_=Mode::Normal; force_=false; paused_=false; boxMode_=false; prev_.clear(); fx_.clear(); overLogged_=false;
+        mode_=Mode::Normal; force_=false; paused_=false; boxMode_=false; prev_.clear(); fx_.clear(); overLogged_=false; nextChapter_.clear();
         bloodBursts_.clear(); buildingHits_.clear(); bloodHits_=bloodPools_=0;
         earlyConstruction_.clear();
         dialogue_.reset(); dialogueQueue_.clear(); dialogueUntil_=0; objectivesOpen_=true; lanTurn_=0; lanWaiting_=false;
-        missionObjectiveSignature_.clear();
+        missionObjectiveSignature_.clear(); focusedObjective_.reset();
         if (audio_) audio_->stopDialogue();
         auto start=w().players()[me()].start;
         cam_.focus={start.x,start.y,m_.terrain.map.floor(start.x,start.y)};
@@ -516,6 +521,7 @@ private:
             } else if (cue.kind==MissionActionKind::Focus) {
                 auto p=cue.point;
                 cam_.focus={p.x,p.y,m_.terrain.map.floor(p.x,p.y)};
+                focusedObjective_=p; objectivePulseUntil_=clock_+1.f;
                 logInfo("mission_focus x=%.2f y=%.2f",p.x,p.y);
             } else if (cue.kind==MissionActionKind::Music && audio_) {
                 audio_->music(w().players()[me()].clan,cue.music=="combat" || (cue.music=="auto" && clock_<combatUntil_));
@@ -740,8 +746,13 @@ void Game::layout() {
     // Overlay screens: plate buttons inside a dialog panel (see drawOverlay); rows fit short phone screens.
     if (w().over()) {
         float bh=std::min(U*1.05f,(B-T)*.11f), bw=std::min(5.6f*U,(R-L)*.45f), x=midX-bw*.5f, y=midY+bh*.95f;
-        add(Act::Restart,-1,x,y,bw,bh,"Play again").look=Look::Pill;
-        add(Act::Exit,-1,x,y+bh*1.12f,bw,bh,m_.campaign?"Back to missions":"Back to setup").look=Look::Pill;
+        if (!nextChapter_.empty()) {
+            y-=bh*.55f;
+            add(Act::NextChapter,-1,x,y,bw,bh,"Next Chapter").look=Look::Pill;
+            y+=bh*1.12f;
+        }
+        add(Act::Restart,-1,x,y,bw,bh,m_.campaign?"Replay":"Play again").look=Look::Pill;
+        add(Act::Exit,-1,x,y+bh*1.12f,bw,bh,m_.campaign?"Campaign Menu":"Back to setup").look=Look::Pill;
         return;
     }
     if (paused_) {
@@ -931,10 +942,13 @@ void Game::layout() {
         for (const auto& slot : k.slots) {
             if (slot.input<0 || row>2 || !cat.units.contains(slot.output) || !outputs.insert(slot.output).second) continue;
             const auto& out=cat.unit(slot.output);
-            bool ok=w().canAfford(me(),out.rice,out.water) && w().trainingCandidate(*building,slot.output)>=0;
-            auto& b=put(Act::CallPeasant,slot.output,col,row,unitPortrait(slot.output),shortName(out.name),ok,ok);
+            const bool ok=w().trainingCandidate(*building,slot.output)>=0;
+            const auto* trainee=w().get(building->training);
+            const auto* recipe=trainee ? m_.rules.recipe(building->type,trainee->type) : nullptr;
+            const bool active=recipe && recipe->output==slot.output;
+            auto& b=put(Act::CallPeasant,slot.output,col,row,unitPortrait(slot.output),shortName(out.name),active,ok);
             b.look=b.icon ? Look::Tile : Look::Plain;
-            b.sub=std::to_string(out.rice)+"R / "+std::to_string(out.water)+"W";
+            b.sub="Send "+shortName(cat.unit(slot.input).name);
             next();
         }
         if (k.stables) {
@@ -1009,9 +1023,10 @@ void Game::layout() {
         // Keep objective touches away from the left control groups and bottom command clusters.
         add(Act::Objectives,-1,midX-ow*.5f,missionBottom,ow,oh,"").look=Look::Tile;
         missionBottom+=oh+P;
-        if (m_.campaign->alignmentTarget(true,w())>=0) {
-            add(Act::ChooseDragon,-1,midX-ow*.5f,missionBottom,ow*.49f,U*.62f,"Defend villagers").look=Look::Pill;
-            add(Act::ChooseSerpent,-1,midX+ow*.01f,missionBottom,ow*.49f,U*.62f,"Join bandits").look=Look::Pill;
+        if (m_.campaign->alignmentTarget(true,w())>=0 && m_.campaign->alignmentTarget(false,w())>=0) {
+            const auto& branches=m_.campaign->script().branches;
+            add(Act::ChooseDragon,-1,midX-ow*.5f,missionBottom,ow*.49f,U*.62f,branches[0].label).look=Look::Pill;
+            add(Act::ChooseSerpent,-1,midX+ow*.01f,missionBottom,ow*.49f,U*.62f,branches[1].label).look=Look::Pill;
             missionBottom+=U*.62f+P;
         }
     }
@@ -1060,11 +1075,16 @@ void Game::drawWorld() {
     auto& world=w();
     const auto& cat=m_.catalog;
     float t=clock_;
-    if (m_.campaign) for (const auto& z:m_.campaign->script().zones) {
-        Vec2 p=m_.campaign->zoneCenter(z.id);
-        if (!world.explored(me(),p)) continue;
-        Vec3 at{p.x,p.y,m_.terrain.map.floor(p.x,p.y)+.10f};
-        renderer_->disc(at,z.radius,{.33f,.85f,1.f,.65f},false);
+    if (focusedObjective_ && clock_<objectivePulseUntil_ && m_.campaign) {
+        const auto point=*focusedObjective_;
+        const auto active=m_.campaign->activeObjectiveSites();
+        const bool current=std::any_of(active.begin(),active.end(),[&](Vec2 site) {
+            return site.x==point.x && site.y==point.y;
+        });
+        if (current && world.explored(me(),point)) {
+            const float remaining=objectivePulseUntil_-clock_;
+            renderer_->disc({point.x,point.y,0},1.7f+1.3f*(1.f-remaining),{1.f,.77f,.27f,.52f*remaining},false);
+        }
     }
     // Trees, rocks and ruins placed by the map, under the fog of war like the terrain.
     for (auto& p : props_) {
@@ -1140,8 +1160,7 @@ void Game::drawWorld() {
             }
             if (trainingDestination(e)) {
                 float pulse=.65f+.35f*std::sin(t*4.f);
-                renderer_->disc(at,r*(1.14f+.09f*pulse),{1.f,.82f,.28f,.8f*pulse},false);
-                renderer_->disc(at,r*1.09f,{.26f,.92f,1.f,.65f},false);
+                renderer_->disc(at,r*(1.14f+.06f*pulse),{1.f,.82f,.28f,.62f*pulse},false);
             }
             if (auto it=buildingModel_.find(e.type); it!=buildingModel_.end()) {
                 DrawModel d{it->second,at,0,t,Anim::Idle};
@@ -1239,8 +1258,11 @@ void Game::drawWorld() {
                 }
             } else if (k.riceField) {
                 renderer_->disc(at,r*.85f,{.33f,.25f,.14f,e.complete ? .55f : .3f},true);   // tilled paddy under the crop sprites
-            } else renderer_->disc(at,r*.8f,{.45f,.35f,.22f,.9f},true);  // placeholder for a missing mesh
-            renderer_->disc(at,footprintRing,sel.contains(e.id) ? Color{1,.9f,.3f,.9f} : team,false);
+            }
+            if (sel.contains(e.id)) {
+                renderer_->disc(at,footprintRing*1.07f,{.06f,.035f,.01f,.95f},false);
+                renderer_->disc(at,footprintRing,{1.f,.78f,.25f,1.f},false);
+            }
             continue;
         }
         const auto& k=cat.unit(e.type);
@@ -1301,8 +1323,10 @@ void Game::drawWorld() {
             .5f+.5f*std::sin(t*2.f),Renderer::AbilityVisual::Raise);
         if (e.companion && sel.contains(e.id)) if (auto* leader=world.get(e.masterUnit); leader && world.visible(me(),leader->pos))
             renderer_->abilityLink(at,{leader->pos.x,leader->pos.y,leader->z},t);
-        if (sel.contains(e.id)) renderer_->disc(at,k.radius*1.7f,{1,.9f,.3f,.95f},false);
-        else if (e.owner>=0) renderer_->disc(at,k.radius*1.35f,{team.r,team.g,team.b,.55f},false);
+        if (sel.contains(e.id)) {
+            renderer_->disc(at,k.radius*1.85f,{.025f,.05f,.02f,.95f},false);
+            renderer_->disc(at,k.radius*1.70f,{.66f,1.f,.40f,1.f},false);
+        }
         if (sel.contains(e.id) && mine(e)) {
             auto anchor=[&](Vec2 point,Color c) { renderer_->disc({point.x,point.y,m_.terrain.map.floor(point.x,point.y)+.12f},.6f,c,false); };
             if (e.order==Order::Patrol) { anchor(e.patrolOrigin,{.2f,.8f,1.f,.85f}); anchor(e.orderPoint,{.2f,.8f,1.f,.85f}); }
@@ -1506,6 +1530,15 @@ void Game::drawMinimap(const Button& b) {
         Rgba col{tc.r,tc.g,tc.b,1};
         float s=e.kind==Kind::Building ? 5.f*density_ : 2.5f*density_;
         cv.rect(p.x-s*.5f,p.y-s*.5f,s,s,col);
+    }
+    if (m_.campaign) for (auto site:m_.campaign->activeObjectiveSites()) {
+        auto p=at(site);
+        const float phase=.5f+.5f*std::sin(clock_*5.f);
+        const float r=(5.f+3.f*phase)*density_;
+        p.x=std::clamp(p.x,x0+std::min(r,mw*.5f),x0+mw-std::min(r,mw*.5f));
+        p.y=std::clamp(p.y,y0+std::min(r,mh*.5f),y0+mh-std::min(r,mh*.5f));
+        cv.ring(p.x,p.y,r,2.f*density_,1,{1,.78f,.24f,.9f-.35f*phase});
+        cv.disc(p.x,p.y,2.5f*density_,{1,.91f,.58f,1});
     }
     // Recent orders flash on the map as well.
     for (auto& mk : markers_) {
@@ -1749,9 +1782,11 @@ void Game::drawCard(const Button& b) {
     } else { cv.rect(b.x,b.y,b.w,b.h,{.08f,.1f,.09f,.8f}); cv.frame(b.x,b.y,b.w,b.h,1.5f*density_,{.85f,.72f,.42f,.8f}); }
     if (selection_.size()!=1) {
         int n=0; for (int id : selection_) if (w().get(id)) ++n;
-        std::string count=std::to_string(n)+" selected";
+        std::string count="Units  "+std::to_string(n);
         float fs=F*.75f, tw=cv.measure(count,fs);
-        cv.text(b.x+b.w-tw-F*.6f,b.y+b.h-fs*1.35f,count,fs,{1,.95f,.8f,.95f});
+        const float x=b.x+b.w-tw-F*.65f, y=b.y+b.h-fs*1.48f;
+        cv.rect(x-F*.2f,y,tw+F*.4f,fs*1.35f,{.03f,.13f,.065f,.94f});
+        cv.text(x,y,count,fs,{.80f,1.f,.62f,1});
         return;
     }
     auto* e=w().get(selection_.front());
@@ -1780,8 +1815,13 @@ void Game::drawCard(const Button& b) {
     };
     // Start cleanly below the clan Yin/Yang medallion baked into the top-center of panelMiddle.
     float ny=b.y+b.h*.28f;
+    const std::string kind=unit ? "UNIT  1" : "BUILDING  1";
+    const auto accent=unit ? Rgba{.80f,1.f,.62f,1} : Rgba{1.f,.85f,.52f,1};
+    const float badgeFont=F*.55f, badgeWidth=cv.measure(kind,badgeFont)+F*.40f;
+    cv.rect(tx-F*.10f,ny-F*.62f,badgeWidth,F*.64f,{.035f,.05f,.04f,.95f});
+    cv.text(tx+F*.10f,ny-F*.61f,kind,badgeFont,accent);
     cv.text(tx+1,ny+1,name,fs,{0,0,0,.85f});
-    cv.text(tx,ny,name,fs,{1,.93f,.7f,1});
+    cv.text(tx,ny,name,fs,accent);
     float bh=std::max(8.f*density_,b.h*.115f), by=ny+fs*1.12f;
     float hpF=e->hp/std::max(1.f,e->maxHp);
     drawBar(tx,by,tw,bh,hpF,hpF>.66f ? Rgba{.3f,.88f,.32f,1} : hpF>.33f ? Rgba{.95f,.8f,.2f,1} : Rgba{.92f,.22f,.18f,1},false);
@@ -1833,6 +1873,9 @@ void Game::drawCard(const Button& b) {
             const auto* trainee=e->training>=0 ? w().get(e->training) : nullptr;
             const Training* active=trainee ? m_.rules.recipe(e->type,trainee->type) : nullptr;
             if (active || !e->queue.empty()) {
+                cardText(tx,by,std::string(active ? "1/1 training" : "0/1 training")+"  |  "+std::to_string(e->queue.size())+" waiting",
+                         F*.53f,{1,.9f,.65f,1});
+                by+=F*.72f;
                 float avail=std::max(0.f,b.y+b.h-by-b.h*.045f);
                 if (active) {
                     float ps=std::min(avail*(e->queue.empty() ? .92f : .56f),b.h*.28f);
@@ -1913,6 +1956,10 @@ void Game::drawCard(const Button& b) {
             } else if (!e->queue.empty()) {
                 cardText(tx,by,std::to_string(e->queue.size())+" waiting for rice/water",F*.58f,{1,.8f,.55f,1});
                 by+=F*.8f;
+            }
+            if (std::any_of(k.slots.begin(),k.slots.end(),[](const auto& slot){return slot.input>=0;})) {
+                cardText(tx,by,"0/1 training  |  Tap a unit to send its nearest eligible trainee",F*.55f,{1,.9f,.65f,1});
+                by+=F*.72f;
             }
             // Dojo alchemy recipes: ALWAYS fit below active training bar using Console_Arrow_Next!
             float avail=b.y+b.h-by-b.h*.05f;
@@ -2002,14 +2049,6 @@ void Game::drawHud() {
             cv.line(foot.x,foot.y,top.x,top.y,2*density_,{.2f,1,.7f,1},clip);
             cv.rect(top.x,top.y,U*.28f,U*.15f,{.2f,1,.7f,1});
         }
-    }
-    if (m_.campaign && !world.over() && !paused_) for (const auto& z:m_.campaign->script().zones) {
-        Vec2 p=m_.campaign->zoneCenter(z.id);
-        if (!world.explored(me(),p)) continue;
-        auto s=project({p.x,p.y,m_.terrain.map.floor(p.x,p.y)+.25f});
-        float fs=F*.75f, tw=cv.measure(z.id,fs);
-        if (s.x-tw*.5f>safeL() && s.x+tw*.5f<safeR() && s.y>safeT()+U*1.1f && s.y<safeB()-U*3.f)
-            cv.text(s.x-tw*.5f,s.y-fs*.5f,z.id,fs,{.6f,.92f,1,1});
     }
     // Health and stamina bars for selected, damaged and running units
     std::set<int> sel(selection_.begin(),selection_.end());
@@ -2339,7 +2378,16 @@ void Game::minimapPoint(const Button& b,Vec2 p,Vec2& out) const {
 }
 void Game::focusMinimap(const Button& b,Vec2 p,bool report) {
     const auto view=minimapView(b);
-    const auto target=view.world(p);
+    auto target=view.world(p);
+    if (report && m_.campaign) {
+        float best=10.f*density_;
+        for (auto site:m_.campaign->activeObjectiveSites()) {
+            const auto pixel=view.pixel(site);
+            const float distance=std::hypot(p.x-pixel.x,p.y-pixel.y);
+            if (distance<best) { best=distance; target=site; focusedObjective_=site; }
+        }
+        if (best<10.f*density_) objectivePulseUntil_=clock_+1.f;
+    }
     cam_.focus={target.x,target.y,m_.terrain.map.floor(target.x,target.y)};
     cam_.clamp(m_.terrain.map);
     if (report) {
@@ -2405,6 +2453,7 @@ void Game::activate(const Button& b,bool doubleTap,bool longPress) {
         auto p=alerts_.point; cam_.focus={p.x,p.y,m_.terrain.map.floor(p.x,p.y)}; cam_.clamp(m_.terrain.map); alerts_.dismiss(); break;
     }
     case Act::Restart: m_.restart(); reset(); if (audio_) audio_->pause(false); break;
+    case Act::NextChapter: advancing_=!nextChapter_.empty(); toMenu_=advancing_; break;
     case Act::Exit: toMenu_=true; break;
     case Act::HudUp: case Act::HudDown:
         hudScale_=std::clamp(hudScale_+(b.act==Act::HudUp ? .1f : -.1f),.8f,1.3f);
@@ -3089,7 +3138,7 @@ Game::Outcome Game::run() {
     bool forceLoss=true;
 #endif
     while (!done) {
-        if (toMenu_) { if (audio_) audio_->pause(true); return Outcome::Menu; }
+        if (toMenu_) { if (audio_) audio_->pause(true); return advancing_ ? Outcome::Advance : Outcome::Menu; }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type==SDL_QUIT) { done=true; break; }
@@ -3184,7 +3233,16 @@ Game::Outcome Game::run() {
                     w().winningTeam(),win>=0 && size_t(win)<w().players().size() ? w().players()[win].clan : -1,w().seconds(),k0,k1,
                     audio_ ? audio_->played() : 0,audio_ ? audio_->decoded() : 0,audio_ && audio_->ready() ? 1 : 0);
             if (m_.campaign && w().isWinner(me())) {
-                try { completeMission(missionStorage(),m_.campaign->script().id,m_.campaign->alignmentUnlock()); logInfo("mission_unlocked id=%s",m_.campaign->script().id.c_str()); }
+                try {
+                    const auto& script=m_.campaign->script();
+                    const auto branch=m_.campaign->alignmentUnlock();
+                    completeMission(missionStorage(),script.id,branch);
+                    if (m_.args.missions) {
+                        const auto completed=readMissionProgress(missionStorage());
+                        if (const auto* next=nextMission(*m_.args.missions,script,completed,branch)) nextChapter_=next->id;
+                    }
+                    logInfo("mission_unlocked id=%s next=%s",script.id.c_str(),nextChapter_.c_str());
+                }
                 catch (const std::exception& e) { logWarn("mission_progress_failed %s",e.what()); }
             }
             if (audio_) audio_->clanSpeech(w().players()[me()].clan,w().isWinner(me()) ? "SpeechFXVictory" : "SpeechFXLoss");
@@ -3261,16 +3319,19 @@ extern "C" int SDL_main(int argc,char** argv) {
         choice.hud=args.hud; choice.left=args.left; choice.twist=args.twist; choice.invertPan=args.invertPan;
         choice.speed=args.speed; choice.fogOfWar=args.fogOfWar; choice.difficulty=args.difficulty;
         bool showMenu=args.menu, atSetup=false;
+        std::string advance;
         while (true) {
             if (showMenu) {
-                if (!menu->run(choice,atSetup)) break;
+                const bool advancing=!advance.empty() && menu->startCampaign(choice,advance);
+                advance.clear();
+                if (!advancing && !menu->run(choice,atSetup)) break;
                 args.mode=choice.mode; args.map=choice.map; args.profile=choice.profile;
                 args.clan=choice.clan; args.enemy=choice.enemy;
                 args.hud=choice.hud; args.left=choice.left; args.twist=choice.twist; args.invertPan=choice.invertPan;
                 args.town=choice.town; args.army=choice.army; args.speed=choice.speed;
                 args.fogOfWar=choice.fogOfWar; args.slots=choice.slots;
                 args.localPlayer=choice.localPlayer; args.missionId=choice.missionId;
-                args.missionScript=choice.missionScript; args.resumeMission=choice.resumeMission;
+                args.missionScript=choice.missionScript; args.resumeMission=choice.resumeMission; args.missions=choice.missions;
                 args.skirmishResume=choice.skirmishResume;
                 args.lan=choice.lan; args.difficulty=choice.difficulty;
                 platform.saveSettings(args.hud,args.left,args.twist,args.invertPan);
@@ -3297,6 +3358,7 @@ extern "C" int SDL_main(int argc,char** argv) {
             {
                 Game game(window,platform,*match);
                 outcome=game.run();
+                if (outcome==Game::Outcome::Advance) advance=game.nextChapter();
             }
             args.invertPan=choice.invertPan=match->args.invertPan;
             if (outcome==Game::Outcome::Quit) break;

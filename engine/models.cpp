@@ -45,7 +45,7 @@ Rig parseRig(View skeleton, View weights, const std::string& id,const std::map<s
     require(r.get<uint32_t>() == 101,"Unsupported LSK version");
     uint32_t bones=r.get<uint32_t>();
     require(bones > 0 && bones <= 4096, "Invalid bone count");
-    rig.rigidBuilding=!buildingClips.empty();
+    rig.rigidBuilding=weights.empty();
     if (rig.rigidBuilding) rig.bind.resize(bones); // rigid attachments are already in bone-local space
     else {
         Reader w(weights);
@@ -510,19 +510,9 @@ void ModelLibrary::attach(Model& m,View lmd,const std::string& descriptor,uint32
     }
 }
 
-// Wolf buildings (W_Keep.lmd and friends) have no mesh of their own. Their descriptor
-// nests piece descriptors from the same folder (W_Keep_Building01..04.lmd), each naming
-// one mesh and one texture sheet, authored in the building's model space; the GENERIC
-// folder holds construction scaffolding and ruins attachments that the idle state hides.
-std::optional<Model> ModelLibrary::assemble(const std::vector<std::string>& names,const std::string& label,
+// Unparented building pieces are authored directly in model space.
+std::optional<Model> ModelLibrary::assemble(const std::vector<std::string>& pieces,const std::string& label,
                                             std::vector<std::string>& warnings) {
-    std::vector<std::string> pieces;
-    for (auto& n : names) {
-        if (!n.ends_with(".lmd") || n.find("/generic/")!=n.npos || n.find("\\generic\\")!=n.npos) continue;
-        if (std::find(pieces.begin(),pieces.end(),n)==pieces.end()) pieces.push_back(n);
-    }
-    // Keep the authored order (Building01, 02, ...) regardless of where the scan found each name.
-    std::sort(pieces.begin(),pieces.end(),[](auto& a,auto& b){ return stem(a)<stem(b); });
     Model m;
     m.label=label;
     for (auto& piece : pieces) {
@@ -583,13 +573,12 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
         if (declares("bldganimstate_destruction") && (n.ends_with("_destruction") || n.ends_with("_destroy"))) clips[n]=Anim::BldgDestroy;
         if (declares("bldganimstate_ruins") && n.ends_with("_ruins")) clips[n]=Anim::BldgRuins;
     }
-    if (clips.empty() || skeleton.empty()) return;
+    if (skeleton.empty()) return;
     auto sk=find(skeleton);
     if (!sk) { warnings.push_back("building_animation model="+descriptor+" skeleton_missing="+skeleton); return; }
     Rig rig;
     try { rig=parseRig(archive_.read(*sk),{},stem(skeleton),clips); }
     catch (const std::exception& e) { warnings.push_back("building_animation model="+descriptor+" reason="+e.what()); return; }
-    if (!rig.hasClip(Anim::BldgConstruct) && !rig.hasClip(Anim::BldgDestroy) && !rig.hasClip(Anim::BldgRuins)) return;
     if (m.parts.empty()) m.parts.push_back({0,uint32_t(m.indices.size()),m.texture,0,0,m.damagedTexture});
     uint32_t baseMask=~0u;
     if (rig.hasClip(Anim::BldgConstruct)) baseMask&=~animBit(Anim::BldgConstruct);
@@ -606,7 +595,10 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
         auto tag=stem(rec.path);
         bool construct=tag.find("_const_")!=tag.npos || tag.find("_construction")!=tag.npos;
         bool ruins=tag.find("_ruin")!=tag.npos;
-        uint32_t mask=construct && rig.hasClip(Anim::BldgConstruct) ? animBit(Anim::BldgConstruct) : 0;
+        // Creature attachments are simulation entities, not fixed building decoration.
+        if (rec.path.find("_units/")!=rec.path.npos) continue;
+        uint32_t mask=!construct && !ruins ? baseMask :
+            construct && rig.hasClip(Anim::BldgConstruct) ? animBit(Anim::BldgConstruct) : 0;
         if (ruins) {
             if (rig.hasClip(Anim::BldgDestroy)) mask|=animBit(Anim::BldgDestroy);
             if (rig.hasClip(Anim::BldgRuins)) mask|=animBit(Anim::BldgRuins);
@@ -640,6 +632,10 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
         auto offset=uint16_t(m.vertices.size());
         Model::Part part{uint32_t(m.indices.size()),uint32_t(piece.indices.size()),sheet->second};
         part.animations=mask;
+        if (auto damaged=find(stem(material)+"_damaged.tga")) {
+            try { part.damagedTexture=decodeTga(archive_.read(*damaged)); }
+            catch (const std::exception&) {}
+        }
         // The supplied construction clips have normalized keys but do not
         // include mesh visibility in LSK. Stage the physical pieces by their
         // final elevation; no mesh is scaled. Ground pieces appear first.
@@ -653,17 +649,19 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
             ++constructionParts;
         }
         if (ruins) ++ruinParts;
-        // Measure the authored rest-space footprint of the actual attachment,
-        // rather than the narrower intact building mesh. The ring encloses
-        // construction posts and scaffolding without changing collision.
-        Vec3 rest=rig.local[rec.parent];
-        for (int parent=rig.parents[rec.parent];parent>=0;parent=rig.parents[parent]) {
-            rest=rig.local[parent]+rig.worldRot[parent].rotate(rest);
-        }
-        float& siteRadius=construct ? m.constructionRadius : m.ruinsRadius;
+        // Measure posed geometry in model space. Lifecycle debris has its own
+        // selection radius and does not change the intact footprint.
+        const Vec3 rest=rig.world[rec.parent];
         for (const auto& v : piece.vertices) {
-            Vec3 at=rest+rig.worldRot[rec.parent].rotate(v.p);
-            siteRadius=std::max(siteRadius,std::hypot(at.x,at.y));
+            const Vec3 at=rest+rig.worldRot[rec.parent].rotate(v.p);
+            if (construct || ruins) {
+                float& radius=construct ? m.constructionRadius : m.ruinsRadius;
+                radius=std::max(radius,std::hypot(at.x,at.y));
+            } else {
+                m.lo={std::min(m.lo.x,at.x),std::min(m.lo.y,at.y)};
+                m.hi={std::max(m.hi.x,at.x),std::max(m.hi.y,at.y)};
+                m.height=std::max(m.height,at.z);
+            }
         }
         m.vertices.insert(m.vertices.end(),piece.vertices.begin(),piece.vertices.end());
         m.positionIndex.insert(m.positionIndex.end(),piece.vertices.size(),span);
@@ -712,24 +710,32 @@ void ModelLibrary::attachBuilding(Model& m,View lmd,const std::string& descripto
 Model ModelLibrary::load(const std::string& descriptor,const std::string& label,std::vector<std::string>& warnings,bool rigidAllowed) {
     auto lmd=find(descriptor);
     require(lmd.has_value(),"Missing model descriptor "+descriptor);
-    auto names=descriptorNames(archive_.read(*lmd));
+    auto definition=archive_.read(*lmd);
+    auto names=descriptorNames(definition);
     auto id=stem(descriptor);
-    // Building descriptors such as S_AssassinsDen.lmd nest a *_Building.lmd that
-    // names the real mesh (S_Assassin_Den_Building.lms, S_MetalShop_Buildling.lms).
-    std::vector<std::string> nested;
-    for (auto& n : names)
-        if (n.ends_with(".lmd") && stem(n).ends_with("_building"))
-            if (auto inner=find(n)) for (auto& x : descriptorNames(archive_.read(*inner))) nested.push_back(x);
+    const auto attachments=attachmentRecords(definition);
+    const bool building=canonical(*lmd).find("_buildings/")!=std::string::npos ||
+        std::any_of(attachments.begin(),attachments.end(),[](const auto& item) {
+            return item.path.find("_buildings/")!=std::string::npos;
+        });
     std::string skeleton;
-    std::vector<std::string> weights, meshes, textures;
+    std::vector<std::string> weights, textures;
     for (auto& n : names) {
         if (n.ends_with(".lsk") && skeleton.empty()) skeleton=n;
         if (n.ends_with(".lwt")) weights.push_back(n);
         if (n.ends_with(".tga") && !stem(n).ends_with("_damaged")) textures.push_back(n);
     }
-    for (auto& n : nested) {
-        if (n.ends_with(".lms")) meshes.push_back(n);
-        if (n.ends_with(".tga") && !stem(n).ends_with("_damaged")) textures.push_back(n);
+    if (building) {
+        std::vector<std::string> pieces;
+        for (const auto& child:attachments) {
+            const auto tag=stem(child.path);
+            if (child.parent<0 && tag.find("_const_")==tag.npos && tag.find("_construction")==tag.npos &&
+                    tag.find("_ruin")==tag.npos) pieces.push_back(child.path);
+        }
+        if (auto assembled=assemble(pieces,label,warnings)) {
+            attachBuilding(*assembled,definition,descriptor,skeleton,warnings);
+            return std::move(*assembled);
+        }
     }
     // Prefer the high-detail mesh, then the descriptor's own stem, then building meshes.
     std::vector<std::pair<std::string,std::string>> candidates;
@@ -739,7 +745,6 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
     candidates.emplace_back(id+"_hp.lms",id+"_hp.lwt");
     candidates.emplace_back(id+".lms",id+".lwt");
     candidates.emplace_back(id+"_building.lms","");
-    for (auto& mesh : meshes) candidates.emplace_back(mesh,"");
     // World objects name their mesh directly (Tree01.lmd -> Flora_Tree1.lms).
     for (auto& n : names) if (n.ends_with(".lms")) candidates.emplace_back(n,"");
     Model m;
@@ -752,11 +757,11 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
         parseMesh(archive_.read(*path),m,material);
         chosenWeight=weight; chosenMesh=mesh; found=true; break;
     }
-    if (!found) {
-        if (auto assembled=assemble(names,label,warnings)) {
-            attachBuilding(*assembled,archive_.read(*lmd),descriptor,skeleton,warnings);
-            return std::move(*assembled);
-        }
+    if (!found && !building) {
+        std::vector<std::string> pieces;
+        for (const auto& name:names) if (name.ends_with(".lmd") && name.find("/generic/")==name.npos &&
+                std::find(pieces.begin(),pieces.end(),name)==pieces.end()) pieces.push_back(name);
+        if (auto assembled=assemble(pieces,label,warnings)) return std::move(*assembled);
     }
     require(found,"No mesh for "+descriptor);
     m.isHighLod=stem(chosenMesh).ends_with("_hp");
@@ -809,7 +814,7 @@ Model ModelLibrary::load(const std::string& descriptor,const std::string& label,
             if (!rescued) warnings.push_back("model_animation model="+descriptor+" fallback=bind_pose reason="+error.what());
         }
     }
-    if (!m.rig && !rigidAllowed) attachBuilding(m,archive_.read(*lmd),descriptor,skeleton,warnings);
+    if (!m.rig && building && !rigidAllowed) attachBuilding(m,definition,descriptor,skeleton,warnings);
     if (m.rig && !m.rig->rigidBuilding) {
         // LOD 0 = _HP mesh (bit 0 = 1u); LOD 1 = base mesh (bit 1 = 2u); if no _HP exists on this unit, bit 0 is valid.
         bool hasHpCandidate=std::any_of(weights.begin(),weights.end(),[](auto& w){ return stem(w).ends_with("_hp"); });

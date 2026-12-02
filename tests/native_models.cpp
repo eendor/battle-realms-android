@@ -42,6 +42,45 @@ int main(int argc,char** argv) {
             ++wolf;
         }
         br::require(wolf>=10,"Too few Wolf buildings assembled");
+        for (const auto& [id,building]:catalog.buildings) {
+            if (building.riceField || building.descriptor.empty() ||
+                (building.clan!=0 && building.clan!=2 && building.clan!=3 && building.clan!=5)) continue;
+            br::require(catalog.buildingModelOf.contains(id),"No model for "+building.name);
+            const auto& m=cache.at(catalog.buildingModelOf.at(id));
+            br::require(!m.indices.empty() && m.texture.w>1,"No textured geometry for "+building.name);
+            std::vector<br::Vertex> posed;
+            m.sample(0.f,br::Anim::Idle,posed);
+            for (const auto& part:m.parts) if (part.visible(br::Anim::Idle,1.f)) {
+                br::require(part.count>0 && part.texture.w>1 && part.first+part.count<=m.indices.size(),
+                            "Invalid intact sub-piece for "+building.name);
+                for (uint32_t i=part.first;i<part.first+part.count;++i) {
+                    const auto& point=posed.at(m.indices[i]).p;
+                    br::require(std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z),
+                                "Invalid idle piece transform for "+building.name);
+                }
+            }
+        }
+        // Count visible index ranges, including the water and decorations in nested descriptors.
+        for (const auto& [key,expected] : std::map<std::string,int>{
+                {"d_well.lmd",2},{"l_well.lmd",1},{"s_well.lmd",4},{"w_well.lmd",3},
+                {"d_dojo.lmd",6},{"d_keep.lmd",3},{"d_shrine.lmd",2},{"d_watchtower.lmd",3},
+                {"l_aviary.lmd",2},{"l_bladegarden.lmd",2},{"l_fleshcrucible.lmd",2},
+                {"l_peasanthut.lmd",2},{"l_townsquare.lmd",2},{"l_watchtower.lmd",2},
+                {"s_alchemist.lmd",2},{"s_keep.lmd",3},{"s_sharpshooterguild.lmd",3},
+                {"s_stables.lmd",2},{"s_tavern.lmd",7},{"w_ballisticsgrounds.lmd",4},
+                {"w_cairn.lmd",4},{"w_combatpit.lmd",3},{"w_keep.lmd",6},{"w_peasanthut.lmd",4},
+                {"w_quarry.lmd",7},{"w_shalery.lmd",4},{"w_townsquare.lmd",2},
+                {"w_vitalitygarden.lmd",14},{"w_watchtower.lmd",12},{"w_wolvesden.lmd",3}}) {
+            const auto& m=cache.at(key);
+            int intact=0;
+            for (const auto& part:m.parts) if (part.visible(br::Anim::Idle,1.f)) {
+                br::require(part.count>0 && part.texture.w>1 && part.first+part.count<=m.indices.size(),
+                            "Invalid intact geometry in "+key);
+                ++intact;
+            }
+            br::require(intact==expected,key+": expected "+std::to_string(expected)+
+                        " intact parts, found "+std::to_string(intact));
+        }
         // Inspect the same visible part ranges and posed vertices as the renderer.
         // Include 1% because the foundation must appear as soon as work starts.
         {

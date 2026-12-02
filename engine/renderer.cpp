@@ -27,6 +27,7 @@ out vec3 normal;
 out vec3 texCoord;
 out vec3 worldPos;
 out float distanceFromCenter;
+out float casterHeight;
 out vec2 fogCoord;
 const vec3 sun=vec3(-0.3600,-0.4800,0.8000);
 vec2 rotate2(vec2 v) { return vec2(turn.x*v.x-turn.y*v.y,turn.y*v.x+turn.x*v.y); }
@@ -47,10 +48,10 @@ void main() {
     p0=rotateBone(orientation,p0*size3);
     n0=rotateBone(orientation,n0);
     vec3 world=vec3(rotate2(p0.xy),p0.z)+shift;
+    casterHeight=max(0.0,world.z-shift.z);
     if (shadowPass>0.5) {
         // Planar projection along the sun onto the ground plane under the model origin.
-        float h=max(0.0,world.z-shift.z);
-        world.xy-=sun.xy/sun.z*h;
+        world.xy-=sun.xy/sun.z*casterHeight;
         world.z=shift.z+0.05;
     }
     vec3 v=world-camera;
@@ -78,6 +79,7 @@ in vec3 normal;
 in vec3 texCoord;
 in vec3 worldPos;
 in float distanceFromCenter;
+in float casterHeight;
 in vec2 fogCoord;
 out vec4 color;
 const vec3 sun=vec3(-0.3600,-0.4800,0.8000);
@@ -91,23 +93,29 @@ void main() {
     // Vector toward camera (fixed sign on basis.zw so front faces are lit, not inverted).
     vec3 view=normalize(vec3(-basis.zw*0.76837491,0.64));
     if (shadowPass>0.5) {
-        if (mode!=0 && mode!=3 && texture(body,texCoord.xy).a<0.3) discard;
-        color=vec4(0.05,0.04,0.03,0.40*smoothstep(0.3,1.0,shade)); return;
+        float coverage=mode!=0 && mode!=3 ? smoothstep(.23,.58,texture(body,texCoord.xy).a) : 1.0;
+        if (coverage<.025) discard;
+        float contact=mix(.38,.18,smoothstep(.15,5.0,casterHeight));
+        color=vec4(.038,.043,.045,contact*coverage*smoothstep(.22,1.0,shade)); return;
     }
     if (mode==2) {
         // Animated water: two scrolling ripple layers, depth tint, sun glint and a soft shoreline.
         float depth=texCoord.z;
         vec2 w=worldPos.xy;
-        float a1=w.x*0.85+w.y*0.35+time*1.25, a2=w.y*1.05-w.x*0.25-time*0.95, a3=(w.x+w.y)*1.9+time*2.3;
-        float ripple=(sin(a1)+sin(a2))*0.25+sin(a3)*0.12;
-        vec3 nw=normalize(vec3(cos(a1)*0.10-cos(a3)*0.05,cos(a2)*0.10-cos(a3)*0.05,1.0));
+        float a1=w.x*.71+w.y*.34+time*1.2, a2=w.y*.94-w.x*.34-time*.9;
+        float a3=(w.x+w.y)*1.66+time*1.8+sin(a1)*.45;
+        float ripple=(sin(a1)+sin(a2))*.20+sin(a3)*.10;
+        vec2 slope=cos(a1)*vec2(.09,.043)+cos(a2)*vec2(-.034,.10)+cos(a3)*.058;
+        vec3 nw=normalize(vec3(-slope,1.0));
         vec3 c=mix(vec3(0.20,0.50,0.53),vec3(0.06,0.24,0.34),smoothstep(0.0,2.6,depth));
         c+=vec3(0.07,0.09,0.09)*ripple;
-        float spec=pow(max(0.0,dot(reflect(-sun,nw),view)),28.0);
-        c+=sunColor*spec*0.55;
-        float foam=(1.0-smoothstep(0.0,0.32,depth))*(0.55+0.45*sin(a3*0.5+time));
-        c=mix(c,vec3(0.86,0.91,0.88),clamp(foam,0.0,1.0)*0.35);
-        float alpha=0.80*smoothstep(-0.05,0.85,depth);
+        float grazing=pow(1.0-clamp(dot(nw,view),0.0,1.0),3.0);
+        c=mix(c,vec3(.37,.52,.60),grazing*.56);
+        float spec=pow(max(0.0,dot(nw,normalize(sun+view))),44.0);
+        c+=sunColor*spec*.30;
+        float foam=(1.0-smoothstep(.04,.46,depth))*smoothstep(.28,.92,sin(a3*.65+time*.7));
+        c=mix(c,vec3(.73,.84,.81),foam*.24);
+        float alpha=mix(.58,.89,smoothstep(.08,2.0,depth))*smoothstep(-.05,.56,depth);
         color=vec4(c*shade,alpha); return;
     }
     if (mode==3) { color=vec4(tint.rgb*shade,tint.a); return; }
@@ -126,7 +134,7 @@ void main() {
     vec3 ambient=mix(groundColor,skyColor,nn.z*0.5+0.5);
     float keyN=max(0.0,dot(nn,sun));
     float fillN=max(0.0,dot(nn,fillDir));
-    vec3 light=ambient*0.64+sunColor*keyN*0.78+skyColor*fillN*0.22;
+    vec3 light=ambient*.49+sunColor*keyN*.88+skyColor*fillN*.17;
     vec3 albedo=base.rgb;
     if (mode!=0 && team.a>0.5) {
         // Exact PC Battle Realms multitexture team mask (sub_679605 / sub_5B756F):
@@ -137,10 +145,12 @@ void main() {
     }
     vec3 lit=albedo*light;
     if (mode!=0) {
-        lit=mix(vec3(dot(lit,vec3(0.299,0.587,0.114))),lit,1.08);
+        lit=mix(vec3(dot(lit,vec3(.299,.587,.114))),lit,1.12);
+        float highlight=pow(max(0.0,dot(nn,normalize(sun+view))),26.0)*keyN;
+        lit+=sunColor*highlight*.045;
     }
     lit=mix(lit,tint.rgb,tint.a);
-    lit=mix(lit,vec3(0.55,0.60,0.62),smoothstep(70.0,300.0,distanceFromCenter)*0.28);
+    lit=mix(lit,vec3(0.55,0.60,0.62),smoothstep(85.0,300.0,distanceFromCenter)*.19);
     color=vec4(lit*shade,1.0);
 })";
 

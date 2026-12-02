@@ -2,8 +2,9 @@
 # opening actor/subtitle ID, journal goal ID (-1: tutorial briefing).
 # Cast: map player slot, simulation owner (0 player, 1 hostile, 2 allied), group.
 # Stages execute in order. Sites refer to named map placements or waypoint records.
+# Mark pins a site to the active stage. Subtitle cues have no local recording.
 mission tut_1 "1. Rebuilding Issen" "Tutorial 1.sam" 0 3 1101
-story Tutorials 92 WP_KENJI1 Geisha 200 -1
+story Tutorials 92 WP_KENJI1 subtitle:Geisha 200 -1
 brief "Follow Yumi north to meet Sperri. Establish a village, gather rice and water, and train your first Spearman."
 site village WP_SPERRI 6
 site guide WP_YUMI1 4
@@ -15,29 +16,29 @@ end
 stage meet "Take Kenji north to Sperri's clearing."
 when inside 0 unit any hero village
 do spawn 0 unit 5 1 village sperri
-do voice Geisha 340
+do subtitle Geisha 340
 end
 stage hut "Build a Peasant Hut near the clearing."
 when count 0 building 6 * >= 1
-do voice Geisha 590
+do subtitle Geisha 590
 end
 stage rice "Harvest rice with a Peasant."
 when harvest 0 1
-do voice Geisha 690
+do subtitle Geisha 690
 end
 stage water "Gather water from the pond or a Well."
 when harvest 0 2
-do voice Geisha 740
+do subtitle Geisha 740
 end
 stage warrior "Build a Dojo and train a Spearman."
 when count 0 unit 8 * >= 1
-do voice Geisha 1000
+do subtitle Geisha 1000
 end
 endmission
 
 mission tut_2 "2. Unit Alchemy" "Tutorial 2.sam" 0 3 1102
 unlock tut_1
-story Tutorials 92 WP_KENJI2 Geisha 1030 -1
+story Tutorials 92 WP_KENJI2 subtitle:Geisha 1030 -1
 brief "Use the Target Range and Bathhouse at New Issen to combine training paths and recruit a healer."
 cast 0 0 village
 site school WP_SPEARMAN1 5
@@ -48,17 +49,17 @@ do spawn 0 unit 5 2 school workers
 end
 stage alchemy "Train your Spearman in the Target Range to make a Dragon Warrior."
 when count 0 unit 2 * >= 1
-do voice Geisha 1120
+do subtitle Geisha 1120
 end
 stage healer "Send a Peasant to the Bathhouse to train a Geisha."
 when count 0 unit 3 * >= 1
-do voice Geisha 1270
+do subtitle Geisha 1270
 end
 endmission
 
 mission tut_3 "3. The Raid on New Issen" "Tutorial 3.sam" 0 3 1103
 unlock tut_2
-story Tutorials 92 WP_KENJI3 Geisha 1320 -1
+story Tutorials 92 WP_KENJI3 subtitle:Geisha 1320 -1
 brief "Repel the raid, put out the fire at Sparrow's Song and man the Watchtower."
 cast 0 0 village
 cast 6 1 outpost
@@ -83,11 +84,11 @@ stage raid "Defeat the Raider and Cannoneer."
 when death 1 unit any attackers >= 2
 do ignite 0 building any BATHHOUSE
 do focus bath
-do voice Geisha 1560
+do subtitle Geisha 1560
 end
 stage fire "Douse the Bathhouse with your Peasants."
 when fire-out 0 building any BATHHOUSE
-do voice Geisha 1765
+do subtitle Geisha 1765
 end
 stage tower "Train an Archer and garrison the Watchtower."
 when garrisoned 0 unit 0 *
@@ -96,7 +97,7 @@ endmission
 
 mission tut_4 "4. Horses and Techniques" "Tutorial 4.sam" 0 3 1104
 unlock tut_3
-story Tutorials 92 WP_KENJI4 Geisha 2100 -1
+story Tutorials 92 WP_KENJI4 subtitle:Geisha 2100 -1
 brief "Tame a horse, bring it to the Stables, mount a warrior and research Arrow Craftsmanship at the Target Range."
 cast 0 0 village
 site horse WP_HORSEPEASANT 5
@@ -121,12 +122,15 @@ story Dragon 92 H_KENJI Kenji 460 0
 cast 0 0 party
 cast 1 2 villagers
 cast 2 2 bandits
+branch "Defend villagers" bandits dragon_1a_dragon
+branch "Attack villagers" villagers dragon_1a_serpent
 site village WAYPOINT_TOWN_CENTER 10
 trigger town once
 when timer 0
 do reveal 0 village
 end
 stage choice "Choose whom Kenji will attack: the raiders or the villagers."
+mark village
 when counter alignment >= 1
 do music combat
 end
@@ -837,7 +841,7 @@ do reveal 0 west
 end
 stage west "Destroy the first Royal Academy."
 when death 1 building 84 academies >= 1
-do voice WOTW_Grayback 10200
+do subtitle WOTW_Grayback 10200
 end
 stage taro "Raze all three Royal Academies to force Taro's withdrawal."
 when death 1 building 84 academies >= 3

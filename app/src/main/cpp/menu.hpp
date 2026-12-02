@@ -23,6 +23,7 @@ struct MenuChoice {
     std::string missionId{"tut_1"};
     std::optional<MissionScript> missionScript;
     bool resumeMission{};
+    std::shared_ptr<const std::vector<MissionScript>> missions;
     std::optional<MissionSave> skirmishResume;
     // Active LAN multiplayer session (non-null when launching a LAN game)
     std::shared_ptr<net::LanSession> lan;
@@ -34,6 +35,7 @@ public:
     ~Menu();
     // Shows the menus until the player starts a battle (true) or quits (false).
     bool run(MenuChoice& choice,bool atSetup);
+    bool startCampaign(MenuChoice& choice,const std::string& id,bool resume=false);
     void reportMissionError(std::string message) { missionStatus_=std::move(message); }
     // One frame of the loading card with Battle Realms' authentic progress bar.
     void loading(const std::string& map,const std::string& detail,float progress=0.5f);
@@ -67,7 +69,7 @@ private:
     std::shared_ptr<net::LanSession> lan_;
     std::string directIp_{"192.168.1."};
     std::string lanStatus_;
-    std::vector<MissionScript> missions_;
+    std::shared_ptr<std::vector<MissionScript>> missions_=std::make_shared<std::vector<MissionScript>>();
     std::set<std::string> completedMissions_, savedMissions_;
     std::string missionStatus_;
     bool unlocked(const MissionScript& s) const { return s.unlockAfter.empty() || completedMissions_.contains(s.unlockAfter); }

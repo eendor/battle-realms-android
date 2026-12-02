@@ -53,11 +53,11 @@ Menu::Menu(SDL_Window* window,Platform& os) : window_(window), os_(os) {
         auto chapters=parseMissionScripts(missionAsset("missions/chapters.mission"));
         Rules rules(os.open("Battle Realms.xlsx"));
         resolveChapterText(chapters,rules,[&](const std::string& path){return os.open(path);});
-        missions_=std::move(chapters);
+        *missions_=std::move(chapters);
     } catch (const std::exception& e) { missionStatus_=e.what(); logWarn("chapter_definitions %s",e.what()); }
     try {
         auto ops=parseMissionScripts(missionAsset("missions/operations.mission"));
-        missions_.insert(missions_.end(),ops.begin(),ops.end());
+        missions_->insert(missions_->end(),ops.begin(),ops.end());
     }
     catch (const std::exception& e) { missionStatus_=e.what(); logWarn("mission_definitions %s",e.what()); }
     try {
@@ -313,12 +313,28 @@ void Menu::drawSetup(const MenuChoice& c) {
 }
 
 const MissionScript* Menu::chosenMission(const std::string& id) const {
-    for (auto& m:missions_) if (m.id==id) return &m;
-    return missions_.empty() ? nullptr : &missions_.front();
+    for (auto& m:*missions_) if (m.id==id) return &m;
+    return missions_->empty() ? nullptr : &missions_->front();
 }
+bool Menu::startCampaign(MenuChoice& c,const std::string& id,bool resume) {
+    const auto* m=chosenMission(id);
+    if (!m || m->id!=id) return false;
+    c.mode=MenuChoice::Mode::Campaign;
+    c.missionId=m->id;
+    c.missionScript=*m; c.resumeMission=resume; c.missions=missions_;
+    c.map=m->mapFile;
+    c.clan=m->playerClan; c.enemy=m->enemyClan; c.profile="shinja";
+    c.slots.clear();
+    c.slots.push_back({m->playerClan,false,0,0,"Player"});
+    c.slots.push_back({m->enemyClan,false,1,4,"Hostile patrol"});
+    c.localPlayer=0;
+    c.lan.reset();
+    return true;
+}
+
 std::span<const MissionScript> Menu::shelf(const std::string& section) const {
-    auto first=std::find_if(missions_.begin(),missions_.end(),[&](const auto& m){return m.section==section;});
-    auto last=std::find_if(first,missions_.end(),[&](const auto& m){return m.section!=section;});
+    auto first=std::find_if(missions_->begin(),missions_->end(),[&](const auto& m){return m.section==section;});
+    auto last=std::find_if(first,missions_->end(),[&](const auto& m){return m.section!=section;});
     return {first,last};
 }
 
@@ -609,17 +625,7 @@ bool Menu::tap(const std::string& id,MenuChoice& c,bool& start,bool& quit) {
     if (id=="camp.start" || id=="camp.resume") {
         const auto* m=chosenMission(c.missionId);
         if (!m || !unlocked(*m) || (id=="camp.resume" && !savedMissions_.contains(m->id))) return false;
-        c.mode=MenuChoice::Mode::Campaign;
-        c.missionId=m->id;
-        c.missionScript=*m; c.resumeMission=id=="camp.resume";
-        c.map=m->mapFile;
-        c.clan=m->playerClan; c.enemy=m->enemyClan; c.profile="shinja";
-        c.slots.clear();
-        c.slots.push_back({m->playerClan,false,0,0,"Player"});
-        c.slots.push_back({m->enemyClan,false,1,4,"Hostile patrol"});
-        c.localPlayer=0;
-        c.lan.reset();
-        start=true;
+        start=startCampaign(c,m->id,id=="camp.resume");
         return true;
     }
     if (id=="lan.host") {
@@ -753,7 +759,7 @@ bool Menu::run(MenuChoice& c,bool atSetup) {
     screen_=atSetup ? (c.mode==MenuChoice::Mode::Campaign ? Screen::Campaign : Screen::Setup) : Screen::Title;
     try {
         completedMissions_=readMissionProgress(missionStorage()); savedMissions_.clear();
-        for (const auto& m:missions_) {
+        for (const auto& m:*missions_) {
             try {
                 auto data=readMissionFile(missionStorage(m.id)); if (data.empty()) continue;
                 auto s=decodeMissionSave(data);

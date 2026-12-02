@@ -152,7 +152,7 @@ struct Catalog {
 
 enum class Kind : uint8_t { Unit, Building };
 enum class Order : uint8_t { Idle, Move, AttackMove, Attack, Gather, Deliver, Build, Repair, Enter, Extinguish, TameHorse, MountHorse, Garrison, Heal, WaterRice, Patrol, LeadHorse };
-enum class Resource : uint8_t { None, Rice, Water };
+enum class Resource : uint8_t { None, Rice, Water, Irrigation };
 enum class Stance : uint8_t { Default, Guard, StandGround, Passive };
 enum class BuildingStage : uint8_t { Construction, Idle, Damaged, Destruction, Ruins, Removed };
 

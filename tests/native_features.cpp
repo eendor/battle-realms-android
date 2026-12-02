@@ -40,8 +40,37 @@ int main(int argc, char** argv) {
         resolveChapterText(chapters,rules,open);
         Archive single(open("Levels/Levels_Single.H2O"));
         auto cat=Catalog::build(rules);
+        auto invalidData=readMissionFile(path.string());
+        const auto unlock=invalidData.find("unlock tut_1");
+        require(unlock!=std::string::npos,"Missing tutorial unlock fixture");
+        invalidData.replace(unlock,std::string("unlock tut_1").size(),"unlock missing_mission");
+        bool rejected=false;
+        try { parseMissionScripts(invalidData); }
+        catch (const std::runtime_error& e) { rejected=std::string_view(e.what()).find("missing_mission")!=std::string_view::npos; }
+        require(rejected,"Missing campaign dependency was accepted");
         for (const auto& chapter:chapters) {
             auto map=parseMap(single.read(chapter.mapFile));
+            for (const auto& zone:chapter.zones) if (!zone.landmark.empty()) {
+                auto waypoint=std::find_if(map.waypoints.begin(),map.waypoints.end(),[&](const auto& entry) {
+                    return canonical(entry.name)==canonical(zone.landmark);
+                });
+                if (waypoint!=map.waypoints.end()) {
+                    require(map.tryFloor(waypoint->position.x,waypoint->position.y).has_value(),
+                            chapter.id+": waypoint outside terrain: "+zone.landmark);
+                } else {
+                    auto cast=std::find_if(map.cast.begin(),map.cast.end(),[&](const auto& entry) {
+                        return canonical(entry.label)==canonical(zone.landmark);
+                    });
+                    require(cast!=map.cast.end() && map.tryFloor(cast->position.x,cast->position.y).has_value(),
+                            chapter.id+": unresolved or out-of-bounds site: "+zone.landmark);
+                }
+            }
+            for (const auto& trigger:chapter.triggers) for (const auto& action:trigger.actions)
+                if (action.kind==MissionActionKind::Dialogue && !action.key.empty() && action.key!="goal" && !action.subtitleOnly) {
+                    require(!action.archive.empty() && !action.member.empty(),
+                            chapter.id+": missing voice: "+action.key+" "+std::to_string(action.amount));
+                    Archive(open(action.archive)).member(action.member);
+                }
             MatchSetup setup; setup.scripted=true; setup.spawnWildlife=false; setup.seed=chapter.seed;
             setup.slots={{chapter.playerClan,false,0},{chapter.enemyClan,false,1},{chapter.playerClan,false,0}};
             World w(cat,map,setup); MissionRuntime r(chapter,w);
@@ -52,6 +81,13 @@ int main(int argc, char** argv) {
             World restored(cat,map,setup); MissionRuntime resumed(chapter,restored);
             replayMission(decodeMissionSave(encodeMissionSave(s)),restored,resumed);
             if (chapter.id=="tut_1") {
+                const auto sites=resumed.activeObjectiveSites();
+                const auto village=resumed.zoneCenter("village");
+                require(sites.size()==1 && sites.front().x==village.x && sites.front().y==village.y,
+                        "Active tutorial destination did not produce a minimap marker");
+                require(!nextMission(chapters,chapter,{},{}),"Unfinished mission can advance");
+                const auto* successor=nextMission(chapters,chapter,{chapter.id},{});
+                require(successor && successor->id=="tut_2","Victory did not advance to the next tutorial");
                 resumed.issue({Command::Move,0,resumed.group("hero"),resumed.zoneCenter("village")},restored);
                 for (int i=0;i<2400 && !resumed.counter("stage");++i) {
                     restored.step(); resumed.update(restored); restored.events.clear();
@@ -59,6 +95,7 @@ int main(int argc, char** argv) {
                 require(resumed.objectives()[0].state==ObjectiveState::Complete && resumed.objectives()[1].state==ObjectiveState::Active &&
                         resumed.group("sperri").size()==1 && restored.get(resumed.group("sperri").front())->type==5,
                         "Reaching the tutorial clearing did not recruit Sperri and advance the objective");
+                require(resumed.activeObjectiveSites().empty(),"Completed objective marker remained visible");
             }
             if (chapter.id=="dragon_1a") for (bool dragon:{false,true}) {
                 World choice(cat,map,setup); MissionRuntime branch(chapter,choice);
@@ -80,6 +117,14 @@ int main(int argc, char** argv) {
                 const auto proof=std::filesystem::current_path()/"generated"/(dragon?"dragon-choice.txt":"serpent-choice.txt");
                 completeMission(proof.string(),chapter.id,loaded.alignmentUnlock());
                 auto progress=readMissionProgress(proof.string());
+                const auto* nextChapter=nextMission(chapters,chapter,progress,loaded.alignmentUnlock());
+                require(nextChapter && nextChapter->id==(dragon?"dragon_2b":"serpent_2b"),
+                        "Next Chapter did not follow the alignment choice");
+                const auto other=dragon?"dragon_1a_serpent":"dragon_1a_dragon";
+                progress.insert(other);
+                require(nextMission(chapters,chapter,progress,loaded.alignmentUnlock())==nextChapter,
+                        "Earlier alignment completion overrode the current choice");
+                progress.erase(other);
                 for (const auto& successor:chapters) if (successor.id=="dragon_2b" || successor.id=="serpent_2b")
                     require(progress.contains(successor.unlockAfter)==(dragon==(successor.id=="dragon_2b")),"Wrong alignment unlock");
             }
@@ -483,6 +528,15 @@ int main(int argc, char** argv) {
         require(std::hypot(screen.x-.37f,screen.y-.63f)<.0005f,"Pinch/twist lost midpoint anchor");
         require(std::abs(c.focus.z-hill.floor(c.focus.x,c.focus.y))<1e-5f,"Camera focus left terrain");
         std::cout<<"camera_anchor_ok\n";
+    }
+    {
+        Map flat; flat.width=flat.height=16; flat.tiles.resize(16*16);
+        Grid grid; grid.build(flat);
+        grid.addBlock({9,9},{10,10},1);
+        require(grid.clear({9.5f,10.5f},{10.f,10.f}),
+                "A segment that ends on a corner crossed the adjacent blocked cell");
+        require(!grid.clear({9.5f,10.5f},{10.5f,9.5f}),
+                "A segment passed diagonally through the corner of a blocked cell");
     }
     {
         // Ground outlines follow both edges over a non-flat synthetic map,
@@ -1446,6 +1500,25 @@ int main(int argc, char** argv) {
         int stock=farm.rice()[0].stock;
         advance(farm,20*TickHz);
         check(farm.rice()[0].stock>stock && farm.rice()[0].stock<=farm.rice()[0].capacity,"Depleted crop did not regrow in bounds");
+        {
+            World interrupted(eco,farmMap,ms);
+            const int farmer=spawn(interrupted,0,farmerType,{60,61},true);
+            int building=interrupted.placeBuilding(0,fieldType,{66,60},true);
+            interrupted.issue({Command::Gather,0,{farmer},{},0,int(Resource::Rice)});
+            interrupted.issue({Command::Repair,0,{farmer},{},building});
+            bool resumed=false;
+            for (int t=0;t<15*TickHz && !resumed;++t) {
+                interrupted.step();
+                resumed=std::any_of(interrupted.events.begin(),interrupted.events.end(),[&](const auto& event) {
+                    return event.type==Event::Harvest && event.entity==farmer && event.value==1;
+                });
+                interrupted.events.clear();
+            }
+            check(resumed,"Worker did not resume rice after a repair order finished");
+            interrupted.issue({Command::Stop,0,{farmer}});
+            advance(interrupted,TickHz);
+            check(interrupted.get(farmer)->order==Order::Idle,"Stop restarted the worker's previous job");
+        }
         World dry(eco,farmMap,ms), wet(eco,farmMap,ms);
         int dryWorker=spawn(dry,0,farmerType,{60,61},true), wetWorker=spawn(wet,0,farmerType,{60,61},true);
         for (auto [world,id]:std::vector<std::pair<World*,int>>{{&dry,dryWorker},{&wet,wetWorker}}) {

@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <map>
 #include <set>
+#include <span>
 
 namespace br {
 
@@ -87,6 +88,7 @@ struct MissionObjective {
     std::string id, text;
     ObjectiveClass category{};
     ObjectiveState state{};
+    std::vector<std::string> sites;
 };
 struct MissionZone { std::string id; int anchor{-1}; Vec2 point{}; float radius{}; std::string landmark; };
 struct MissionSelector { int owner{-2}; MissionKind kind{MissionKind::Any}; std::string type{"any"}, group{"*"}; };
@@ -104,6 +106,7 @@ struct MissionAction {
     MissionSelector select;
     std::string key, value, text, archive, member;
     int player{}, amount{};
+    bool subtitleOnly{};
 };
 struct MissionTrigger {
     std::string id;
@@ -116,6 +119,8 @@ struct MissionScript {
     std::string section{"Operations"}, heroType;
     struct CastSlot { int owner; std::string group; };
     std::map<int,CastSlot> cast;
+    struct Branch { std::string label, targetGroup, unlock; };
+    std::vector<Branch> branches;
     int goal{-1};
     int playerClan{}, enemyClan{3};
     uint32_t seed{1};
@@ -125,6 +130,8 @@ struct MissionScript {
     std::vector<MissionTrigger> triggers;
 };
 std::vector<MissionScript> parseMissionScripts(std::string_view text);
+const MissionScript* nextMission(std::span<const MissionScript> scripts,const MissionScript& current,
+                                 const std::set<std::string>& completed,const std::string& branch);
 void resolveChapterText(std::vector<MissionScript>& chapters,const Rules& rules,const OpenAsset& open);
 struct MissionCue {
     MissionActionKind kind{};
@@ -139,6 +146,7 @@ public:
     void issue(const sim::Command& command,sim::World& world);
     int alignmentTarget(bool dragon,const sim::World& world) const;
     std::string alignmentUnlock() const;
+    std::vector<Vec2> activeObjectiveSites() const;
     const MissionScript& script() const { return script_; }
     const std::vector<MissionObjective>& objectives() const { return objectives_; }
     int counter(const std::string& key) const;

@@ -370,8 +370,8 @@ MissionAction parseAction(std::istream& in) {
     } else if (op=="flag" || op=="counter") {
         a.kind=op=="flag" ? MissionActionKind::Flag : MissionActionKind::Counter; a.key=word(in);
         a.amount=bounded(in,op=="flag"?0:-1000000,op=="flag"?1:1000000);
-    } else if (op=="voice") {
-        a.kind=MissionActionKind::Dialogue; a.key=word(in); a.amount=bounded(in,0,100000);
+    } else if (op=="voice" || op=="subtitle") {
+        a.kind=MissionActionKind::Dialogue; a.key=word(in); a.amount=bounded(in,0,100000); a.subtitleOnly=op=="subtitle";
     } else if (op=="ignite" || op=="remove") {
         a.kind=op=="ignite" ? MissionActionKind::Ignite : MissionActionKind::Remove; a.select=selector(in);
     } else if (op=="points") {
@@ -449,6 +449,8 @@ std::vector<MissionScript> parseMissionScripts(std::string_view text) {
                             effect("objective "+m->triggers[stages[i+1]].id+" active"));
                     }
                     auto zoneExists=[&](const std::string& id){return !unique(m->zones,id);};
+                    for (const auto& objective:m->objectives) for (const auto& site:objective.sites)
+                        require(zoneExists(site),"Unknown objective site "+site);
                     for (auto& tr:m->triggers) {
                         for (auto& c:tr.conditions) {
                              if (c.kind==ConditionKind::Enter || c.kind==ConditionKind::Exit || c.kind==ConditionKind::Inside) require(zoneExists(c.key),"Unknown condition zone "+c.key);
@@ -466,9 +468,14 @@ std::vector<MissionScript> parseMissionScripts(std::string_view text) {
                     m->section=word(in); m->heroType=word(in);
                     m->zones.push_back({"home",-1,{},5,word(in)});
                     auto actor=word(in); int cue=bounded(in,0,100000); m->goal=bounded(in,-1,10000);
+                    std::string cueKind="voice";
+                    if (actor.starts_with("subtitle:")) { actor.erase(0,9); cueKind="subtitle"; }
                     m->triggers.push_back({"leader_lost",false,{predicate("death 0 unit any hero >= 1")},{effect("defeat 0")}});
                     m->triggers.push_back({"opening",false,{predicate("timer 0")},{effect("focus home"),effect("music normal"),
-                        effect("voice "+actor+" "+std::to_string(cue))}});
+                        effect(cueKind+" "+actor+" "+std::to_string(cue))}});
+                } else if (op=="branch") {
+                    require(!t && m->branches.size()<2,"Invalid mission branch");
+                    m->branches.push_back({word(in),word(in),word(in)});
                 } else if (op=="cast") {
                     require(!t,"Cast inside trigger"); int slot=bounded(in,0,9),owner=bounded(in,-1,2);
                     require(m->cast.emplace(slot,MissionScript::CastSlot{owner,word(in)}).second,"Duplicate cast slot");
@@ -495,6 +502,11 @@ std::vector<MissionScript> parseMissionScripts(std::string_view text) {
                 } else if (op=="end") {
                     bool stage=t && !stages.empty() && &m->triggers[stages.back()]==t;
                     require(t && (stage ? t->conditions.size()>1 : !t->conditions.empty() && !t->actions.empty()),"Empty trigger"); t=nullptr;
+                } else if (op=="mark") {
+                    require(t && !stages.empty() && &m->triggers[stages.back()]==t,"Marker requires a stage");
+                    auto objective=std::find_if(m->objectives.begin(),m->objectives.end(),
+                        [&](const auto& entry){return entry.id==t->id;});
+                    objective->sites.push_back(word(in));
                 } else if (op=="when") {
                     require(t && t->conditions.size()<16,"Condition outside trigger or limit exceeded"); t->conditions.push_back(parseCondition(in));
                 } else if (op=="do") {
@@ -517,11 +529,36 @@ std::vector<MissionScript> parseMissionScripts(std::string_view text) {
             endLine(in);
         }
         require(!m && !t && !out.empty(),"Unterminated/empty mission definitions");
-        for (size_t i=0;i<out.size();++i) if (!out[i].unlockAfter.empty())
-            require(std::any_of(out.begin(),out.begin()+i,[&](const auto& s){return s.id==out[i].unlockAfter ||
-                (s.id=="dragon_1a" && (out[i].unlockAfter=="dragon_1a_dragon" || out[i].unlockAfter=="dragon_1a_serpent"));}),"Unlock must refer to an earlier mission");
+        std::set<std::string> reachable, tokens;
+        for (const auto& mission:out) {
+            require(mission.unlockAfter.empty() || reachable.contains(mission.unlockAfter),
+                    mission.id+": unlock must reference an earlier mission or branch: "+mission.unlockAfter);
+            reachable.insert(mission.id);
+            require(mission.branches.empty() || mission.branches.size()==2,mission.id+": expected two branch choices");
+            std::set<std::string> groups;
+            for (const auto& branch:mission.branches) {
+                require(!branch.label.empty() && !branch.targetGroup.empty() && groups.insert(branch.targetGroup).second &&
+                        !branch.unlock.empty() && unique(out,branch.unlock) && tokens.insert(branch.unlock).second &&
+                        std::any_of(out.begin(),out.end(),[&](const auto& next){return next.unlockAfter==branch.unlock;}),
+                        mission.id+": invalid branch: "+branch.unlock);
+                reachable.insert(branch.unlock);
+            }
+        }
     } catch (const std::exception& e) { throw std::runtime_error("Mission line "+std::to_string(lineNo)+": "+e.what()); }
     return out;
+}
+
+const MissionScript* nextMission(std::span<const MissionScript> scripts,const MissionScript& current,
+                                 const std::set<std::string>& completed,const std::string& branch) {
+    auto it=std::find_if(scripts.begin(),scripts.end(),[&](const auto& mission){return mission.id==current.id;});
+    if (it==scripts.end() || !completed.contains(current.id)) return nullptr;
+    if (!branch.empty()) {
+        auto next=std::find_if(std::next(it),scripts.end(),[&](const auto& mission){return mission.unlockAfter==branch;});
+        return next!=scripts.end() && completed.contains(branch) ? &*next : nullptr;
+    }
+    for (++it;it!=scripts.end();++it)
+        if (it->section==current.section && (it->unlockAfter.empty() || completed.contains(it->unlockAfter))) return &*it;
+    return nullptr;
 }
 
 void resolveChapterText(std::vector<MissionScript>& chapters,const Rules& rules,const OpenAsset& open) {
@@ -534,7 +571,15 @@ void resolveChapterText(std::vector<MissionScript>& chapters,const Rules& rules,
             m.briefing=(m.section=="Wolf" ? wolf : goals).get(m.goal);
             require(!m.briefing.empty(),"Missing goal in "+m.id);
         }
-        for (auto& tr:m.triggers) for (auto& a:tr.actions) if (a.kind==MissionActionKind::Dialogue && !a.key.empty()) {
+        for (auto& tr:m.triggers) for (auto& a:tr.actions) if (a.kind==MissionActionKind::Dialogue) {
+            if (a.key.empty()) {
+                require(a.archive.empty()==a.member.empty(),m.id+": incomplete dialogue audio reference");
+                if (!a.archive.empty()) {
+                    if (!archives.contains(a.archive)) archives.emplace(a.archive,Archive(open(a.archive)));
+                    archives.at(a.archive).member(a.member);
+                }
+                continue;
+            }
             if (a.key=="goal") {
                 a.text=(m.section=="Wolf" ? wolf : goals).get(a.amount); a.value=m.section=="Wolf"?"Grayback":"Kenji";
             } else {
@@ -549,7 +594,13 @@ void resolveChapterText(std::vector<MissionScript>& chapters,const Rules& rules,
                 a.value=a.key=="Geisha" && m.section=="Tutorials" ? "Yumi" : a.key.starts_with("WOTW_") ? a.key.substr(5) : a.key;
                 std::ostringstream member; member<<"ENG/"<<a.key<<'_'<<std::setw(4)<<std::setfill('0')<<a.amount<<".wav";
                 auto key=canonical(member.str());
-                for (const auto& entry:arc.list()) if (canonical(entry.path)==key) { a.archive=path; a.member=entry.path; break; }
+                if (!a.subtitleOnly) {
+                    auto entry=std::find_if(arc.list().begin(),arc.list().end(),[&](const auto& candidate) {
+                        return canonical(candidate.path)==key;
+                    });
+                    require(entry!=arc.list().end(),m.id+": missing voice "+a.key+" "+std::to_string(a.amount));
+                    a.archive=path; a.member=entry->path;
+                }
             }
             require(!a.text.empty(),"Missing subtitle "+a.key+" "+std::to_string(a.amount)+" in "+m.id);
         }
@@ -589,7 +640,8 @@ MissionRuntime::MissionRuntime(const MissionScript& script,sim::World& world):sc
             require(size_t(z.anchor)<world.players().size(),"Mission zone anchor missing");
             auto start=world.players()[z.anchor].start; p={start.x+p.x,start.y+p.y};
         }
-        if (!world.map().tryFloor(p.x,p.y) || !world.grid().open(p)) p=world.grid().nearestOpen(p,32);
+        require(world.map().tryFloor(p.x,p.y).has_value(),script.id+": site outside terrain: "+z.id+" "+z.landmark);
+        if (!world.grid().open(p)) p=world.grid().nearestOpen(p,32);
         require(world.map().tryFloor(p.x,p.y).has_value(),"Mission zone outside map");
         centers_.emplace(z.id,p);
     }
@@ -614,9 +666,24 @@ MissionRuntime::MissionRuntime(const MissionScript& script,sim::World& world):sc
         if (heroes.empty()) heroes.push_back(world.spawnUnit(0,hero,start));
         world.players()[0].start=world.get(heroes.front())->pos;
     }
+    std::set<std::string> knownGroups{"*"};
+    for (const auto& [id,entities]:groups_) if (!entities.empty()) knownGroups.insert(id);
+    if (!script_.branches.empty()) knownGroups.insert("foes");
+    for (const auto& trigger:script_.triggers) for (const auto& action:trigger.actions)
+        if (action.kind==MissionActionKind::Spawn) knownGroups.insert(action.value);
+    for (const auto& trigger:script_.triggers) {
+        for (const auto& condition:trigger.conditions)
+            require(knownGroups.contains(condition.select.group),
+                    script.id+": "+trigger.id+": unknown group "+condition.select.group);
+        for (const auto& action:trigger.actions)
+            require(knownGroups.contains(action.select.group),
+                    script.id+": "+trigger.id+": unknown group "+action.select.group);
+    }
     for (auto& t:script_.triggers) {
         TriggerState s; s.occupants.resize(t.conditions.size()); states_.push_back(std::move(s));
     }
+    for (size_t i=0;i<script_.branches.size();++i)
+        require(alignmentTarget(i==0,world)>=0,script_.id+": branch has no target: "+script_.branches[i].targetGroup);
     // Snapshot initial membership without treating pre-existing occupants as an entry.
     for (size_t i=0;i<script_.triggers.size();++i) for (size_t j=0;j<script_.triggers[i].conditions.size();++j)
         condition(script_.triggers[i].conditions[j],states_[i],j,world);
@@ -677,23 +744,23 @@ bool MissionRuntime::condition(const MissionCondition& c,TriggerState& s,size_t 
     return false;
 }
 int MissionRuntime::alignmentTarget(bool dragon,const sim::World& world) const {
-    if (script_.id!="dragon_1a" || counter("alignment") || world.over()) return -1;
-    for (int id:group(dragon?"bandits":"villagers")) if (auto* e=world.get(id);e && e->kind==sim::Kind::Unit &&
+    if (script_.branches.size()!=2 || counter("alignment") || world.over()) return -1;
+    for (int id:group(script_.branches[dragon?0:1].targetGroup)) if (auto* e=world.get(id);e && e->kind==sim::Kind::Unit &&
         e->type!=world.catalog().horseTrainedType) return id;
     return -1;
 }
 void MissionRuntime::issue(const sim::Command& c,sim::World& w) {
     const auto* target=w.get(c.target);
-    if (script_.id=="dragon_1a" && !counter("alignment") && !w.over() && c.type==sim::Command::Attack && c.player==0 &&
+    if (script_.branches.size()==2 && !counter("alignment") && !w.over() && c.type==sim::Command::Attack && c.player==0 &&
         target && target->kind==sim::Kind::Unit && target->type!=w.catalog().horseTrainedType &&
         !group("hero").empty() && std::find(c.units.begin(),c.units.end(),group("hero").front())!=c.units.end()) {
         for (bool dragon:{true,false}) {
-            const auto& foes=group(dragon?"bandits":"villagers");
+            const auto& foes=group(script_.branches[dragon?0:1].targetGroup);
             if (std::find(foes.begin(),foes.end(),c.target)==foes.end()) continue;
             for (int id:foes) if (auto* e=w.get(id);e && e->kind==sim::Kind::Unit && e->type!=w.catalog().horseTrainedType) {
                 w.transferMissionEntity(id,1); groups_["foes"].push_back(id);
             }
-            for (int id:group(dragon?"villagers":"bandits")) w.transferMissionEntity(id,0);
+            for (int id:group(script_.branches[dragon?1:0].targetGroup)) w.transferMissionEntity(id,0);
             counters_["alignment"]=dragon?1:2;
             break;
         }
@@ -701,8 +768,34 @@ void MissionRuntime::issue(const sim::Command& c,sim::World& w) {
     w.issue(c);
 }
 std::string MissionRuntime::alignmentUnlock() const {
-    if (script_.id!="dragon_1a" || !counter("alignment")) return {};
-    return counter("alignment")==1 ? "dragon_1a_dragon" : "dragon_1a_serpent";
+    if (script_.branches.size()!=2 || !counter("alignment")) return {};
+    return script_.branches[counter("alignment")==1?0:1].unlock;
+}
+std::vector<Vec2> MissionRuntime::activeObjectiveSites() const {
+    std::set<std::string> sites;
+    for (const auto& objective:objectives_) {
+        if (objective.state!=ObjectiveState::Active) continue;
+        sites.insert(objective.sites.begin(),objective.sites.end());
+        for (const auto& trigger:script_.triggers) {
+            const bool advances=trigger.id==objective.id || std::any_of(trigger.actions.begin(),trigger.actions.end(),
+                [&](const auto& action){return action.kind==MissionActionKind::Objective &&
+                    action.key==objective.id && action.value=="complete";});
+            if (!advances) continue;
+            for (const auto& condition:trigger.conditions) {
+                if (condition.kind==ConditionKind::Enter || condition.kind==ConditionKind::Exit ||
+                    condition.kind==ConditionKind::Inside) sites.insert(condition.key);
+                if (condition.select.group=="*") continue;
+                for (const auto& source:script_.triggers) for (const auto& action:source.actions)
+                    if (action.kind==MissionActionKind::Spawn && action.value==condition.select.group)
+                        sites.insert(action.key);
+                for (const auto& zone:script_.zones)
+                    if (canonical(zone.landmark)==canonical(condition.select.group)) sites.insert(zone.id);
+            }
+        }
+    }
+    std::vector<Vec2> positions;
+    for (const auto& site:sites) positions.push_back(zoneCenter(site));
+    return positions;
 }
 void MissionRuntime::update(sim::World& world) {
     if ((initialized_ && lastTick_==world.tick()) || world.over()) return;
